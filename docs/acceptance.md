@@ -8,7 +8,9 @@ Chạy lại: `scripts/verify.sh`. Không có ChatGPT trong bất kỳ kiểm tr
 | `scripts/opencode_test.py`, TUI OpenCode 2.6.7 thật | Đạt, gồm một phiên Auto và một phiên Think |
 | `scripts/tunnel_test.py`, tunnel-client 0.0.23 thật, control plane giả | 16 kiểm tra đạt |
 | `cargo +1.89.0 check --locked` | Đạt |
-| `actionlint` 1.7.12 | Đạt. Chưa chạy trên GitHub |
+| `actionlint` 1.7.12 | Đạt |
+| `scripts/ci-local.sh` | CI chạy trên máy của chủ repo. Commit đã đạt: [ci-local.json](ci-local.json) |
+| GitHub Actions | Chưa chạy được: GitHub từ chối khởi động job vì tài khoản bị khóa do thanh toán |
 
 ## Kịch bản
 

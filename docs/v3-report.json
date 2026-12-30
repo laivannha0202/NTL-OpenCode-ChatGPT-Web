@@ -174,15 +174,15 @@
       "id": "P1-06",
       "summary": "GitHub Actions CI",
       "baseline": "Không có workflow",
-      "change": "Năm job và một job tổng bắt cả trường hợp bị bỏ qua. Action pin theo SHA, tải về có checksum, chỉ quyền đọc",
-      "files": [".github/workflows/ci.yml", "scripts/ci-sandbox.sh"],
-      "test_commands": ["actionlint", "scripts/verify.sh", "cargo +1.89.0 check --locked"],
+      "change": "scripts/ci-local.sh chạy đủ các việc của CI từ clone sạch. Workflow GitHub giữ lại, chỉ chạy khi bấm tay",
+      "files": [".github/workflows/ci.yml", "scripts/ci-sandbox.sh", "scripts/ci-local.sh", "docs/ci-local.json"],
+      "test_commands": ["actionlint", "TUNNEL_CLIENT=/đường/dẫn/tunnel-client scripts/ci-local.sh"],
       "expected": "CI xanh trên GitHub ở đúng SHA",
-      "observed": "actionlint 1.7.12 đạt, các lệnh tương đương đạt trên máy này. Chưa chạy trên GitHub",
+      "observed": "CI cục bộ đạt, commit ghi trong docs/ci-local.json. GitHub từ chối khởi động cả 6 job",
       "evidence_kind": ["static", "local_integration"],
       "status": "PARTIAL",
-      "blocker": "Chưa được phép push",
-      "next_action": "Push nhánh, mở PR, xem job all"
+      "blocker": "Tài khoản GitHub bị khóa do thanh toán",
+      "next_action": "Chạy scripts/ci-local.sh trước mỗi lần push. Khi tài khoản mở khóa, bấm chạy workflow CI"
     },
     {
       "id": "P1-07",

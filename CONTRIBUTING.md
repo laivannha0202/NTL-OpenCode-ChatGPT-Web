@@ -2,6 +2,7 @@
 
 ```sh
 scripts/verify.sh                       # everything that needs no account
+TUNNEL_CLIENT=/path/to/tunnel-client scripts/ci-local.sh   # the full CI, from a clean clone of HEAD; run before pushing
 SKIP_OPENCODE=1 scripts/verify.sh       # without OpenCode 2.x; prints SKIPPED for those parts
 TUNNEL_CLIENT=/path/to/tunnel-client scripts/tunnel_test.py
 scripts/bench.py --baseline /path/to/old/ntl
