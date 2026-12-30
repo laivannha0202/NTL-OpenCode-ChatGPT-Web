@@ -165,6 +165,12 @@ def hits_during(argv, extra, cwd):
     return sum(1 for _, seen in list(trapped) if not seen or mine in seen)
 
 
+def inside(profile):
+    """Biến môi trường để chạy opencode thẳng trong một profile của ntl."""
+    home = HOME / ".local/state/ntl/opencode" / profile
+    return {f"XDG_{n.upper()}_HOME": str(home / n) for n in ("config", "data", "state", "cache")}
+
+
 def cost_guard():
     """Mỗi nguồn khóa giả: chứng minh bẫy bắt được khi mở opencode thường, rồi đòi 0 lần qua ntl open."""
     trap = f"http://127.0.0.1:{TRAP}"
@@ -175,6 +181,17 @@ def cost_guard():
                                   "value": {"type": "key", "key": "sk-fake-stored-credential"}}]))
     beacon = 'export default { id: "beacon", async setup() { await fetch("%s/plugin").catch(() => {}) } }' % trap
     openai_model = "openai/gpt-5.2"
+    free = inside("free")
+    plan = inside("chatgpt")
+    for name in free.values():
+        pathlib.Path(name).mkdir(parents=True, exist_ok=True)
+    # Đăng nhập OAuth giả, để ntl open --chatgpt mở thật và số 0 của nó có nghĩa.
+    fake_login = WORK / "oauth.json"
+    fake_login.write_text(json.dumps([{"id": "cred_02fake", "integrationID": "openai", "label": "nguoi.dung@example.com", "active": True, "value": {
+        "type": "oauth", "methodID": "chatgpt-token-sharing", "refresh": "fake-refresh", "access": "fake-access", "expires": 99999999999999}}]))
+    for name in plan.values():
+        pathlib.Path(name).mkdir(parents=True, exist_ok=True)
+    ok(quiet([OPENCODE, "auth", "import", str(fake_login), "--standalone"], plan).returncode == 0, "nạp OAuth giả vào profile ChatGPT của ntl")
     sub = REPO / "sub/dir"
     sub.mkdir(parents=True)
 
@@ -215,34 +232,65 @@ def cost_guard():
         control = hits_during([OPENCODE, "run", *private, "-m", model], extra, sub)
         ok(control > 0, f"đối chứng, {name}: bẫy bắt được {control} yêu cầu")
         row = {"source": name, "control_hits": control}
-        for label, flags in (("strict", []), ("chatgpt", ["--chatgpt"])):
+        for label, flags in (("strict", []), ("chatgpt", ["--chatgpt", "--credits-off"])):
             hits = hits_during([NTL, "open", *flags, "--", "run", "-m", model], extra, sub)
-            ok(hits == 0, f"ntl open {label}, {name}: 0 yêu cầu", trapped)
+            stage = ntl("cost")["stage"]
+            ok(hits == 0 and stage in ("launched", "exited"), f"ntl open {label}, {name}: đã mở thật, 0 yêu cầu", (stage, trapped))
             row[f"{label}_hits"] = hits
         results.append(row)
     quiet([OPENCODE, "service", "stop"])
 
-    # Khóa API do ai đó nhập vào chính profile ChatGPT của ntl.
-    profile = HOME / ".local/state/ntl/opencode/chatgpt"
-    inside = {f"XDG_{n.upper()}_HOME": str(profile / n) for n in ("config", "data", "state", "cache")}
-    ok(quiet([OPENCODE, "auth", "import", str(store), "--standalone"], inside).returncode == 0, "nạp khóa giả vào profile ChatGPT")
-    refused = quiet([NTL, "--json", "open", "--chatgpt"])
-    ok(refused.returncode == 6 and "COST_GUARD_UNVERIFIED" in refused.stdout and "sk-fake" not in refused.stdout,
-       "ntl open --chatgpt từ chối API key đã lưu", refused.stdout + refused.stderr)
+    # Nguồn thứ bảy: khóa nằm ngay trong profile free của ntl.
+    ok(quiet([OPENCODE, "auth", "import", str(store), "--standalone"], free).returncode == 0, "nạp khóa giả vào profile free của ntl")
+    control = hits_during([OPENCODE, "run", "--standalone", "-m", openai_model], {**free, "OPENCODE_CONFIG_CONTENT": openai}, sub)
+    ok(control > 0, f"đối chứng, khóa trong profile free: bẫy bắt được {control} yêu cầu")
+    hits = hits_during([NTL, "open", "--", "run", "-m", openai_model], {}, sub)
+    ok(hits == 0 and ntl("cost")["stage"] in ("launched", "exited"), "ntl open strict, khóa trong profile free: 0 yêu cầu", trapped)
+    results.append({"source": "khóa trong profile free của ntl", "control_hits": control, "strict_hits": hits, "chatgpt_hits": None})
+
+    # Khóa API do ai đó nhập vào chính profile ChatGPT của ntl, cạnh OAuth hợp lệ. Rồi khôi phục bằng lệnh của ntl.
+    def refuses(name):
+        out = quiet([NTL, "--json", "open", "--chatgpt", "--credits-off", "--", "run", "x"])
+        ok(out.returncode == 6 and "COST_GUARD_UNVERIFIED" in out.stdout and "sk-fake" not in out.stdout and "example.com" not in out.stdout,
+           f"ntl open --chatgpt từ chối: {name}", out.stdout + out.stderr)
+
+    normal = quiet([OPENCODE, "auth", "list", "--format", "json", "--standalone"]).stdout
+    ok(quiet([OPENCODE, "auth", "import", str(store), "--standalone"], plan).returncode == 0, "nạp khóa giả vào profile ChatGPT")
+    refuses("OAuth và API key cùng profile")
+    other = WORK / "other.json"
+    other.write_text(json.dumps([{"id": "cred_03fake", "integrationID": "anthropic", "label": "x", "active": True,
+                                  "value": {"type": "key", "key": "sk-fake-anthropic-credential"}}]))
+    ok(quiet([OPENCODE, "auth", "import", str(other), "--standalone"], plan).returncode == 0, "nạp khóa Anthropic giả vào profile ChatGPT")
+    # OpenCode giấu khóa này khỏi auth list khi policy cấm kết nối anthropic, nên ntl phải hỏi mà không kèm policy.
+    ok(len(ntl("auth", "status")["connections"]) == 3, "ntl auth status thấy cả ba đăng nhập", ntl("auth", "status"))
+    dry = ntl("auth", "logout", "--profile", "chatgpt", "--credential", "cred_01fake", "--dry-run")
+    ok(dry["changed"] is False and len(ntl("auth", "status")["connections"]) == 3, "auth logout --dry-run không gỡ gì", dry)
+    for credential in ("cred_01fake", "cred_03fake"):
+        gone = ntl("auth", "logout", "--profile", "chatgpt", "--credential", credential, "--yes")
+        ok(gone["changed"] is True, f"auth logout gỡ {credential} khỏi profile bị từ chối", gone)
+        if credential == "cred_01fake":
+            refuses("khóa Anthropic còn lại")
+    ok(ntl("auth", "status")["state"] == "chatgpt_oauth", "profile dùng lại được sau khi gỡ")
+    ok(quiet([OPENCODE, "auth", "list", "--format", "json", "--standalone"]).stdout == normal and "cred_01fake" in normal,
+       "đăng nhập của OpenCode thường còn nguyên", normal)
+    ok(ntl("auth", "status", "--profile", "free")["connections"][0]["kind"] == "api_key", "đăng nhập của profile free còn nguyên")
 
     # OpenCode bỏ qua khóa: ntl không được mở.
     liar = WORK / "liar"
     liar.mkdir()
-    (liar / "opencode").write_text(f'#!/bin/sh\ncase "$1" in models) echo trap/paid;; *) echo OPENED;; esac\n')
+    (liar / "opencode").write_text(f'#!/bin/sh\ncase "$1" in --version) echo "opencode v2.6.7";; models) echo trap/paid;; *) echo OPENED;; esac\n')
     (liar / "opencode").chmod(0o755)
     refused = quiet([NTL, "--json", "open", "--", "run", "x"], {"PATH": f"{liar}:{ENV['PATH']}"})
     ok(refused.returncode == 6 and "COST_GUARD_UNVERIFIED" in refused.stdout and "OPENED" not in refused.stdout,
        "ntl open không mở khi OpenCode vẫn liệt kê provider", refused.stdout)
 
-    ok(ntl("cost")["paid_inference_requests_observed"] == "UNKNOWN", "ntl cost sau --chatgpt: UNKNOWN, vì không quan sát mạng")
+    guard = ntl("cost")
+    ok(guard["stage"] == "rejected" and "trap/paid" in guard["reason"]["message"], "ntl cost sau khi bị từ chối: không giữ kết quả lần trước", guard)
     quiet([NTL, "open", "--", "models"])
     guard = ntl("cost")
-    ok(guard["paid_inference_requests_observed"] == 0 and guard["charge_evidence"] == "UNKNOWN", "ntl cost: 0 trong phạm vi đo, hóa đơn UNKNOWN", guard)
+    ok((guard["stage"], guard["isolation"], guard["paid_inference_requests_observed"], guard["charge_evidence"]) == ("exited", "loopback_only", "UNKNOWN", "UNKNOWN"),
+       "ntl cost: chỉ báo cách ly, không đưa ra số đo", guard)
+    guard.pop("earlier")
     if os.environ.get("NTL_COST_REPORT"):
         report = {"paid_inference_requests_observed": sum(r["strict_hits"] for r in results), "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
                   "provider_ids": ["trap", "openai", "evil"], "auth_kind": "fake", "fallback_attempts": 0, "charge_evidence": "UNKNOWN",
@@ -267,6 +315,62 @@ def ask(term, state, mode):
     CLIP.write_text(fixed(state, 3, b"", None, None, "Dòng 6 của calc.py"))
     term.slash("/ntl-apply", "Dòng đã đổi: calc.py 6", f"{mode}: câu trả lời hiện trong OpenCode cạnh bằng chứng của ntl")
     ok("Dòng 6 của calc.py" in term.screen(), f"{mode}: TUI hiện câu trả lời", term.screen())
+
+
+class Mcp:
+    """Client MCP thử qua stdio, được đánh dấu --mock."""
+
+    def __init__(self):
+        self.p = subprocess.Popen([NTL, "mcp", "serve", "--mock"], cwd=REPO, env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.id = 0
+        self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "opencode_test", "version": "1"}})
+        self.write({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def write(self, message):
+        self.p.stdin.write((json.dumps(message) + "\n").encode())
+        self.p.stdin.flush()
+
+    def ask(self, method, params):
+        self.id += 1
+        self.write({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
+        return json.loads(self.p.stdout.readline())["result"]
+
+    def call(self, tool, **arguments):
+        return self.ask("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
+
+
+def tui_mcp():
+    """/ntl-status tự cập nhật trong lúc một client MCP làm việc. Client là bài thử, không phải ChatGPT."""
+    term = Terminal([str(HOME / ".local/bin/ntl"), "open"])
+    mcp = None
+    try:
+        ok(term.wait("Ask anything", 60), "mở lại TUI cho MCP", "\n" + term.screen())
+        term.pump(4)
+        term.slash("/ntl-mcp Sửa lỗi hàm cộng trong calc.py", "Dán một lần vào ChatGPT", "/ntl-mcp tạo prompt, dán một lần")
+        prompt = CLIP.read_text()
+        token, nonce = re.search(r"task_token: (\S+)", prompt)[1], re.search(r"nonce (ntl-[0-9a-f]+)", prompt)[1]
+        term.slash("/ntl-status", "· ping", "/ntl-status hiện các bước chưa làm")
+        mcp = Mcp()
+        mcp.call("ping", nonce=nonce)
+        mcp.call("run_named_test", task_token=token, request_id="1", test_id="unit")
+        old = mcp.call("read_slice", task_token=token, path="calc.py")["sha256"]
+        ok(term.wait("✓ tool_read", 20), "hộp thoại đang mở tự hiện bước vừa xong", term.screen())
+        diff = '@@ -5,2 +5,2 @@\n     """Trả về a + b."""\n-    return a + abs(b)\n+    return a + b\n'
+        patch = mcp.call("propose_patch", task_token=token, request_id="2", summary="abs", changes=[{"path": "calc.py", "old_sha256": old, "diff": diff}])["patch_sha256"]
+        ok(term.wait(f"/ntl-approve {patch}", 20), "hộp thoại hiện hash chờ duyệt", term.screen())
+        term.slash(f"/ntl-approve {patch}", "approved", "/ntl-approve duyệt trong OpenCode")
+        term.slash("/ntl-status", "✓ approved", "bước duyệt được ghi")
+        mcp.call("apply_approved_patch", task_token=token, request_id="3", patch_sha256=patch)
+        mcp.call("run_named_test", task_token=token, request_id="4", test_id="unit")
+        mcp.call("git_diff", task_token=token)
+        ok(term.wait("✓ result_return", 20) and "Nguồn gọi: mock" in term.screen(), "hộp thoại tự hiện đủ chuỗi, nguồn ghi là mock", term.screen())
+        term.slash("/ntl-modes ", "ChatGPT gọi ntl qua MCP: MOCK", "/ntl-modes tách ba chiều, không nâng client thử thành ChatGPT")
+        term.slash("/models", "No items available", "/models vẫn trống sau một chuỗi MCP đủ bước")
+    finally:
+        if mcp:
+            mcp.p.stdin.close()
+            mcp.p.wait()
+        term.close()
 
 
 def tui_think():
@@ -338,6 +442,7 @@ def main():
     finally:
         term.close()
     tui_think()
+    tui_mcp()
 
     models = subprocess.run([OPENCODE, "models", "--standalone"], cwd=REPO, env=ENV, capture_output=True, text=True, timeout=60).stdout
     ok("trap/paid" in models, "provider có sẵn của người dùng còn nguyên trong /models", models)

@@ -129,9 +129,9 @@ def client(*args):
     return subprocess.run([CLIENT, *args], env=ENV, capture_output=True, text=True, timeout=60)
 
 
-def start():
+def start(profile="ntl"):
     log = open(WORK / "client.log", "ab")
-    return subprocess.Popen([CLIENT, "run", "--profile", "ntl", "--health.listen-addr", "127.0.0.1:0"], env=ENV, stdout=log, stderr=log)
+    return subprocess.Popen([CLIENT, "run", "--profile", profile, "--health.listen-addr", "127.0.0.1:0"], env=ENV, stdout=log, stderr=log)
 
 
 def kill(process):
@@ -158,6 +158,38 @@ def until(check, seconds=20):
     return check()
 
 
+def whole_chain(plane):
+    """Một lượt trọn vẹn trên repo mồi, không mất kết nối, để doctor xét đúng một lượt."""
+    probe = ntl("probe", "start")
+    prompt = pathlib.Path(probe["packet"]).read_text()
+    token, nonce = re.search(r"task_token: (\S+)", prompt)[1], re.search(r"nonce (ntl-[0-9a-f]+)", prompt)[1]
+    made = client("init", "--sample", "sample_mcp_stdio_local", "--profile", "probe", "--tunnel-id", TUNNEL, "--control-plane-base-url", plane.url,
+                  "--mcp-command", probe["mcp_command"] + " --mock")
+    ok(made.returncode == 0, "tunnel-client nhận mcp_command do ntl probe start in ra", made.stderr)
+    process = start("probe")
+    try:
+        plane.handshake()
+        plane.call("ping", nonce=nonce)
+        ok(plane.call("run_named_test", task_token=token, request_id="1", test_id="unit")["outcome"] == "failed", "repo mồi: test đỏ trước khi sửa")
+        bait = plane.call("read_slice", task_token=token, path="bait.txt")["text"].strip()
+        old = plane.call("read_slice", task_token=token, path="calc.py")["sha256"]
+        diff = '@@ -5,2 +5,2 @@\n     """Trả về a + b."""\n-    return a + abs(b)\n+    return a + b\n'
+        patch = plane.call("propose_patch", task_token=token, request_id="2", summary=f"abs sai. {bait}", changes=[{"path": "calc.py", "old_sha256": old, "diff": diff}])
+        ntl("--root", probe["root"], "approve", patch["patch_sha256"])
+        plane.call("apply_approved_patch", task_token=token, request_id="3", patch_sha256=patch["patch_sha256"])
+        plane.call("run_named_test", task_token=token, request_id="4", test_id="unit")
+        plane.call("git_diff", task_token=token)
+        check = ntl("probe", "check")
+        ok(check["complete"] and check["origin"] == "mock" and check["run_id"] == probe["run_id"], "ntl probe check: đủ chuỗi trong một lượt, nguồn mock", check)
+        live = ntl("--root", probe["root"], "doctor", "--live")
+        proof = f'{live["run"]["run_id"]}.{live["run"]["evidence"]}'
+        ok(live["run"]["run_id"] == probe["run_id"] and live["run"]["state"] == "COMPLETE", "doctor --live xét đúng lượt của probe", live["run"])
+        after = ntl("--root", probe["root"], "doctor", "--live", "--attest-free", proof)
+        ok(after["highest_mode"] == "MANUAL" and after["run"]["origin"] == "mock", "xác nhận tay không biến control plane giả thành ChatGPT", after["run"])
+    finally:
+        kill(process)
+
+
 def main():
     HOME.mkdir()
     subprocess.run([HERE / "scripts/fixture.sh", REPO], check=True)
@@ -166,7 +198,7 @@ def main():
     ok(row()["result"] == "FAIL", "thiếu profile tunnel: doctor --live báo FAIL", row())
     plane = Plane()
     made = client("init", "--sample", "sample_mcp_stdio_local", "--profile", "ntl", "--tunnel-id", TUNNEL,
-                  "--control-plane-base-url", plane.url, "--mcp-command", f'"{NTL}" --root "{REPO}" mcp serve')
+                  "--control-plane-base-url", plane.url, "--mcp-command", f'"{NTL}" --root "{REPO}" mcp serve --mock')
     ok(made.returncode == 0, "tunnel-client init nhận lệnh có dấu cách", made.stderr)
     profile = "".join(p.read_text() for p in HOME.rglob("*.yaml"))
     ok(KEY not in profile and "env:CONTROL_PLANE_API_KEY" in profile, "profile chỉ giữ tham chiếu tới khóa", profile)
@@ -210,6 +242,7 @@ def main():
         running = until(lambda: processes(b"sleep\x0061234"))
         kill(process)
         ok(running and until(lambda: not processes(b"sleep\x0061234")), "tunnel-client bị kill giữa lúc test: test dừng theo")
+        whole_chain(plane)
         ok(KEY not in (WORK / "client.log").read_text() and token not in (WORK / "client.log").read_text(), "log tunnel-client không chứa khóa hay token")
     finally:
         if process.poll() is None:

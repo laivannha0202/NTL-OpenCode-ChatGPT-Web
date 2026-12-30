@@ -3,12 +3,14 @@
 // binary and shows the answer in a dialog. Nothing is written to the session, so a later model turn
 // with some other provider can never receive a packet, a reply or a report.
 import type { Plugin } from "@opencode/plugin/tui"
+import { createSignal, onCleanup } from "solid-js"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 
 const NTL_BIN = "__NTL_BIN__"
 const PROTOCOL = 1
 const MAX_OUTPUT = 4 * 1024 * 1024
+const SPARE_ROWS = 16
 
 type Mode = "auto" | "think"
 interface Payload {
@@ -89,16 +91,25 @@ const pasteSteps = (r: Result, packet: unknown, sameChat = false) => [
   "3. Quay lại đây, gõ /ntl-apply. ntl đọc khối JSON từ clipboard.",
 ]
 
+interface Pick { path: string; reasons: string[]; lines?: [number, number][] }
+
+const picked = (r: Result) =>
+  ((r.selection as Pick[] | undefined) ?? []).map(
+    (p) => `  ${p.path}${p.lines?.length ? ` dòng ${p.lines.map(([a, b]) => `${a}-${b}`).join(", ")}` : ""} (${p.reasons.join(", ")})`,
+  )
+
+const leftOut = (r: Result) => ((r.skipped as { path: string; reason: string }[] | undefined) ?? []).map((s) => `  không gửi ${s.path} (${s.reason})`)
+
 function showPack(r: Result): string {
   const web = r.channel === "web_mcp"
   return [
     `Task ${r.task_id}: ${r.status}`,
     ...(r.note ? [`Lưu ý: ${r.note}`] : []),
     ...tests("Trước khi sửa", r.baseline),
-    ...(web ? [] : [`Tệp trong gói: ${(r.files as string[]).join(", ")}`]),
+    ...(web ? [] : ["Tệp trong gói:", ...picked(r), ...leftOut(r)]),
     `Chế độ yêu cầu: ${r.requested_mode}. Xác nhận: ${r.confirmed_mode} (ntl không đọc được giao diện ChatGPT)`,
     ...(web
-      ? [r.copied ? "Prompt MCP đã nằm trong clipboard." : `Mở tệp: ${r.packet}`, "Dán một lần vào ChatGPT có plugin ntl. Theo dõi bằng /ntl-status."]
+      ? [r.copied ? "Prompt MCP đã nằm trong clipboard." : `Mở tệp: ${r.packet}`, "Dán một lần vào ChatGPT có plugin ntl.", "/ntl-status tự cập nhật trong lúc ChatGPT làm việc."]
       : pasteSteps(r, r.packet)),
   ].join("\n")
 }
@@ -117,10 +128,25 @@ function showFollow(r: Result): string {
   ].join("\n")
 }
 
+interface Dimension { id: string; state: string; checked_at: string | number | null; why: string | null; next: string }
+
+const when = (at: string | number | null) => (typeof at === "number" ? new Date(at * 1000).toLocaleString("vi-VN") : (at ?? "chưa kiểm tra"))
+
 function showModes(r: Result): string {
   const rows = r.modes as { mode: string; selected: boolean; account_access: string; manual: string }[]
+  const label: Record<string, string> = {
+    opencode_to_chatgpt: "OpenCode mở lượt trên ChatGPT Web",
+    chatgpt_to_ntl: "ChatGPT gọi ntl qua MCP",
+    reply_in_opencode: "Câu trả lời về OpenCode",
+  }
   return [
     ...rows.map((m) => `${m.selected ? "●" : "○"} ${m.mode}: /models KHÔNG, dán tay ${m.manual}, tài khoản ${m.account_access}, streaming không`),
+    "",
+    ...(r.dimensions as Dimension[]).flatMap((d) => [
+      `${label[d.id] ?? d.id}: ${d.state} (${when(d.checked_at)})`,
+      ...(d.why ? [`  Vì sao: ${d.why}`] : []),
+      `  Tiếp theo: ${d.next}`,
+    ]),
     "",
     String(r.reason),
     "Chọn cho phiên này: /ntl-modes auto hoặc /ntl-modes think",
@@ -164,12 +190,19 @@ function showReport(r: Result): string {
 function showStatus(r: Result): string {
   const waiting = r.waiting_approval as string[]
   const token = r.mcp_token as { expires_in_s: number; calls_left: number } | null
+  const run = r.progress as { state: string; reason: string | null; origin: string; steps: { id: string; result: string }[] } | null
   return [
     `Task ${r.task_id}: ${r.status}. ${r.reason}`,
     `Vòng ${r.round}/${r.max_rounds}, lượt ${r.generation}`,
     ...(r.interrupted_write ? ["Có lần ghi dở. Dùng /ntl-resume"] : []),
     ...waiting.map((hash) => `Chờ duyệt: /ntl-approve ${hash}`),
     ...(token ? [`Token MCP: còn ${Math.floor(token.expires_in_s / 60)} phút, ${token.calls_left} lần gọi`] : []),
+    ...(run
+      ? [
+          `Tiến độ do ntl ghi, không phải lời của ChatGPT: ${run.state}${run.reason ? `, ${run.reason}` : ""}. Nguồn gọi: ${run.origin}`,
+          `  ${run.steps.map((s) => `${s.result === "PASS" ? "✓" : "·"} ${s.id}`).join("  ")}`,
+        ]
+      : []),
     ...tests("Test", r.tests),
   ].join("\n")
 }
@@ -188,20 +221,38 @@ const plugin: Plugin.Definition = {
       return route.type === "session" ? route.sessionID : ""
     }
 
-    const show = (title: string, text: string) => {
-      const lines = text.split("\n")
+    /** `refresh` keeps the text current until the dialog closes. */
+    const show = (title: string, first: string, refresh?: () => Promise<string>) => {
       // An xlarge dialog is 116 columns; long lines wrap at roughly 108.
-      const rows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 100)), 1)
+      const height = (lines: string[]) => lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 100)), 1)
       const color = (line: string) =>
         line.startsWith("+") ? context.theme.text.feedback.success.base : line.startsWith("-") ? context.theme.text.feedback.error.base : context.theme.text.base
-      context.ui.dialog.show(() => (
-        <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexDirection="column">
-          <text fg={context.theme.text.base}>{`${title}   (Esc để đóng)`}</text>
-          <scrollbox marginTop={1} height={Math.min(rows, Math.max(8, Math.floor(context.renderer.height * 0.6)))} focused>
-            {lines.map((line) => <text fg={color(line)}>{line || " "}</text>)}
-          </scrollbox>
-        </box>
-      ))
+      const [text, set] = createSignal(first)
+      const lines = () => text().split("\n")
+      // The dialog is built again whenever a signal read while building it changes, so its rows are counted here.
+      const slots = Array.from({ length: lines().length + (refresh ? SPARE_ROWS : 0) }, (_, i) => i)
+      const colors = lines().map(color)
+      context.ui.dialog.show(() => {
+        if (refresh) {
+          let busy = false
+          const timer = setInterval(async () => {
+            if (busy) return
+            busy = true
+            // A failed refresh leaves the last answer on screen.
+            await refresh().then(set, () => {})
+            busy = false
+          }, 2000)
+          onCleanup(() => clearInterval(timer))
+        }
+        return (
+          <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexDirection="column">
+            <text fg={context.theme.text.base}>{`${title}   (Esc để đóng)`}</text>
+            <scrollbox marginTop={1} height={Math.min(height(lines()), Math.max(8, Math.floor(context.renderer.height * 0.6)))} focused>
+              {slots.map((i) => <text fg={colors[i] ?? context.theme.text.base}>{() => (i < lines().length ? lines()[i] || " " : "")}</text>)}
+            </scrollbox>
+          </box>
+        )
+      })
       context.ui.dialog.set({ size: "xlarge" })
     }
 
@@ -219,7 +270,12 @@ const plugin: Plugin.Definition = {
         // A palette launch passes no input. A slash launch may pass the arguments alone or the whole line.
         const text = (input ?? "").replace(new RegExp(`^/?${name}(?=\\s|$)`), "").trim()
         try {
-          show(`/${name}`, render(await call(operation, session(), directory, { copy: true, ...payload?.(text) }, randomUUID(), seconds)))
+          const id = session()
+          const ask = () => call(operation, id, directory, { copy: true, ...payload?.(text) }, randomUUID(), seconds)
+          const result = await ask()
+          // Only status of an MCP task moves on its own; every other command would repeat an action.
+          const live = operation === "status" && result.channel === "web_mcp"
+          show(`/${name}`, render(result), live ? async () => render(await ask()) : undefined)
         } catch (error) {
           show(`/${name}`, error instanceof Error ? error.message : String(error))
         }
@@ -230,6 +286,7 @@ const plugin: Plugin.Definition = {
       add("ntl", "Tạo gói cho ChatGPT Web: [--think|--auto] [--file tệp] [--yes] yêu cầu", "pack", showPack, (t) => parseRequest(t)),
       add("ntl-mcp", "Như /ntl nhưng ChatGPT tự gọi tool qua MCP đã kết nối", "pack", showPack, (t) => ({ ...parseRequest(t), web_mcp: true })),
       add("ntl-follow", "Hỏi hoặc yêu cầu tiếp trên task đã xong: [--think|--auto] [--full] câu hỏi", "follow", showFollow, (t) => parseRequest(t)),
+      add("ntl-more", "Gửi thêm tệp hoặc dòng cho gói đang chờ: tệp, hoặc tệp:đầu-cuối", "more", showPack, (t) => ({ files: t.split(/\s+/).filter(Boolean) })),
       add("ntl-modes", "Auto và Think: trạng thái, và chọn cho phiên này", "modes", showModes, (t) => (t === "auto" || t === "think" ? { mode: t } : {}), 30),
       add("ntl-apply", "Vá theo JSON trong clipboard, chạy test, báo kết quả", "apply", showApply),
       add("ntl-approve", "Duyệt bản vá MCP theo hash", "approve", plain, (text) => ({ text }), 30),

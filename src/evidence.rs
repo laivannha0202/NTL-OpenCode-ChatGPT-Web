@@ -141,12 +141,16 @@ impl Run {
 
     fn steps(&self) -> Vec<(&'static str, bool)> {
         let proposal = self.applied.as_ref().and_then(|a| self.proposals.get(&a.patch_sha256));
+        let approved = match proposal {
+            Some(p) => p.approved_by.is_some(),
+            None => self.applied.is_none() && self.proposals.values().any(|p| p.approved_by.is_some()),
+        };
         let mut steps = vec![("ping", self.ping.is_some()), ("tool_read", !self.reads.is_empty())];
         if self.kind == Kind::Verification {
             steps.push(("bait_returned", self.proposals.values().any(|p| p.bait)));
         }
         steps.extend([
-            ("approved", proposal.is_some_and(|p| p.approved_by.is_some())),
+            ("approved", approved),
             ("tool_write", proposal.is_some_and(|p| p.bait || self.kind == Kind::Product)),
             ("named_test", self.tested_at.is_some()),
             ("result_return", self.diffed_at.is_some()),

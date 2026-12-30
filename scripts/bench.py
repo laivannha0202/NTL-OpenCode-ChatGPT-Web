@@ -117,6 +117,25 @@ def measure(binary, size, seed, idle):
                 ntl.run("cancel")
         result["pack_query"], result["pack_file"] = summary(packs), summary(by_file)
         result["packet_bytes"] = os.path.getsize(last["packet"])
+        ntl.run("cancel")
+        # Đáp án biết trước: hỏi bằng tên tệp và bằng tên hàm. Bản không tìm được theo tên hàm từ chối, ghi null.
+        result["selection"] = {}
+        by_symbol = {"README.md", *(str(p.relative_to(repo)) for p in repo.glob("src/*/*/tep77.py"))}
+        for label, request, want in (("file", "sửa calc.py", {"calc.py", "tests/test_calc.py", "README.md"}), ("symbol", "ham_77_3() trả sai", by_symbol)):
+            got = ntl.run("pack", "--yes", request, codes=(0, 3))[2]
+            chosen = set(got.get("files", []))
+            result["selection"][label] = None
+            if chosen:
+                result["selection"][label] = {"wanted": len(want), "found": len(want & chosen), "extra": len(chosen - want), "packet_bytes": os.path.getsize(got["packet"])}
+                ntl.run("cancel")
+        trees = []
+        for n in range(5):
+            started = time.perf_counter()
+            git(repo, "worktree", "add", "--quiet", "--detach", f"{work}/w{n}", "HEAD")
+            trees.append(((time.perf_counter() - started) * 1000, 0))
+            git(repo, "worktree", "remove", "--force", f"{work}/w{n}")
+        result["git_worktree_add_alone"] = summary(trees)
+        last = ntl.run("pack", "--yes", "--file", "calc.py", "x")[2]
         first = ntl.run("status")
         result["status_first_ms"] = round(first[0], 2)
         result["status_hot"] = summary([ntl.run("status") for _ in range(100)])
@@ -127,6 +146,12 @@ def measure(binary, size, seed, idle):
         result["validate_patch"] = summary([ntl.run("apply", "--dry-run", str(work / "r.json")) for _ in range(20)])
         result["test_run"] = summary([ntl.run("test", "ok") for _ in range(5)])
         result["apply_and_test"] = summary([ntl.run("apply", str(work / "r.json"))])
+        follow = []
+        for _ in range(20):
+            follow.append(ntl.run("follow", "Bạn vừa thay dòng nào?"))
+            (work / "a.json").write_text(json.dumps({**reply, "generation": follow[-1][2]["generation"], "changes": []}))
+            ntl.run("apply", str(work / "a.json"))
+        result["follow"] = summary(follow)
         result["clean"] = summary([ntl.run("clean")])
 
         packet = ntl.run("pack", "--yes", "--channel", "web-mcp", "sửa calc.py")[2]["packet"]
@@ -176,6 +201,7 @@ def main():
     for label, data in report["binaries"].items():
         print(f"\n{label}: {data['mib']} MiB")
         for r in data["results"]:
+            print(f"  chọn tệp: {r['selection']}")
             print(f"  {r['files']} tệp, tạo fixture {r['fixture_s']} s, MCP rảnh {r['mcp_idle']['rss_mib']} MiB, CPU {r['mcp_idle']['cpu_percent']}%, gói {r['packet_bytes']} byte, bỏ qua {r['skipped_ratio']:.1%}")
             for key, value in r.items():
                 if isinstance(value, dict) and "median_ms" in value:

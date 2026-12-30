@@ -1,6 +1,7 @@
 //! Auto and Think as the user knows them on chatgpt.com. ntl has no way to set or read the site's mode, so this module
 //! only keeps what the user chose and what the user saw, and says plainly that nothing is offered in `/models`.
-use crate::config::{Paths, WebMode};
+use crate::config::{Paths, Project, WebMode};
+use crate::evidence;
 use crate::util::{Res, atomic_write, err, now};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,14 @@ use std::fs;
 const OBSERVATION_TTL: u64 = 24 * 3600;
 const MAX_SESSIONS: usize = 200;
 
-/// Checked by hand on 2026-12-30; see docs/v3-transport.md.
+/// The day the sources were read by hand; see docs/v4-transport.md.
+const CHECKED: &str = "2026-12-30";
 const SOURCES: &[&str] = &[
     "https://developers.openai.com/siwc/token-sharing-open-source",
     "https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites",
     "https://developers.openai.com/api/docs/guides/secure-mcp-tunnels",
+    "https://developers.openai.com/plugins/build/chatgpt-ui",
+    "https://developers.openai.com/plugins/build/mcp-events",
     "https://openai.com/policies/terms-of-use/",
 ];
 
@@ -77,7 +81,29 @@ pub fn check(paths: &Paths, mode: WebMode) -> Res<()> {
     Ok(())
 }
 
-pub fn report(paths: &Paths, session: Option<&str>) -> Value {
+/// The three things "GPT Web Free" in `/models` would need, each with its own state. One never stands in for another.
+fn dimensions(paths: &Paths, project: Option<&Project>) -> Value {
+    let run = project.and_then(|p| evidence::select(paths, &p.workspace_id, None).ok().flatten()).unwrap_or_default();
+    let state = match (run["state"].as_str(), run["origin"].as_str()) {
+        (Some("ATTESTED" | "COMPLETE"), Some("mock")) => "MOCK",
+        (Some("ATTESTED"), _) => "USER_OBSERVED",
+        (Some("COMPLETE"), _) => "LOCAL_CHAIN",
+        (Some("IN_PROGRESS"), _) => "IN_PROGRESS",
+        _ => "UNKNOWN",
+    };
+    let next = run["next"].as_str().unwrap_or("chatgpt.com/plugins, bấm +: có Add custom MCP server thì chạy ntl probe start");
+    json!([
+        {"id": "opencode_to_chatgpt", "state": "UNAVAILABLE", "checked_at": CHECKED,
+         "why": "chưa kiểm chứng được giao diện chính thức nào để OpenCode mở một lượt trên chatgpt.com và chọn Auto hay Think",
+         "next": "docs/v4-transport.md nêu hai hướng cần thử trên tài khoản của bạn"},
+        {"id": "chatgpt_to_ntl", "state": state, "checked_at": run["verified_at"], "why": run["reason"], "next": next},
+        {"id": "reply_in_opencode", "state": "MANUAL", "checked_at": null,
+         "why": "câu trả lời về OpenCode qua clipboard. Với MCP, OpenCode chỉ thấy nhật ký và kết quả test của Rust",
+         "next": "/ntl-apply sau khi bấm Copy"},
+    ])
+}
+
+pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -> Value {
     let all = load(paths);
     let chosen = session.and_then(|s| all.selected.get(s)).map(|(mode, _)| *mode);
     let modes: Vec<Value> = WebMode::value_variants()
@@ -95,10 +121,10 @@ pub fn report(paths: &Paths, session: Option<&str>) -> Value {
         })
         .collect();
     json!({
-        "modes": modes,
-        "reason": "OpenAI không công bố giao diện để ứng dụng ngoài gửi một lượt vào phiên chatgpt.com, chọn Think rồi nhận câu trả lời. \
-                   Vì vậy /models không có GPT Web Free Auto hay Think. Bạn tự chọn chế độ trên chatgpt.com",
+        "modes": modes, "dimensions": dimensions(paths, project),
+        "reason": "/models không có GPT Web Free Auto hay Think vì chưa có đường chính thức nào đã kiểm chứng để OpenCode gửi lượt vào \
+                   chatgpt.com. Bạn tự chọn chế độ trên chatgpt.com",
         "missing": ["gửi lượt vào phiên web", "chọn hoặc đọc chế độ", "nhận phản hồi, có hay không có stream", "hủy lượt đang chạy"],
-        "checked": "2026-12-30", "sources": SOURCES,
+        "checked": CHECKED, "sources": SOURCES,
     })
 }

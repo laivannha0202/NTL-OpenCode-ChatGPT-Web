@@ -11,6 +11,7 @@ mod patch;
 mod policy;
 mod probe;
 mod runner;
+mod select;
 mod session;
 mod util;
 
@@ -83,7 +84,7 @@ enum Cmd {
     Pack {
         /// Yêu cầu. Bỏ trống để đọc từ stdin
         request: Vec<String>,
-        /// Tệp hoặc glob cần gửi. Lặp được
+        /// Tệp, glob, hoặc tệp:đầu-cuối để chỉ gửi vài dòng. Lặp được. Bỏ trống để ntl tự chọn
         #[arg(long = "file")]
         files: Vec<String>,
         /// Chế độ bạn sẽ chọn trong ChatGPT Web. ntl không tự chọn được
@@ -95,6 +96,20 @@ enum Cmd {
         /// Đồng ý chia sẻ danh sách tệp đã hiển thị
         #[arg(long)]
         yes: bool,
+        /// Chỉ xem tệp nào sẽ được gửi và vì sao, không tạo task
+        #[arg(long)]
+        dry_run: bool,
+        /// Chép gói vào clipboard X11 bằng xclip
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Gửi thêm tệp hoặc thêm dòng cho gói đang chờ, khi ChatGPT nói còn thiếu
+    More {
+        /// Tệp, hoặc tệp:đầu-cuối
+        #[arg(required = true)]
+        files: Vec<String>,
+        #[arg(long)]
+        task: Option<String>,
         /// Chép gói vào clipboard X11 bằng xclip
         #[arg(long)]
         copy: bool,
@@ -347,7 +362,7 @@ fn rpc(paths: &Paths) -> Value {
                     };
                     modes::select(paths, session, mode)?;
                 }
-                return Ok(modes::report(paths, session));
+                return Ok(modes::report(paths, session, project.as_ref().ok()));
             }
             _ => {}
         }
@@ -373,6 +388,7 @@ fn rpc(paths: &Paths) -> Value {
             "apply" => store.apply(p.text.as_bytes(), p.flag, session, p.mode),
             "approve" => store.approve(p.text.trim(), session),
             "follow" => store.follow(&p.text, p.mode, p.full, None, session),
+            "more" => store.more(&p.files, None, session),
             "status" => store.status(None, session),
             "report" => store.report(None, session),
             "test" => store.test(None, None, session),
@@ -380,7 +396,7 @@ fn rpc(paths: &Paths) -> Value {
             "resume" => store.resume(None, p.flag, session),
             other => err("SCHEMA", format!("không có thao tác {other}")),
         }?;
-        if p.copy && matches!(call.operation.as_str(), "pack" | "apply" | "resume" | "follow") {
+        if p.copy && matches!(call.operation.as_str(), "pack" | "apply" | "resume" | "follow" | "more") {
             copy_to_clipboard(&mut result);
         }
         Ok(result)
@@ -469,8 +485,11 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             capability::doctor(paths, project, live, run.as_deref())
         }
         cmd @ Cmd::Init { .. } => init(paths, &dir, cmd),
-        Cmd::Pack { request, files, mode, channel, yes, copy } => {
+        Cmd::Pack { request, files, mode, channel, yes, dry_run, copy } => {
             let request = request_text(request)?;
+            if dry_run {
+                return store()?.preview(&request, &files);
+            }
             let start = |confirmed| StartOptions {
                 request: request.clone(),
                 channel,
@@ -497,6 +516,13 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             }
             Ok(result)
         }
+        Cmd::More { files, task, copy } => {
+            let mut result = store()?.more(&files, task.as_deref(), None)?;
+            if copy {
+                copy_to_clipboard(&mut result);
+            }
+            Ok(result)
+        }
         Cmd::Follow { request, task, mode, full, copy } => {
             let mut result = store()?.follow(&request_text(request)?, mode, full, task.as_deref(), None)?;
             if copy {
@@ -510,7 +536,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
                     modes::observe(paths, mode, seen)?;
                 }
             }
-            Ok(modes::report(paths, None))
+            Ok(modes::report(paths, None, Project::find(paths, &dir).ok().as_ref()))
         }
         Cmd::Apply { response, dry_run, saw_mode } => {
             let bytes = match response {
@@ -606,7 +632,7 @@ fn render(command: &str, value: &Value) -> String {
                 map.remove(k);
             }
         }
-        if map.get("packet").is_some_and(|p| p.is_string()) && matches!(command, "pack" | "follow") {
+        if map.get("packet").is_some_and(|p| p.is_string()) && matches!(command, "pack" | "follow" | "more") {
             map.insert("next".into(), json!("dán nội dung packet vào ChatGPT Web, bấm Copy ở khối JSON trả lời, rồi: ntl apply"));
         }
     }

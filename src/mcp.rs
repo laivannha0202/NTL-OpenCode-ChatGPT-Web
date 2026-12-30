@@ -65,6 +65,7 @@ struct Search {
     task_token: String,
     text: String,
     prefix: Option<String>,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -146,10 +147,10 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "search_text",
-            "Find a literal string in tracked files, at most 50 matches.",
+            "Find a literal string in tracked files, 50 matches per page.",
             true,
             &["task_token", "text"],
-            json!({"task_token": token, "text": s("Literal text"), "prefix": s("Path prefix")}),
+            json!({"task_token": token, "text": s("Literal text"), "prefix": s("Path prefix"), "offset": {"type": "integer", "minimum": 0}}),
         ),
         tool(
             "propose_patch",
@@ -283,6 +284,7 @@ impl Server {
                     // Local absolute paths are of no use to the caller.
                     map.remove("worktree");
                     map.remove("packet");
+                    map.remove("progress");
                 }
                 Ok(status)
             }
@@ -325,20 +327,26 @@ fn search(task: &Task, a: &Search) -> Res<Value> {
         return err("SCHEMA", "text cần 1 đến 256 byte trên một dòng");
     }
     let root = Root::open(&task.worktree)?;
-    let (mut hits, mut skipped) = (vec![], 0);
+    let offset = a.offset.unwrap_or(0);
+    let (mut hits, mut skipped, mut seen, mut more) = (vec![], 0, 0, false);
     'files: for path in under(task, a.prefix.as_deref())? {
         let Ok((text, _)) = context::shareable(&root, &path) else {
             skipped += 1;
             continue;
         };
         for (i, line) in text.lines().enumerate().filter(|(_, l)| l.contains(&a.text)) {
-            hits.push(json!({"path": path, "line": i + 1, "text": clip(line.trim_end(), 240)}));
+            seen += 1;
+            if seen <= offset {
+                continue;
+            }
             if hits.len() == 50 {
+                more = true;
                 break 'files;
             }
+            hits.push(json!({"path": path, "line": i + 1, "text": clip(line.trim_end(), 240)}));
         }
     }
-    Ok(json!({"matches": hits, "truncated": hits.len() == 50, "files_not_searched": skipped}))
+    Ok(json!({"matches": hits, "truncated": more, "next_offset": more.then_some(offset + 50), "files_not_searched": skipped}))
 }
 
 impl ServerHandler for Server {

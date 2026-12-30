@@ -8,6 +8,7 @@ use crate::patch::{self, Change, Planned, Root};
 use crate::policy;
 use crate::probe;
 use crate::runner::{self, Outcome, TestRun};
+use crate::select::{self, Pick, Selection};
 use crate::util::{Res, atomic_write, clip, err, git, git_text, io, now, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// An MCP token sits in a chat transcript, so it lives shorter than its task and pays for a bounded number of calls.
@@ -119,6 +120,9 @@ pub struct Task {
     /// path -> sha256 as last sent to this chat, so unchanged files are not sent again.
     #[serde(default)]
     pub sent: BTreeMap<String, String>,
+    /// Why each of `files` was chosen, and which part of it is sent.
+    #[serde(default)]
+    pub picks: Vec<Pick>,
 }
 
 /// Written before the first byte of a patch lands, removed after the last. Its presence means "outcome unknown".
@@ -269,7 +273,9 @@ impl Store<'_> {
         let Ok(base_sha) = git_text(root, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
             return err("NO_GIT", "repo chưa có commit. Tạo bản thử: git add -A && git commit -m base");
         };
-        let files = context::select(root, request, &options.files, options.channel)?;
+        let selection = Self::choose(root, request, &options.files, options.channel)?;
+        let files: Vec<String> = selection.picks.iter().map(|p| p.path.clone()).collect();
+        let skipped = left_out(&selection);
         // Sessions never inherit each other's choice; only the CLI, which has no session, reuses the last one.
         let chosen = match options.oc_session.as_deref() {
             Some(session) => modes::selected(self.paths, session),
@@ -278,9 +284,8 @@ impl Store<'_> {
         let mode = options.mode.or(chosen).unwrap_or(WebMode::Think);
         modes::check(self.paths, mode)?;
         if !options.confirmed && !self.project.share_acknowledged {
-            let list = files.iter().map(|f| format!("  {f}")).collect::<Vec<_>>().join("\n");
             let scope = match options.channel {
-                Channel::Manual => format!("Các tệp sẽ nằm trong gói gửi ChatGPT Web:\n{list}"),
+                Channel::Manual => format!("Các tệp sẽ nằm trong gói gửi ChatGPT Web:\n{}", listing(&selection)),
                 Channel::WebMcp => "ChatGPT Web sẽ được đọc mọi tệp tracked không nhạy cảm của dự án này.".to_string(),
             };
             return err("NEEDS_CONFIRM", format!("{scope}\nChưa có gì được gửi. Chạy lại với --yes để đồng ý."));
@@ -290,7 +295,7 @@ impl Store<'_> {
         let worktree = self.paths.state.join("worktrees").join(&task_id);
         private_dir(&self.dir(&task_id))?;
         let wt = worktree.to_string_lossy().into_owned();
-        if let Err(e) = git(root, &["worktree", "add", "--quiet", "--detach", &wt, &base_sha]) {
+        if let Err(e) = git(root, &["-c", "checkout.workers=0", "worktree", "add", "--quiet", "--detach", &wt, &base_sha]) {
             let _ = fs::remove_dir_all(self.dir(&task_id));
             return Err(e);
         }
@@ -328,6 +333,7 @@ impl Store<'_> {
             round_base: 0,
             resting: None,
             sent: BTreeMap::new(),
+            picks: selection.picks,
         };
         atomic_write(&self.dir(&task.task_id).join("request.txt"), request.as_bytes(), 0o600)?;
         self.save(&task)?;
@@ -349,6 +355,53 @@ impl Store<'_> {
             // Do not leave a half-prepared task holding the project's only job slot.
             task.reason = e.message.clone();
             self.set(&mut task, Status::Blocked)?;
+            return Err(e);
+        }
+        let mut result = self.describe_start(&task, false);
+        result["skipped"] = json!(skipped);
+        Ok(result)
+    }
+
+    fn choose(root: &Path, request: &str, files: &[String], channel: Channel) -> Res<Selection> {
+        match (channel, files) {
+            // ChatGPT asks for what it needs, one file at a time.
+            (Channel::WebMcp, _) => Ok(Selection::default()),
+            (Channel::Manual, []) => select::automatic(root, request),
+            (Channel::Manual, files) => Ok(Selection { picks: select::explicit(root, files)?, skipped: vec![] }),
+        }
+    }
+
+    /// What a packet for this request would contain. Creates nothing.
+    pub fn preview(&self, request: &str, files: &[String]) -> Res<Value> {
+        let selection = Self::choose(&self.project.root, check_request(request)?, files, Channel::Manual)?;
+        Ok(json!({"dry_run": true, "selection": selection.picks, "skipped": left_out(&selection), "sent": "chưa gửi gì"}))
+    }
+
+    /// Add files, or more lines of a file, to the packet the user is working with. Same turn, same task.
+    pub fn more(&self, specs: &[String], task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
+        let _lock = self.lock()?;
+        let mut task = self.pick(task_id, session)?;
+        self.writable(&task, session, &[Status::WaitingUser])?;
+        if task.channel != Channel::Manual {
+            return err("STATE", "task MCP tự đọc tệp bằng read_slice");
+        }
+        if specs.is_empty() {
+            return err("SCHEMA", "cần ít nhất một tệp, ví dụ src/a.rs:100-200");
+        }
+        let before = task.clone();
+        for new in select::explicit(&task.worktree, specs)? {
+            match task.picks.iter_mut().find(|p| p.path == new.path) {
+                Some(old) if old.lines.is_empty() => {}
+                Some(old) if new.lines.is_empty() => old.lines.clear(),
+                Some(old) => old.lines = select::merge([old.lines.clone(), new.lines].concat()),
+                None => task.picks.push(new),
+            }
+        }
+        task.files = task.picks.iter().map(|p| p.path.clone()).chain(task.files).collect();
+        task.files.sort();
+        task.files.dedup();
+        if let Err(e) = self.issue_packet(&mut task, false) {
+            self.save(&before)?;
             return Err(e);
         }
         Ok(self.describe_start(&task, false))
@@ -471,7 +524,7 @@ impl Store<'_> {
         json!({
             "task_id": task.task_id, "status": task.status, "channel": task.channel, "generation": task.generation,
             "base_sha": task.base_sha, "requested_mode": task.requested_mode, "confirmed_mode": task.confirmed_mode,
-            "files": task.files, "packet": self.packet_path(task), "note": task.reason, "replayed": replayed,
+            "files": task.files, "selection": task.picks, "packet": self.packet_path(task), "note": task.reason, "replayed": replayed,
             "baseline": task.runs.iter().filter(|r| r.tree == sha256(b"")).map(brief).collect::<Vec<_>>(),
         })
     }
@@ -903,9 +956,16 @@ impl Store<'_> {
 
     pub fn status(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
         let task = self.pick(task_id, session)?;
+        // Steps ntl itself saw. This is progress of the local executor, never a stream of the model's words.
+        let run = evidence::of_task(self.paths, &task.task_id);
+        let progress = run.map(|r| {
+            json!({"kind": "local_progress", "state": r["state"], "reason": r["reason"], "steps": r["steps"],
+            "origin": r["origin"], "next": r["next"]})
+        });
         let calls = fs::metadata(self.calls_path(&task.task_id)).map_or(0, |m| m.len());
         Ok(json!({
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
+            "progress": progress, "model_stream": false,
             "generation": task.generation, "round": task.round - task.round_base, "max_rounds": self.project.max_rounds,
             "requested_mode": task.requested_mode, "confirmed_mode": task.confirmed_mode, "mode_source": task.mode_source,
             "worktree": task.worktree, "base_sha": task.base_sha, "expires_in_s": task.deadline.saturating_sub(now()),
@@ -1086,6 +1146,19 @@ impl Store<'_> {
 pub fn earlier(requests: &[String]) -> String {
     let past = &requests[..requests.len().saturating_sub(1)];
     past.iter().enumerate().map(|(i, r)| format!("- Yêu cầu {}: {}\n", i + 1, clip(r, 600).replace('\n', " "))).collect()
+}
+
+fn left_out(selection: &Selection) -> Vec<Value> {
+    selection.skipped.iter().map(|(path, why)| json!({"path": path, "reason": why})).collect()
+}
+
+fn listing(selection: &Selection) -> String {
+    let line = |p: &Pick| {
+        let lines: Vec<String> = p.lines.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+        let part = if lines.is_empty() { String::new() } else { format!(", chỉ dòng {}", lines.join(", ")) };
+        format!("  {}  ({}{part})", p.path, p.reasons.join(", "))
+    };
+    selection.picks.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn check_request_id(id: &str) -> Res<&str> {
