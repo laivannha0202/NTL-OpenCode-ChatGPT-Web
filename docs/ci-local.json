@@ -1,1 +1,14 @@
-{}
+{
+  "commit": "64870e055c2aed8ba5ae2c19701d8964cf1e5008",
+  "result": "PASS",
+  "where": "máy của chủ repo, không phải GitHub Actions",
+  "finished_at": "2026-12-30T08:38:44Z",
+  "system": "Linux 7.0.0-56-generic",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "steps": [
+    "msrv",
+    "verify",
+    "package",
+    "package_test"
+  ]
+}
