@@ -1,3 +1,4 @@
 target/
 dist/
 plugin/node_modules/
+__pycache__/
