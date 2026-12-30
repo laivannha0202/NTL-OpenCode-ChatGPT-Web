@@ -4,7 +4,7 @@
 
 ## Đọc trước: chưa có “GPT Web Free Auto” và “Think” trong `/models`
 
-Bạn chưa thể chọn model ChatGPT Web Free trong OpenCode, gõ yêu cầu một lần rồi nhận câu trả lời. OpenAI không công bố giao diện nào để chương trình khác gửi một lượt vào phiên chatgpt.com, chọn Think ở đó, hay đọc câu trả lời. Sign in with ChatGPT là dịch vụ khác: nó dành cho Responses API và theo OpenAI “does not grant access to their ChatGPT conversations”. Các fork có hai model như vậy đều điều khiển trình duyệt, cách bạn đã cấm. Bằng chứng: [docs/v3-transport.md](docs/v3-transport.md).
+Bạn chưa thể chọn model ChatGPT Web Free trong OpenCode, gõ yêu cầu một lần rồi nhận câu trả lời. Chưa có đường chính thức nào đã được kiểm chứng cho việc đó. Tài liệu OpenAI có một hướng đáng thử, nhưng nó cần tài khoản có nút **Add custom MCP server** và không chọn được Auto hay Think. Sign in with ChatGPT là dịch vụ khác: nó dành cho Responses API. Các fork có hai model như vậy đều điều khiển trình duyệt, cách dự án này không dùng. Bằng chứng: [docs/v4-transport.md](docs/v4-transport.md).
 
 | | Auto | Think |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Bạn chưa thể chọn model ChatGPT Web Free trong OpenCode, gõ yêu cầu m
 | ChatGPT xác nhận chế độ | Không bao giờ. `ntl` chỉ ghi điều bạn yêu cầu và điều bạn nói đã thấy | Như Auto |
 | Streaming | Không | Không |
 
-Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.6.7, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v3-matrix.md](docs/v3-matrix.md).
+Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.6.7, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v4-matrix.md](docs/v4-matrix.md).
 
 ## Cài
 
@@ -45,11 +45,12 @@ ntl open
 
 Trong OpenCode:
 
-1. `/ntl --think Sửa lỗi hàm cộng trong calc.py`. Lần đầu, ntl liệt kê tệp sẽ chia sẻ. Thêm `--yes` để đồng ý.
+1. `/ntl --think Sửa lỗi hàm cộng trong calc.py`. Nêu tên tệp, tên hàm, hoặc dán nguyên lỗi biên dịch. Lần đầu, ntl liệt kê tệp sẽ chia sẻ và lý do. Thêm `--yes` để đồng ý.
 2. Mở chatgpt.com, tự chọn Think, dán và gửi.
 3. Bấm Copy ở khối JSON, quay lại gõ `/ntl-apply`.
 4. Test còn đỏ thì gói tiếp theo đã nằm trong clipboard. Tối đa 3 vòng.
-5. `/ntl-follow Bạn vừa thay dòng nào?` để hỏi tiếp. `/ntl-report` hiện diff, kết quả test thật và lệnh `git apply` cho repo gốc.
+5. ChatGPT nói thiếu mã? `/ntl-more src/a.rs:100-200`, rồi dán lại vào cùng đoạn chat.
+6. `/ntl-follow Bạn vừa thay dòng nào?` để hỏi tiếp. `/ntl-report` hiện diff, kết quả test thật và lệnh `git apply` cho repo gốc.
 
 Mỗi vòng bạn làm bốn thao tác: dán, gửi, Copy, `/ntl-apply`.
 
@@ -58,10 +59,12 @@ Mỗi vòng bạn làm bốn thao tác: dán, gửi, Copy, `/ntl-apply`.
 | `/ntl [--think\|--auto] [--file tệp] [--yes] yêu cầu` | Tạo task và gói |
 | `/ntl-mcp …` | Tạo task để ChatGPT tự làm qua MCP |
 | `/ntl-apply` | Vá theo clipboard, chạy test |
+| `/ntl-more tệp[:đầu-cuối]` | Gửi thêm tệp hoặc dòng cho gói đang chờ |
 | `/ntl-follow [--full] câu hỏi` | Tiếp tục task đã xong. `--full` gửi lại đủ tệp cho đoạn chat mới |
-| `/ntl-modes [auto\|think]` | Xem mỗi chế độ làm được gì, chọn cho phiên này |
+| `/ntl-modes [auto\|think]` | Trạng thái từng chiều, vì sao bị chặn, chọn cho phiên này |
 | `/ntl-approve hash` | Duyệt bản vá từ MCP |
-| `/ntl-status`, `/ntl-report`, `/ntl-doctor` | Trạng thái, bằng chứng, kiểm tra |
+| `/ntl-status` | Trạng thái. Với task MCP, tự cập nhật từng bước |
+| `/ntl-report`, `/ntl-doctor` | Bằng chứng, kiểm tra |
 | `/ntl-cancel`, `/ntl-resume [rollback]` | Hủy, tiếp tục, hoặc bỏ lần ghi dở |
 
 Mỗi lệnh có bản CLI tương ứng, thêm `--json` cho máy đọc. Xem `ntl --help`.
@@ -75,12 +78,26 @@ Test cần toolchain ngoài `/usr`: `ntl init --ro-bind /đường/dẫn/toolcha
 - `ntl` không gọi API suy luận.
 - `ntl open` mở OpenCode trong profile riêng. Mọi provider bị chặn, và cả nhóm tiến trình nằm trong không gian mạng chỉ có loopback. Không dựng được lớp cách ly này thì nó thoát với `COST_GUARD_UNVERIFIED` trước khi OpenCode nhận bất cứ gì. Cấu hình, đăng nhập và lịch sử OpenCode của bạn không bị dùng hay sửa, nên giao diện và lịch sử cũ cũng không hiện ở đó.
 - Lớp bảo vệ chỉ áp dụng cho những gì `ntl open` mở. Chạy `opencode` thường thì prompt thường vẫn đi tới model bạn đang chọn.
-- `ntl open --chatgpt` là đường riêng và cần mạng. Nó chỉ cho đăng nhập OpenAI và không mở nếu profile đó có API key. OpenCode ghi đường này cần Plus hoặc Pro, một người dùng Free báo lỗi 400. Trước khi dùng, vào ChatGPT → Settings → Usage và để tắt mục cho ứng dụng dùng credit.
-- `ntl` không xem được hóa đơn. `ntl cost` in phần đã quan sát, còn phí thật luôn là `UNKNOWN`.
+- `ntl open --chatgpt` là đường riêng, có mạng, và không bao giờ tự bật khi ChatGPT Web lỗi. Nó dùng Responses API theo gói của bạn. OpenCode ghi cần Plus hoặc Pro, một người dùng Free báo lỗi 400. Đăng nhập bằng `ntl auth login`. Rồi vào ChatGPT → Settings → Usage, tắt mục cho ứng dụng dùng credit, và mở bằng `ntl open --chatgpt --credits-off`. Cờ này chỉ ghi lời của bạn, vì `ntl` không đọc được cài đặt đó.
+- `ntl` không đo yêu cầu mạng và không xem được hóa đơn. `ntl cost` in lần mở gần nhất, cách ly đã dựng, và lý do nếu bị từ chối. Phí thật luôn là `UNKNOWN`.
+
+### Khi `ntl open --chatgpt` báo profile có API key
+
+```sh
+ntl auth status                                   # loại đăng nhập và mã, không in khóa hay email
+ntl auth logout --profile chatgpt --dry-run
+ntl auth logout --profile chatgpt --credential cred_…
+```
+
+Lệnh này chỉ đụng profile riêng của `ntl`. Đăng nhập của OpenCode thường còn nguyên.
 
 ## WEB_MCP
 
 Cần tài khoản có nút **Add custom MCP server** và một tunnel của OpenAI. Help Center chỉ nêu Business, Enterprise và Edu, nên Free có thể không có. Cách cài, kiểm tra, thu hồi và gỡ: [docs/tunnel.vi.md](docs/tunnel.vi.md). `ntl probe start` tạo repo mồi để bạn thử mà không đụng dự án thật.
+
+Bạn dán prompt một lần. Sau đó `/ntl-status` hiện từng bước ChatGPT làm. Tiến độ đó do `ntl` ghi, còn câu trả lời của ChatGPT nằm ở ChatGPT.
+
+Muốn thử Auto và Think trên tài khoản của bạn: `scripts/live_test.py` dẫn bạn qua bảy lượt và ghi kết quả. Nó không mở trình duyệt.
 
 ## Rủi ro
 
@@ -96,7 +113,7 @@ Chi tiết: [docs/security.md](docs/security.md).
 | Thông báo | Cách xử lý |
 | --- | --- |
 | `NOT_TRUSTED` | Chạy `ntl init` trong dự án |
-| `COST_GUARD_UNVERIFIED` | Cài bubblewrap. Nếu thông báo nêu tên model, kiểm tra `/etc/opencode` |
+| `COST_GUARD_UNVERIFIED` | Cài bubblewrap. Nếu thông báo nêu tên model, kiểm tra `/etc/opencode`. Nếu nêu loại đăng nhập, xem mục Chi phí |
 | `NO_SANDBOX` | Test bị khóa cho đến khi bubblewrap chạy. Xem `ntl doctor` |
 | `STALE` | Phản hồi thuộc lượt cũ. Gửi gói mới nhất |
 | `RECOVERY` | Lần ghi bị ngắt. Chạy `ntl resume` hoặc `ntl resume --rollback` |
@@ -112,7 +129,7 @@ ntl uninstall --dry-run
 ntl uninstall             # giữ tệp bạn đã sửa. --purge xóa cả trạng thái, cấu hình và worktree
 ```
 
-Quay lại 0.1.0: checkout `2b95c62`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi. Nếu đã dùng `--auto-path`, xóa `auto_paths` trong tệp dự án ở `~/.config/ntl/projects` trước.
+Quay lại 0.3.0: checkout `11499c0`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi.
 
 ## Tài liệu
 

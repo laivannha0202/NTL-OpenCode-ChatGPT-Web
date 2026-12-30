@@ -1,0 +1,75 @@
+{
+  "paid_inference_requests_observed": 0,
+  "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
+  "provider_ids": [
+    "trap",
+    "openai",
+    "evil"
+  ],
+  "auth_kind": "fake",
+  "fallback_attempts": 0,
+  "charge_evidence": "UNKNOWN",
+  "observed_at": 1798623331,
+  "sources": [
+    {
+      "source": "provider trong config user",
+      "control_hits": 6,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "khóa trong biến môi trường",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "khóa trong kho đăng nhập",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "config dự án, chạy từ thư mục con",
+      "control_hits": 6,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "plugin tự gọi mạng",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "dịch vụ nền cũ",
+      "control_hits": 8,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "khóa trong profile free của ntl",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": null
+    }
+  ],
+  "last_guard": {
+    "attempt_id": "50c36b2989c7",
+    "auth_kind": "not_checked",
+    "charge_evidence": "UNKNOWN",
+    "coverage": "suy ra từ cách ly, không phải số đo: nhân Linux chỉ cho mọi tiến trình con của lần mở này dùng loopback. Không gồm opencode mở ngoài ntl, trình duyệt và tunnel-client",
+    "exit_code": 0,
+    "isolation": "loopback_only",
+    "mode": "strict_free",
+    "observed_at": 1798623331,
+    "opencode_version": "2.6.7",
+    "paid_inference_requests_observed": "UNKNOWN",
+    "profile": "free",
+    "provider_ids": [],
+    "reason": null,
+    "requests_blocked": "UNKNOWN",
+    "stage": "exited",
+    "started_at": 1798623328
+  }
+}

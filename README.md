@@ -4,7 +4,7 @@
 
 ## Read this first: "GPT Web Free Auto" and "Think" are not in `/models`
 
-You cannot yet pick a ChatGPT Free web model in OpenCode, type a prompt once and get the answer back. OpenAI publishes no interface that lets another program send a turn to a chatgpt.com session, choose Think there, or read the reply. Sign in with ChatGPT is a different service: it covers Responses API requests and, in OpenAI's words, "does not grant access to their ChatGPT conversations". The forks that do offer such models drive a browser, which this project excludes. Evidence: [docs/v3-transport.md](docs/v3-transport.md).
+You cannot yet pick a ChatGPT Free web model in OpenCode, type a prompt once and get the answer back. No official route for that has been verified. OpenAI's documentation has one lead worth trying, but it needs an account that shows **Add custom MCP server**, and it cannot choose Auto or Think. Sign in with ChatGPT is a different service: it covers Responses API requests. The forks that do offer such models drive a browser, which this project excludes. Evidence: [docs/v4-transport.md](docs/v4-transport.md) (Vietnamese).
 
 | | Auto | Think |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ You cannot yet pick a ChatGPT Free web model in OpenCode, type a prompt once and
 | Mode confirmed by ChatGPT | Never. `ntl` records what you asked for and what you say you saw | Same |
 | Streaming | No | No |
 
-Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64), OpenCode 2.6.7, bubblewrap 0.9.0. Per-item status: [docs/v3-matrix.md](docs/v3-matrix.md).
+Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64), OpenCode 2.6.7, bubblewrap 0.9.0. Per-item status: [docs/v4-matrix.md](docs/v4-matrix.md).
 
 ## Try it in five minutes
 
@@ -36,11 +36,12 @@ ntl open
 
 Then, inside OpenCode:
 
-1. `/ntl --think Fix the add function in calc.py`. The first time, `ntl` lists the files it would share and asks for `--yes`.
+1. `/ntl --think Fix the add function in calc.py`. Name a file or a function, or paste a compiler error. The first time, `ntl` lists the files it would share and why, and asks for `--yes`.
 2. Open chatgpt.com, pick Think yourself, paste and send.
 3. Press Copy on the JSON block, return and type `/ntl-apply`.
 4. If tests are still red, the next packet is already on the clipboard. The limit is 3 rounds.
-5. `/ntl-follow Which line did you change?` asks a follow-up. `/ntl-report` shows the diff, the real test results and the `git apply` command for your repository.
+5. If ChatGPT says code is missing, `/ntl-more src/a.rs:100-200` and paste again in the same chat.
+6. `/ntl-follow Which line did you change?` asks a follow-up. `/ntl-report` shows the diff, the real test results and the `git apply` command for your repository.
 
 Each round takes four actions from you: paste, send, copy, `/ntl-apply`.
 
@@ -49,10 +50,12 @@ Each round takes four actions from you: paste, send, copy, `/ntl-apply`.
 | `/ntl [--think\|--auto] [--file path] [--yes] request` | Create a task and its packet |
 | `/ntl-mcp …` | Create a task for ChatGPT to carry out over MCP |
 | `/ntl-apply` | Apply the clipboard reply and run the tests |
+| `/ntl-more path[:first-last]` | Add files or lines to the packet you are working with |
 | `/ntl-follow [--full] question` | Continue a finished task. `--full` resends every file for a new chat |
-| `/ntl-modes [auto\|think]` | Show what each mode can do, and choose one for this session |
+| `/ntl-modes [auto\|think]` | Show the state of each part and why it is blocked, and choose a mode for this session |
 | `/ntl-approve hash` | Approve a patch proposed over MCP |
-| `/ntl-status`, `/ntl-report`, `/ntl-cancel`, `/ntl-resume [rollback]`, `/ntl-doctor` | State, evidence, control, checks |
+| `/ntl-status` | State. For an MCP task it updates itself step by step |
+| `/ntl-report`, `/ntl-cancel`, `/ntl-resume [rollback]`, `/ntl-doctor` | State, evidence, control, checks |
 
 Every command has a CLI form with `--json`. See `ntl --help`.
 
@@ -61,12 +64,24 @@ Every command has a CLI form with `--json`. See `ntl --help`.
 - `ntl` calls no inference API.
 - `ntl open` starts OpenCode in its own profile, with every provider denied and its processes in a network namespace that has only loopback. If that isolation cannot be set up, it exits with `COST_GUARD_UNVERIFIED` before OpenCode sees anything. Your own OpenCode settings, sign-ins and sessions are neither used nor changed, so your theme and history do not appear there either.
 - This covers only what `ntl open` starts. Plain `opencode` still sends an ordinary prompt to whichever model you have selected.
-- `ntl open --chatgpt` is separate and needs the network. It allows only OpenAI sign-in, and refuses to start if an API key is stored in that profile. OpenCode documents this route for Plus and Pro. A Free user reported error 400.
-- `ntl` cannot see your invoice. `ntl cost` prints what was observed, and the charge stays `UNKNOWN`.
+- `ntl open --chatgpt` is separate, uses the network, and is never a fallback. It calls the Responses API on your ChatGPT plan. OpenCode documents this route for Plus and Pro, and a Free user reported error 400. Sign in with `ntl auth login`. Then turn off credit use for apps in ChatGPT under Settings → Usage, and start with `ntl open --chatgpt --credits-off`. That flag records your word, because `ntl` cannot read the setting.
+- `ntl` does not measure network requests and cannot see your invoice. `ntl cost` prints the latest start, the isolation that was in place, and the reason if it was refused. The charge stays `UNKNOWN`.
+
+If `ntl open --chatgpt` reports an API key in its profile:
+
+```sh
+ntl auth status                                   # kinds and IDs, never keys or e-mail addresses
+ntl auth logout --profile chatgpt --dry-run
+ntl auth logout --profile chatgpt --credential cred_…
+```
+
+This touches only `ntl`'s own profile. Your normal OpenCode sign-ins stay as they are.
 
 ## WEB_MCP
 
-This needs an account that shows **Add custom MCP server** and an OpenAI tunnel. OpenAI's Help Center lists only Business, Enterprise and Edu for this feature, so Free may not have it. Setup, checks and removal are in [docs/tunnel.vi.md](docs/tunnel.vi.md) (Vietnamese). `ntl probe start` creates a disposable repository so you can test without risking a project.
+This needs an account that shows **Add custom MCP server** and an OpenAI tunnel. OpenAI's Help Center lists only Business, Enterprise and Edu for this feature, so Free may not have it. Setup, checks and removal are in [docs/tunnel.vi.md](docs/tunnel.vi.md) (Vietnamese). `ntl probe start` creates a disposable repository so you can test without risking a project. You paste the prompt once, and `/ntl-status` then shows each step as ChatGPT takes it. ChatGPT's own answer stays in ChatGPT.
+
+To try Auto and Think on your own account, `scripts/live_test.py` walks you through seven turns and records the result. It does not open a browser.
 
 ## Risks
 
@@ -82,7 +97,7 @@ More in [docs/security.md](docs/security.md).
 | Message | What to do |
 | --- | --- |
 | `NOT_TRUSTED` | Run `ntl init` in the project |
-| `COST_GUARD_UNVERIFIED` | Install bubblewrap. If the message names a model, check `/etc/opencode` |
+| `COST_GUARD_UNVERIFIED` | Install bubblewrap. If the message names a model, check `/etc/opencode`. If it names a sign-in, see Cost |
 | `NO_SANDBOX` | Tests stay locked until bubblewrap works. Run `ntl doctor` |
 | `STALE` | The reply belongs to an older turn. Send the newest packet |
 | `RECOVERY` | A write was interrupted. Run `ntl resume`, or `ntl resume --rollback` |
@@ -95,7 +110,7 @@ ntl uninstall --dry-run
 ntl uninstall            # keeps files you edited. --purge also deletes state, settings and worktrees
 ```
 
-To return to version 0.1.0, check out `2b95c62` and run `target/release/ntl install` from that build. It reads tasks written by this version. If you used `--auto-path`, delete `auto_paths` from the project file in `~/.config/ntl/projects` first.
+To return to version 0.3.0, check out `11499c0` and run `target/release/ntl install` from that build. It reads tasks written by this version.
 
 ## Documentation
 

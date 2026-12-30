@@ -21,9 +21,19 @@ Không tin: mã nguồn, output của test, README, phản hồi của model, th
 1. **Profile riêng.** Config, data, state, cache của OpenCode nằm trong `~/.local/state/ntl/opencode/free`. Biến môi trường theo danh sách cho phép, nên khóa API, `OPENCODE_*` và proxy bị bỏ. Config dự án bị tắt. Policy chặn mọi provider, integration, web search và MCP. OpenCode chạy server riêng, không dùng dịch vụ nền có sẵn.
 2. **Không có mạng.** Cả cây tiến trình nằm trong network namespace của bubblewrap, chỉ có loopback riêng. Lớp này không phụ thuộc OpenCode đọc cấu hình thế nào, nên plugin tự gọi mạng cũng không ra được.
 
-Trước khi mở, `ntl` thử namespace và hỏi chính OpenCode đã khóa có model nào không. Sai một điều thì thoát với `COST_GUARD_UNVERIFIED`.
+Trước khi mở, `ntl` thử namespace, kiểm tra phiên bản và hỏi chính OpenCode đã khóa có model nào không. Mọi câu hỏi này chạy không có mạng, tối đa 45 giây và 1 MiB. Sai một điều thì thoát với `COST_GUARD_UNVERIFIED`.
 
-`ntl open --chatgpt` cần mạng nên chỉ có lớp 1, với kho đăng nhập riêng và provider `openai`. Có API key trong kho đó thì không mở. Nếu bạn nhập API key qua `/connect` khi OpenCode đang mở, `ntl` chỉ phát hiện ở lần mở sau.
+`ntl open --chatgpt` cần mạng nên chỉ có lớp 1, với kho đăng nhập riêng và provider `openai`. Nó chỉ mở khi:
+
+- Danh sách đăng nhập đọc được trọn vẹn và có đúng một mục: OpenAI, OAuth. Trường thiếu, kiểu lạ, hai tài khoản, hay một khóa của bất kỳ nhà cung cấp nào đều bị từ chối.
+- Profile không có `opencode.json` hay plugin lạ, vì chúng có thể đổi địa chỉ nhận yêu cầu.
+- Bạn thêm `--credits-off`.
+
+Trong phiên đó `/connect` bị khóa, nên không thêm được API key sau khi kiểm tra. Danh sách đăng nhập được hỏi không kèm policy: OpenCode giấu mọi đăng nhập mà policy cấm kết nối, nên hỏi kèm policy sẽ bỏ sót.
+
+`ntl auth` là đường quản trị riêng với tham số cố định. Nó xem và gỡ được đăng nhập của profile bị từ chối, nhưng không mở phiên, không nhận model, prompt hay `--server`. Khóa được gỡ khi không có mạng. Đăng xuất ChatGPT có mạng, để OpenCode thu hồi quyền ở OpenAI.
+
+`ntl` không phân biệt được đăng nhập Codex kiểu cũ với Sign in with ChatGPT, vì `auth list` gọi cả hai là `oauth`. `ntl auth login` chỉ dùng cách mới.
 
 `tunnel-client`, trình duyệt và `opencode` mở ngoài `ntl` không được bảo vệ.
 
@@ -35,5 +45,6 @@ Trước khi mở, `ntl` thử namespace và hỏi chính OpenCode đã khóa c�
 - Gói gửi ChatGPT chịu chính sách dữ liệu của OpenAI. Free có thể dùng nội dung để huấn luyện nếu bạn chưa tắt.
 - Token MCP nằm trong nội dung chat, clipboard và tệp gói 0600. Ai đọc được nó và gọi được tunnel đều dùng được đến khi hết hạn.
 - `ntl` không xóa clipboard, vì lúc đó có thể đã là nội dung khác của bạn.
-- Tên client MCP do client tự khai, không chứng minh cuộc gọi đến từ tài khoản Free. `--attest-free` chỉ ghi lời của bạn.
+- Tên client MCP do client tự khai, không chứng minh cuộc gọi đến từ tài khoản Free. `--attest-free` chỉ ghi lời của bạn, cho đúng bằng chứng bạn đã xem, và hết hạn sau tối đa 30 phút.
+- Bằng chứng MCP nằm trong tệp của chính bạn. Tiến trình khác chạy dưới tài khoản Linux này sửa được nó.
 - Lệnh shell bạn tự gõ trong OpenCode có thể nhờ dịch vụ khác của máy, ví dụ `systemd-run --user`, chạy ngoài network namespace.

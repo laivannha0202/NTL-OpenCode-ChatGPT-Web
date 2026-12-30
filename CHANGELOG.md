@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.0 (chưa phát hành)
+
+Bản xem trước. Vẫn không có model ChatGPT Web trong `/models`.
+
+### Thay đổi cách dùng
+
+- `ntl open --chatgpt` cần thêm `--credits-off`: bạn xác nhận đã tắt việc ứng dụng khác dùng credit. Nó chỉ mở khi profile có đúng một đăng nhập ChatGPT.
+- Đăng nhập và đăng xuất chuyển sang `ntl auth login`, `ntl auth status`, `ntl auth logout`. `/connect` bị khóa trong phiên `--chatgpt`.
+- `ntl doctor --live --attest-free` cần mã do `ntl doctor --live` in ra. Xác nhận hết hiệu lực cùng lượt MCP, tối đa 30 phút. Xác nhận từ bản 0.3 không còn giá trị.
+- Prompt MCP bắt đầu bằng `ping` với mã riêng của lượt.
+- `ntl cost` không còn ghi số 0. Nó báo cách ly đã dựng, vì `ntl` không đo được yêu cầu.
+
+### Thêm
+
+- `ntl` tự chọn tệp theo tên hàm, lỗi biên dịch, stack trace, import, nơi gọi và test. Mỗi tệp có lý do. `ntl pack --dry-run` xem trước.
+- Tệp dài chỉ gửi đoạn liên quan. `ntl more` và `/ntl-more` gửi thêm tệp hoặc dòng.
+- `/ntl-status` tự cập nhật từng bước trong lúc ChatGPT làm việc qua MCP.
+- `/ntl-modes` tách ba chiều: mở lượt, gọi MCP, câu trả lời.
+- `ntl probe revoke` thu hồi lượt xác minh.
+- `search_text` có `offset` để xem trang tiếp.
+
+### Sửa
+
+- Danh sách đăng nhập có dạng lạ bị coi là chưa đăng nhập, nên `ntl open --chatgpt` vẫn mở.
+- Khóa của nhà cung cấp khác trong profile ChatGPT không bị phát hiện, vì OpenCode giấu nó khi policy cấm kết nối.
+- Lệnh gỡ API key mà `ntl` hướng dẫn lại bị chính `ntl` chặn.
+- `ntl doctor` ghép công cụ từ nhiều task thành một lượt WEB_MCP.
+- Xác nhận tài khoản Free không bao giờ hết hạn.
+- `ntl cost` giữ kết quả cũ khi lần mở sau bị từ chối.
+- Tạo task và chạy test trên repo lớn nhanh hơn, nhờ checkout và chép tệp song song.
+
 ## 0.3.0 (chưa phát hành)
 
 Bản xem trước. Chỉ gồm MANUAL và WEB_MCP. Không có model ChatGPT Web trong `/models`.

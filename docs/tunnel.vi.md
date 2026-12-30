@@ -44,9 +44,17 @@ Giữ dấu nháy kép quanh đường dẫn có dấu cách. Profile chỉ lưu
 1. Trong ChatGPT: Plugins → **+** → **Add custom MCP server** → Connection **Tunnel**, chọn tunnel, đặt tên `ntl`.
 2. Dán nội dung tệp `packet` vào một đoạn chat Free, gửi, và tự duyệt các xác nhận của ChatGPT.
 3. Khi ChatGPT báo chờ duyệt: `ntl --root ~/.local/state/ntl/probe/repo approve <hash>`, rồi bảo nó tiếp tục.
-4. `ntl probe check`. `bait_returned` là PASS nghĩa là bên gọi đã đọc tệp mồi, vì giá trị đó không nằm ở nơi khác.
+4. `ntl probe check`. `bait_returned` là PASS nghĩa là bên gọi đã đọc tệp mồi, vì giá trị đó không nằm ở nơi khác. `complete: true` nghĩa là mọi bước xảy ra trong đúng lượt này, trên một kết nối.
 
-`ntl` không biết ai đã gọi. Để ghi lời xác nhận của bạn: `ntl doctor --live` lấy nonce, nhờ ChatGPT gọi `ping` với nonce đó, rồi chạy `ntl doctor --live --attest-free` trong dự án. Kết quả được ghi là `user_observed`.
+Prompt đã có sẵn mã `ping`. Mã dùng một lần, trong 30 phút, và chỉ cho lượt đó. Mất kết nối giữa chừng thì lượt mất giá trị xác minh: `ntl probe start` lại.
+
+`ntl` không biết ai đã gọi. Để ghi lời xác nhận của bạn, trong 30 phút đó:
+
+```sh
+ntl --root ~/.local/state/ntl/probe/repo doctor --live     # in ra lệnh --attest-free kèm mã bằng chứng
+```
+
+Chạy đúng lệnh được in. Kết quả ghi là `user_observed`, hết hạn cùng lượt, và mất hiệu lực khi có thêm bước mới, khi hủy, hay khi đăng xuất. `ntl probe revoke` thu hồi ngay.
 
 ## Dùng với dự án thật
 
@@ -67,7 +75,7 @@ Mặc định mỗi bản vá cần `/ntl-approve hash`. Để tự áp dụng t
 
 ## Thu hồi và gỡ
 
-1. `ntl cancel` thu hồi token của task.
+1. `ntl cancel` thu hồi token và lượt xác minh của task.
 2. Ctrl+C `tunnel-client run`, rồi `unset CONTROL_PLANE_API_KEY`.
 3. Xóa runtime key và tunnel trên Platform. Xóa plugin `ntl` trong ChatGPT.
 4. `rm ~/.config/tunnel-client/ntl.yaml ~/.local/bin/tunnel-client`

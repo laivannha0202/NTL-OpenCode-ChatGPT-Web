@@ -1,33 +1,38 @@
 # Nghiệm thu
 
-Chạy lại: `scripts/verify.sh`. Không có ChatGPT trong bất kỳ kiểm tra nào dưới đây. Mức đạt cao nhất: **MANUAL**, với phản hồi mẫu. Bảng 12 mục và bảng theo chế độ: [v3-matrix.md](v3-matrix.md). Kết quả của bản trước: [v3-baseline.md](v3-baseline.md).
+Chạy lại: `scripts/verify.sh`. Không có ChatGPT trong bất kỳ kiểm tra nào dưới đây. Mức đã triển khai: **MANUAL** cho cả Auto và Think. Mức đã kiểm chứng với tài khoản thật: **NONE**.
 
-| Phần | Kết quả ngày 2026-12-30 |
+- Trạng thái mười mục, bảng theo chế độ và số đo: [v4-matrix.md](v4-matrix.md)
+- Bốn lỗi của V3: [v4-regressions.md](v4-regressions.md)
+- Kết quả của bản 0.3.0: [v3-matrix.md](v3-matrix.md), [v3-bench.json](v3-bench.json), [v3-cost.json](v3-cost.json)
+
+## Các mức
+
+| Mức | Nghĩa |
 | --- | --- |
-| Test Rust | 41 đạt: 4 unit, 15 manual, 7 MCP stdio, 15 V3 |
-| `scripts/opencode_test.py`, TUI OpenCode 2.6.7 thật | Đạt, gồm một phiên Auto và một phiên Think |
-| `scripts/tunnel_test.py`, tunnel-client 0.0.23 thật, control plane giả | 16 kiểm tra đạt |
-| `cargo +1.89.0 check --locked` | Đạt |
-| `actionlint` 1.7.12 | Đạt |
-| `scripts/ci-local.sh` | CI chạy trên máy của chủ repo. Commit đã đạt: [ci-local.json](ci-local.json) |
-| GitHub Actions | Chưa chạy được: GitHub từ chối khởi động job vì tài khoản bị khóa do thanh toán |
+| OFFLINE_TEST | Chỉ có fixture hoặc client thử |
+| MANUAL | Bạn chuyển gói và câu trả lời bằng clipboard |
+| WEB_MCP | Bạn gửi prompt trên chatgpt.com, ChatGPT gọi `ntl` thật |
+| FULL_WEB | Chọn trong `/models`, gõ prompt thường, ChatGPT Web Free gọi MCP trong cùng lượt, câu trả lời về đúng phiên OpenCode |
 
-## Kịch bản
+`PLAN_AUTH`, tức `ntl open --chatgpt`, là kênh riêng. Nó không được tính vào mức nào ở trên.
 
-| ID | Kết quả | Bằng chứng |
-| --- | --- | --- |
-| T01 | PASS một phần | Plugin nạp trong profile riêng, provider có sẵn còn nguyên, `/models` trống. Không có hai mục Auto, Think |
-| T02 | BLOCKED | Cần ChatGPT |
-| T03 | BLOCKED | Cần ChatGPT. Phần cục bộ: đổi Auto, Think, Auto trong một phiên không giữ cờ cũ. Không giả lập lỗi DOM vì dự án không có adapter DOM |
-| T04 | PASS với phản hồi mẫu | Cả hai chế độ trong TUI: test đỏ, vá, test xanh, repo gốc không đổi |
-| T05 | PASS với phản hồi mẫu | Hỏi tiếp trả về dòng 6 của `calc.py` và kết quả test thật. Dự án khác bị từ chối. Hủy rồi mở lại không ghi lặp |
-| T06 | PASS một phần với client giả | Chưa duyệt, thiếu quyền tunnel, tunnel chết giữa lượt, hết hạn, mất Think. Rate limit của ChatGPT không áp dụng vì `ntl` không gửi lượt |
-| T07 | PASS trong phạm vi đo | Sáu nguồn khóa giả, 0 yêu cầu qua `ntl open`. Phí thật UNKNOWN. Số liệu: [v3-cost.json](v3-cost.json) |
-| T08 | PASS | Cài, cài lại, nâng cấp, tệp bị sửa, JSONC, plugin khác, gỡ, không còn tiến trình |
+## Đã chạy
+
+| Phần | Kết quả |
+| --- | --- |
+| Test Rust | 64 đạt: 12 unit, 4 context, 15 manual, 6 MCP stdio, 14 V3, 13 V4 |
+| `scripts/opencode_test.py`, TUI OpenCode 2.6.7 thật | 79 kiểm tra đạt: một phiên Auto, một phiên Think, một phiên MCP có `/ntl-status` tự cập nhật, bảy nguồn khóa giả, gỡ khóa |
+| `scripts/tunnel_test.py`, tunnel-client 0.0.23 thật, control plane giả | 21 kiểm tra đạt |
+| `scripts/live_test_test.py` | Trợ lý thử tay chạy với người dùng giả |
+| `scripts/ci-local.sh` | Từ clone sạch. Kết quả nằm ngoài repo, ở `~/.cache/ntl-ci/<sha>` |
+| GitHub Actions | Chỉ có run 52711518367 ngày 2026-12-30, hỏng. Chưa chạy lại |
+
+Hai test của 0.3.0 đã được thay: `only_a_fresh_locally_issued_nonce_counts_as_evidence` và `doctor_needs_the_users_word_before_it_claims_web_mcp`. Chúng khẳng định đúng hành vi của lỗi V3-01 và V3-02. Test mới trong `tests/v4.rs` kiểm tra cùng tình huống theo quy tắc mới.
 
 ## Chi phí
 
-Mỗi nguồn được thử ba lần với cùng một provider bẫy trên localhost. Đối chứng dùng `opencode` thường.
+Mỗi nguồn dùng cùng một provider bẫy trên localhost. Đối chứng là `opencode` thường. Mỗi lần thử qua `ntl` đều xác nhận phiên đã mở thật trước khi tính 0. Số liệu: [v4-cost.json](v4-cost.json).
 
 | Nguồn khóa giả | Đối chứng | `ntl open` | `ntl open --chatgpt` |
 | --- | --- | --- | --- |
@@ -37,42 +42,25 @@ Mỗi nguồn được thử ba lần với cùng một provider bẫy trên loc
 | Config dự án, chạy từ thư mục con | có | 0 | 0 |
 | Plugin tự gọi mạng | có | 0 | 0 |
 | Dịch vụ nền đang chạy | có | 0 | 0 |
+| Khóa trong profile `free` của `ntl` | có | 0 | không áp dụng |
+| Khóa cạnh OAuth trong profile `chatgpt` | – | không áp dụng | từ chối mở |
+
+Số 0 là số yêu cầu tới bẫy, không phải hóa đơn. Hóa đơn: UNKNOWN.
 
 ## Hiệu năng
 
-`scripts/bench.py`, máy đích, seed 7, hai bản đo trong cùng một lần chạy. Status 100 lần, tác vụ nhanh 20 lần, test 5 lần, dọn dẹp 1 lần. Số đầy đủ: [v3-bench.json](v3-bench.json).
+`scripts/bench.py`, máy đích, seed 7, hai bản đo trong cùng một lần chạy. Status 100 lần, tác vụ nhanh 20 lần, test 5 lần, dọn dẹp 1 lần. Bảng số: [v4-matrix.md](v4-matrix.md#số-đo). Số đầy đủ: [v4-bench.json](v4-bench.json).
 
-| Chỉ số | Mục tiêu | 0.1.0 | 0.3.0 |
-| --- | --- | --- | --- |
-| RSS MCP rảnh, MiB | < 50 | 5,6 | 5,5 |
-| RSS đỉnh, 10.000 tệp, MiB | < 50 | 9,6 | 9,7 |
-| CPU rảnh, % | < 1 | 0,0 | 0,0 |
-| status p95, 3 tệp, ms | < 200 | 15,5 | 7,9 |
-| status p95, 10.000 tệp, ms | < 200 | 5,5 | 6,3 |
-| Binary, MiB | – | 4,84 | 5,02 |
-
-| Median ở 10.000 tệp, ms | 0.1.0 | 0.3.0 |
-| --- | --- | --- |
-| Tạo gói | 2401 | 2322 |
-| Chạy một test | 1318 | 1139 |
-| Tìm chuỗi qua MCP | 2906 | 256 |
-| Đọc một tệp qua MCP | 10,3 | 4,0 |
-| Liệt kê tệp qua MCP | 10,1 | 9,9 |
-
-- `status` không quét repo, nên không chậm theo số tệp.
-- Tìm chuỗi nhanh hơn vì biểu thức nhận diện bí mật không còn rơi vào đường chậm khi gặp chữ có dấu.
-- Ở repo 3 tệp, hai lệnh đọc MCP tăng khoảng 1,5 ms (hơn 20%). Đó là hai lần ghi nhỏ cho nhật ký và số lần gọi token. Chấp nhận, vì mỗi lần gọi qua tunnel tốn hơn nhiều.
-- Tạo gói và chạy test phần lớn là `git worktree add` và chép tệp vào sandbox.
-- Page cache không bị xóa, nên không có số đo cache lạnh thật. Chưa đo OpenCode, trình duyệt và tunnel-client. 50.000 tệp chưa chạy.
+- Tạo gói và chạy test nhanh hơn vì checkout và chép tệp vào sandbox chạy song song. Không có cache nào tham gia.
+- Hỏi tiếp nhanh hơn vì index của worktree được làm mới một lần. Trước đó Git băm lại mọi tệp ở mỗi lần `diff`, tùy lúc tạo.
+- Page cache không bị xóa, nên không có số đo cache lạnh. Chưa đo OpenCode, trình duyệt và tunnel-client.
+- Trên repo 3 tệp, chênh lệch giữa hai bản nằm trong nhiễu.
 
 ## Cần bạn thử
 
-Dùng hai worktree sạch cùng commit, mỗi chế độ một worktree. Kiểm tra trên giao diện rằng bạn đang ở tài khoản Free. Đừng ghi email vào báo cáo.
+Kiểm tra trên giao diện rằng bạn đang ở tài khoản Free. Đừng ghi email vào báo cáo.
 
-1. Trong repo thử, `ntl open`, rồi `/ntl --auto` hoặc `/ntl --think` với yêu cầu: “Đọc README và test hiện có. Xác định lỗi trong hàm cộng trong calc.py, chỉ sửa file cài đặt, không thay đổi test.”
-2. Dán, gửi, Copy, `/ntl-apply`. Nếu thấy chế độ trên giao diện thì dùng `ntl apply --saw-mode think` thay cho `/ntl-apply`.
-3. `/ntl-follow Bạn vừa thay dòng nào và kết quả kiểm thử thực tế là gì?`, rồi `/ntl-apply`.
-4. `/ntl-follow Giải thích trường hợp biên của hàm này.`
-5. Xem có nút **Add custom MCP server** không. Có thì làm theo [tunnel.vi.md](tunnel.vi.md).
-
-Tạo repo thử: `scripts/fixture.sh /tmp/thử-auto`.
+1. `scripts/live_test.py`: bảy lượt trên chatgpt.com, xem Auto và Think có chạy trên tài khoản của bạn.
+2. Hai repo thử, mỗi chế độ một repo: `scripts/fixture.sh /tmp/thử-auto`. Trong đó `ntl init --test 'unit=python3 -m unittest discover -s tests'`, `ntl open`, rồi `/ntl --auto` hoặc `/ntl --think` với yêu cầu: “Đọc README và test, tái hiện lỗi hàm cộng trong calc.py, chỉ sửa hàm đó, chạy lại toàn bộ test đã cho, báo diff và kết quả từng lệnh. Không sửa test.”
+3. `/ntl-follow Bạn sửa tệp nào, dòng nào, và test chạy bằng lệnh gì?`, rồi `/ntl-follow Giải thích trường hợp biên của hàm này.`
+4. chatgpt.com/plugins, bấm **+**. Có **Add custom MCP server** thì làm theo [tunnel.vi.md](tunnel.vi.md).

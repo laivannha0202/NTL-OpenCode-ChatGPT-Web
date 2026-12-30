@@ -1,0 +1,861 @@
+{
+  "observed_at": "2026-12-30",
+  "environment": "CaramOS 1.7.0.4 x86_64, i9-8950HK, OpenCode 2.6.7, tunnel-client 0.0.23, Rust 1.101.0",
+  "baseline_sha": "11499c03d219c09d61b46a98afe2fa3985c4882f",
+  "tested_sha": "01fc9568665dc63c58991a808bbd5743a1dfec3e",
+  "totals": {
+    "BLOCKED": 2,
+    "PARTIAL": 5,
+    "PASS": 3
+  },
+  "rows": [
+    {
+      "id": "P0-01",
+      "summary": "Hợp đồng suy luận",
+      "baseline": "V3 ghi không tìm thấy giao diện nào",
+      "diagnosis": "Ba fork đều đi qua trình duyệt. Tài liệu OpenAI có `ui/message` của MCP App và MCP Events, đều làm ChatGPT chạy lượt mới, nhưng chưa thử được và không có trường chọn Auto hay Think.",
+      "changes": [
+        "docs/v4-transport.md",
+        "src/modes.rs dimensions"
+      ],
+      "tests": [],
+      "commands": [],
+      "observed": "Có hai hướng chính thức cần thử. Không có lượt nào đi và về từ OpenCode",
+      "evidence_kind": [
+        "static"
+      ],
+      "status": "BLOCKED",
+      "blocker": "Cả hai hướng cần tài khoản có Add custom MCP server",
+      "next_action": "Bạn mở chatgpt.com/plugins, bấm +, xem có mục đó không"
+    },
+    {
+      "id": "P0-02",
+      "summary": "Kiểm thử tài khoản Free",
+      "baseline": "Chưa có quy trình riêng",
+      "diagnosis": "Thiếu công cụ ghi kết quả thử tay mà không lẫn mock với thật.",
+      "changes": [
+        "scripts/live_test.py",
+        "scripts/live_test_test.py"
+      ],
+      "tests": [
+        "scripts/live_test_test.py"
+      ],
+      "commands": [
+        {
+          "command": "python3 scripts/live_test_test.py",
+          "exit_code": 0
+        }
+      ],
+      "observed": "Trợ lý bảy lượt chạy với người dùng giả. Chưa có lượt thật nào",
+      "evidence_kind": [
+        "mock"
+      ],
+      "status": "BLOCKED",
+      "blocker": "Cần tài khoản ChatGPT Free của bạn",
+      "next_action": "Bạn chạy scripts/live_test.py một lần"
+    },
+    {
+      "id": "P0-03",
+      "summary": "MCP và tunnel",
+      "baseline": "Đủ bước với client giả, nhưng probe và doctor dùng hai loại mã khác nhau",
+      "diagnosis": "Prompt của `ntl probe` bảo gọi `ping` với mã tùy ý, còn doctor chỉ nhận mã do nó phát, nên một lượt mồi không bao giờ thành bằng chứng.",
+      "changes": [
+        "src/evidence.rs issue, ping, record",
+        "src/probe.rs check, revoke",
+        "src/context.rs mcp_prompt",
+        "scripts/tunnel_test.py whole_chain"
+      ],
+      "tests": [
+        "the_probe_tells_a_reader_of_the_bait_from_a_guess",
+        "full_cycle_with_automatic_write_policy"
+      ],
+      "commands": [
+        {
+          "command": "python3 scripts/tunnel_test.py target/release/ntl",
+          "exit_code": 0
+        },
+        {
+          "command": "cargo test --locked --test mcp",
+          "exit_code": 0
+        }
+      ],
+      "observed": "tunnel-client 0.0.23 thật, control plane giả: đọc mồi, đỏ, vá, xanh, diff trong một lượt, doctor xét đúng lượt đó",
+      "evidence_kind": [
+        "local_integration",
+        "mock"
+      ],
+      "status": "PARTIAL",
+      "blocker": "Cần tunnel, runtime key và quyền custom MCP của bạn",
+      "next_action": "Làm theo docs/tunnel.vi.md trên repo mồi"
+    },
+    {
+      "id": "P0-04",
+      "summary": "Không gom bằng chứng MCP",
+      "baseline": "Bốn task rời rạc cho ra WEB_MCP",
+      "diagnosis": "`called_tools` gộp mọi lần gọi OK của mọi task trong dự án.",
+      "changes": [
+        "src/evidence.rs",
+        "src/capability.rs doctor",
+        "src/mcp.rs dispatch"
+      ],
+      "tests": [
+        "mixed_tasks_cannot_prove_web_mcp",
+        "one_whole_run_counts_once_the_user_vouches_for_exactly_that_evidence",
+        "a_test_client_stays_a_mock_even_when_attested",
+        "steps_count_only_in_causal_order_and_on_the_same_tree",
+        "two_servers_racing_for_one_nonce_leave_one_owner",
+        "several_open_runs_need_a_name"
+      ],
+      "commands": [
+        {
+          "command": "cargo test --locked --test v4",
+          "exit_code": 0
+        },
+        {
+          "command": "cargo test --locked --bin ntl",
+          "exit_code": 0
+        }
+      ],
+      "observed": "Chỉ một lượt đủ chuỗi, đúng thứ tự, một kết nối mới được tính. Client thử luôn mang nhãn mock",
+      "evidence_kind": [
+        "unit",
+        "local_integration",
+        "mock"
+      ],
+      "status": "PASS",
+      "blocker": "",
+      "next_action": ""
+    },
+    {
+      "id": "P0-05",
+      "summary": "Hạn và thu hồi xác nhận",
+      "baseline": "Xác nhận từ năm 1970 vẫn cho ra WEB_MCP",
+      "diagnosis": "`confirmed_at` và `attested_at` chỉ được kiểm tra bằng is_some.",
+      "changes": [
+        "src/evidence.rs invalid, attest, account_changed",
+        "src/util.rs now_ms"
+      ],
+      "tests": [
+        "evidence_and_attestation_end_with_the_run",
+        "a_nonce_is_refused_late_twice_and_elsewhere",
+        "a_run_ends_exactly_at_its_deadline_and_distrusts_the_clock",
+        "an_attestation_covers_only_what_was_shown",
+        "records_of_0_3_and_damaged_ones_have_to_be_verified_again",
+        "signing_out_ends_open_runs"
+      ],
+      "commands": [
+        {
+          "command": "cargo test --locked --test v4",
+          "exit_code": 0
+        },
+        {
+          "command": "cargo test --locked --bin ntl",
+          "exit_code": 0
+        }
+      ],
+      "observed": "Hạn 30 phút tính từ lúc phát prompt, không gia hạn. TTL−1 còn, TTL và TTL+1 hết. Bản ghi V3 phải xác minh lại",
+      "evidence_kind": [
+        "unit",
+        "local_integration"
+      ],
+      "status": "PASS",
+      "blocker": "",
+      "next_action": ""
+    },
+    {
+      "id": "P0-06",
+      "summary": "Loại đăng nhập, khôi phục, ntl cost",
+      "baseline": "Danh sách đăng nhập lạ vẫn mở phiên. Lệnh gỡ khóa bị chặn",
+      "diagnosis": "Bộ đọc bỏ qua mọi thứ không phải mảng. Ngoài review: OpenCode giấu đăng nhập mà policy cấm kết nối, nên khóa Anthropic trong profile ChatGPT không bị thấy.",
+      "changes": [
+        "src/auth.rs parse, chatgpt_only",
+        "src/guard.rs Guard, Attempt, auth_logout",
+        "scripts/opencode_test.py cost_guard"
+      ],
+      "tests": [
+        "only_an_empty_list_or_one_openai_oauth_passes",
+        "a_sign_in_ntl_cannot_read_never_reaches_a_session",
+        "a_refused_profile_can_be_repaired_without_touching_the_others",
+        "the_plan_route_needs_the_users_word_about_credits",
+        "cost_reports_the_attempt_that_really_happened_last"
+      ],
+      "commands": [
+        {
+          "command": "cargo test --locked --test v4",
+          "exit_code": 0
+        },
+        {
+          "command": "cargo test --locked --bin ntl",
+          "exit_code": 0
+        },
+        {
+          "command": "python3 scripts/opencode_test.py target/release/ntl",
+          "exit_code": 0
+        }
+      ],
+      "observed": "Bảy nguồn khóa giả: đối chứng đều có yêu cầu, qua ntl là 0. Gỡ khóa chạy với OpenCode thật. Hóa đơn UNKNOWN",
+      "evidence_kind": [
+        "unit",
+        "local_integration"
+      ],
+      "status": "PASS",
+      "blocker": "",
+      "next_action": ""
+    },
+    {
+      "id": "P1-01",
+      "summary": "Provider và chọn mode",
+      "baseline": "/models trống, /ntl-modes chỉ nói không có",
+      "diagnosis": "Không có nguồn suy luận để đăng ký. OpenCode không thiếu API: provider đăng ký được từ plugin.",
+      "changes": [
+        "src/modes.rs dimensions",
+        "plugin/ntl-web/tui.tsx showModes"
+      ],
+      "tests": [
+        "scripts/opencode_test.py"
+      ],
+      "commands": [
+        {
+          "command": "scripts/typecheck-plugin.sh",
+          "exit_code": 0
+        },
+        {
+          "command": "python3 scripts/opencode_test.py target/release/ntl",
+          "exit_code": 0
+        }
+      ],
+      "observed": "/ntl-modes tách ba chiều, có lý do, lần kiểm tra và lệnh tiếp. /models không có mục giả",
+      "evidence_kind": [
+        "local_integration"
+      ],
+      "status": "PARTIAL",
+      "blocker": "P0-01",
+      "next_action": "Viết provider sau khi một hướng của P0-01 đi và về được"
+    },
+    {
+      "id": "P1-02",
+      "summary": "Streaming, hủy, hỏi tiếp",
+      "baseline": "Hủy và hỏi tiếp đạt với phản hồi mẫu. /ntl-status đứng yên",
+      "diagnosis": "Không có stream model. Tiến độ của Rust có sẵn nhưng OpenCode không hiện.",
+      "changes": [
+        "src/session.rs status, more",
+        "plugin/ntl-web/tui.tsx show"
+      ],
+      "tests": [
+        "cancelling_a_request_stops_its_test_but_not_the_task",
+        "the_wire_survives_split_characters_joined_and_broken_frames",
+        "a_follow_up_answers_from_evidence_and_can_change_code_again",
+        "a_task_keeps_its_commit_when_the_branch_changes_under_it",
+        "plugin_rpc_checks_version_deadline_session_and_replays"
+      ],
+      "commands": [
+        {
+          "command": "cargo test --locked",
+          "exit_code": 0
+        },
+        {
+          "command": "python3 scripts/opencode_test.py target/release/ntl",
+          "exit_code": 0
+        }
+      ],
+      "observed": "/ntl-status tự cập nhật từng bước, ghi là local_progress. model_stream=false",
+      "evidence_kind": [
+        "local_integration",
+        "mock"
+      ],
+      "status": "PARTIAL",
+      "blocker": "Không có nguồn stream, chưa có hội thoại thật. Compaction của OpenCode chưa thử vì profile không có model",
+      "next_action": "Làm cùng P0-01"
+    },
+    {
+      "id": "P1-03",
+      "summary": "Context",
+      "baseline": "Chỉ hiểu tên tệp. Tệp dài gửi nguyên hoặc báo quá cỡ",
+      "diagnosis": "Gói chậm chủ yếu do checkout và chép tệp tuần tự. Checkout song song làm index bị nghi là đã đổi, nên `git diff` chậm theo, và đã được làm mới một lần.",
+      "changes": [
+        "src/select.rs",
+        "src/context.rs export, ranges",
+        "src/session.rs preview, refresh_index",
+        "scripts/bench.py"
+      ],
+      "tests": [
+        "the_choice_matches_the_known_answers_and_says_why",
+        "a_long_file_is_sent_in_part_can_be_extended_and_still_patched",
+        "a_secret_is_refused_when_named_and_left_out_when_found",
+        "imports_resolve_to_repository_paths",
+        "test_files_match_on_word_boundaries",
+        "a_window_keeps_whole_lines_around_the_focus"
+      ],
+      "commands": [
+        {
+          "command": "cargo test --locked --test context",
+          "exit_code": 0
+        },
+        {
+          "command": "scripts/bench.py --baseline",
+          "exit_code": 0
+        }
+      ],
+      "observed": "Tìm đủ tệp theo đáp án, 0 tệp thừa trên repo đo. Nhanh hơn V3 ở repo lớn, xem Số đo",
+      "evidence_kind": [
+        "unit",
+        "local_integration"
+      ],
+      "status": "PARTIAL",
+      "blocker": "Không làm cache chỉ mục: lý do ở docs/architecture.md. Tệp trên 512 KiB vẫn bị từ chối. Import chỉ hiểu Rust, TypeScript, JavaScript, Python",
+      "next_action": "Thêm cache khi có số đo cho thấy bước tìm là phần chậm"
+    },
+    {
+      "id": "P1-04",
+      "summary": "CI, gói, tài liệu",
+      "baseline": "CI local ghi kết quả vào repo, làm bẩn cây mã",
+      "diagnosis": "Kết quả nằm trong tệp được theo dõi, nên mỗi lần chạy cần thêm một commit.",
+      "changes": [
+        "scripts/ci-local.sh",
+        "scripts/package_test.sh",
+        "scripts/check_report_v4.py",
+        "README.vi.md",
+        "README.md"
+      ],
+      "tests": [
+        "scripts/check_report_v4.py"
+      ],
+      "commands": [
+        {
+          "command": "scripts/ci-local.sh",
+          "exit_code": 0
+        }
+      ],
+      "observed": "CI local đạt từ clone sạch. Gói: cài, nâng từ 0.3.0, làm tiếp task cũ, quay lại, gỡ. GitHub Actions vẫn chỉ có một lần chạy hỏng 52711518367",
+      "evidence_kind": [
+        "local_integration",
+        "static"
+      ],
+      "status": "PARTIAL",
+      "blocker": "Chưa chạy trên GitHub, chưa phát hành",
+      "next_action": "Bạn quyết định push, bấm chạy workflow CI và tạo tag v0.4.0"
+    }
+  ],
+  "regressions": [
+    {
+      "id": "V3-01",
+      "item": "P0-04",
+      "claim": "Doctor gom công cụ từ nhiều task",
+      "status": "FIXED",
+      "red": "Bốn task, mỗi task một công cụ, cộng một ping: highest_mode là WEB_MCP",
+      "cause": "`capability.rs` `called_tools` đọc nhật ký của mọi task WebMcp trong dự án rồi hợp lại.",
+      "fix": "Bỏ `called_tools`. Mỗi prompt MCP có một lượt riêng trong `run.json`, gắn với task, workspace, thế hệ, kết nối và thời hạn. `evidence.rs` chỉ tính bước đúng thứ tự.",
+      "tests": [
+        "mixed_tasks_cannot_prove_web_mcp",
+        "steps_count_only_in_causal_order_and_on_the_same_tree"
+      ]
+    },
+    {
+      "id": "V3-02",
+      "item": "P0-05",
+      "claim": "Xác nhận Free không hết hạn",
+      "status": "FIXED",
+      "red": "`confirmed_at` và `attested_at` bằng 1: highest_mode vẫn là WEB_MCP",
+      "cause": "Chỉ mã ping có hạn. Hai mốc xác nhận chỉ được kiểm tra có hay không.",
+      "fix": "Xác nhận gắn với mã bằng chứng người dùng vừa xem và hết hạn cùng lượt. Kiểm tra giờ ở lúc nhận ping, lúc xác nhận và lúc đọc. Đồng hồ lùi thì từ chối.",
+      "tests": [
+        "evidence_and_attestation_end_with_the_run",
+        "a_run_ends_exactly_at_its_deadline_and_distrusts_the_clock",
+        "records_of_0_3_and_damaged_ones_have_to_be_verified_again"
+      ]
+    },
+    {
+      "id": "V3-03",
+      "item": "P0-06",
+      "claim": "Danh sách đăng nhập lạ bị coi là chưa đăng nhập",
+      "status": "FIXED",
+      "red": "null, {}, [1], thiếu connections, connections null, nhà cung cấp khác, danh sách bọc trong data: cả bảy đều mở phiên",
+      "cause": "`as_array().into_iter().flatten()` biến mọi kiểu không phải mảng thành danh sách rỗng.",
+      "fix": "`auth.rs` đọc theo kiểu, điều không nhận ra là lỗi. Hỏi OpenCode không kèm policy, vì policy làm nó giấu đăng nhập. Mọi câu hỏi chạy không mạng, có hạn giờ và hạn cỡ.",
+      "tests": [
+        "only_an_empty_list_or_one_openai_oauth_passes",
+        "a_sign_in_ntl_cannot_read_never_reaches_a_session"
+      ]
+    },
+    {
+      "id": "V3-04",
+      "item": "P0-06",
+      "claim": "Lệnh gỡ API key bị chính guard chặn",
+      "status": "FIXED",
+      "red": "Chạy đúng lệnh trong thông báo lỗi, `ntl open --chatgpt -- auth logout`, lại nhận cùng thông báo đó",
+      "cause": "`Guard::verify` chạy trước mọi lệnh chuyển cho OpenCode, kể cả logout.",
+      "fix": "`ntl auth status` và `ntl auth logout --profile` là đường riêng với tham số cố định, chỉ gỡ một đăng nhập của profile ntl. Thông báo, README và help đổi theo.",
+      "tests": [
+        "a_refused_profile_can_be_repaired_without_touching_the_others"
+      ]
+    }
+  ],
+  "modes": {
+    "auto": {
+      "display_name": "GPT Web Free Auto",
+      "implemented": "MANUAL",
+      "verified_live": "NONE",
+      "in_models": false,
+      "provider_state": "không đăng ký, xem P0-01",
+      "starts_from": "/ntl trong OpenCode, rồi người dùng gửi trên chatgpt.com",
+      "mode_request": "người dùng tự chọn trên chatgpt.com",
+      "mode_signal": "không có. Chỉ user_observed",
+      "account": "chưa thử tài khoản nào",
+      "real_output": false,
+      "streaming": false,
+      "mcp_read": "client thử",
+      "mcp_write": "client thử",
+      "mcp_test": "client thử",
+      "diff": "TUI thật, phản hồi mẫu",
+      "follow_up": "TUI thật, phản hồi mẫu",
+      "cancel": "task, test và lần gọi MCP. Không hủy được lượt của ChatGPT",
+      "last_attested": "chưa có",
+      "manual_steps_first": "5: /ntl, dán, gửi, Copy, /ntl-apply. Lần đầu mỗi dự án thêm --yes",
+      "manual_steps_next": "4 khi test còn đỏ: dán, gửi, Copy, /ntl-apply. 5 khi hỏi tiếp, thêm /ntl-follow",
+      "cost_source": "gói ChatGPT của bạn, khi bạn tự gửi",
+      "verified_charge": "UNKNOWN",
+      "dimensions": {
+        "opencode_starts_turn": {
+          "ok": false,
+          "kind": "static",
+          "note": "chưa có đường đã kiểm chứng"
+        },
+        "mcp_in_same_run": {
+          "ok": "UNKNOWN",
+          "kind": "mock",
+          "note": "đủ chuỗi với client thử"
+        },
+        "reply_in_opencode": {
+          "ok": false,
+          "kind": "mock",
+          "note": "chỉ phản hồi mẫu qua clipboard"
+        }
+      }
+    },
+    "think": {
+      "display_name": "GPT Web Free Think",
+      "implemented": "MANUAL",
+      "verified_live": "NONE",
+      "in_models": false,
+      "provider_state": "không đăng ký, xem P0-01",
+      "starts_from": "/ntl trong OpenCode, rồi người dùng gửi trên chatgpt.com",
+      "mode_request": "người dùng tự chọn trên chatgpt.com",
+      "mode_signal": "không có. Chỉ user_observed",
+      "account": "chưa thử tài khoản nào",
+      "real_output": false,
+      "streaming": false,
+      "mcp_read": "client thử",
+      "mcp_write": "client thử",
+      "mcp_test": "client thử",
+      "diff": "TUI thật, phản hồi mẫu",
+      "follow_up": "TUI thật, phản hồi mẫu",
+      "cancel": "task, test và lần gọi MCP. Không hủy được lượt của ChatGPT",
+      "last_attested": "chưa có",
+      "manual_steps_first": "5: /ntl, dán, gửi, Copy, /ntl-apply. Lần đầu mỗi dự án thêm --yes",
+      "manual_steps_next": "4 khi test còn đỏ: dán, gửi, Copy, /ntl-apply. 5 khi hỏi tiếp, thêm /ntl-follow",
+      "cost_source": "gói ChatGPT của bạn, khi bạn tự gửi",
+      "verified_charge": "UNKNOWN",
+      "dimensions": {
+        "opencode_starts_turn": {
+          "ok": false,
+          "kind": "static",
+          "note": "chưa có đường đã kiểm chứng"
+        },
+        "mcp_in_same_run": {
+          "ok": "UNKNOWN",
+          "kind": "mock",
+          "note": "đủ chuỗi với client thử"
+        },
+        "reply_in_opencode": {
+          "ok": false,
+          "kind": "mock",
+          "note": "chỉ phản hồi mẫu qua clipboard"
+        }
+      }
+    }
+  },
+  "measurements": [
+    {
+      "name": "tạo gói, 10000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "pack_query",
+        "p95_ms"
+      ],
+      "value": 2176.47
+    },
+    {
+      "name": "tạo gói, 10000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "pack_query",
+        "p95_ms"
+      ],
+      "value": 1615.57
+    },
+    {
+      "name": "tạo gói theo --file, 10000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "pack_file",
+        "p95_ms"
+      ],
+      "value": 2231.5
+    },
+    {
+      "name": "tạo gói theo --file, 10000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "pack_file",
+        "p95_ms"
+      ],
+      "value": 1519.94
+    },
+    {
+      "name": "hỏi tiếp, 10000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "follow",
+        "p95_ms"
+      ],
+      "value": 326.85
+    },
+    {
+      "name": "hỏi tiếp, 10000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "follow",
+        "p95_ms"
+      ],
+      "value": 39.01
+    },
+    {
+      "name": "chạy một test, 10000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "test_run",
+        "p95_ms"
+      ],
+      "value": 1256.37
+    },
+    {
+      "name": "chạy một test, 10000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "test_run",
+        "p95_ms"
+      ],
+      "value": 859.76
+    },
+    {
+      "name": "tạo gói, 50000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        3,
+        "pack_query",
+        "p95_ms"
+      ],
+      "value": 9250.44
+    },
+    {
+      "name": "tạo gói, 50000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        3,
+        "pack_query",
+        "p95_ms"
+      ],
+      "value": 5478.12
+    },
+    {
+      "name": "tạo gói theo --file, 50000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        3,
+        "pack_file",
+        "p95_ms"
+      ],
+      "value": 8815.1
+    },
+    {
+      "name": "tạo gói theo --file, 50000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        3,
+        "pack_file",
+        "p95_ms"
+      ],
+      "value": 5415.4
+    },
+    {
+      "name": "hỏi tiếp, 50000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        3,
+        "follow",
+        "p95_ms"
+      ],
+      "value": 235.44
+    },
+    {
+      "name": "hỏi tiếp, 50000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        3,
+        "follow",
+        "p95_ms"
+      ],
+      "value": 159.63
+    },
+    {
+      "name": "chạy một test, 50000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        3,
+        "test_run",
+        "p95_ms"
+      ],
+      "value": 4940.38
+    },
+    {
+      "name": "chạy một test, 50000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        3,
+        "test_run",
+        "p95_ms"
+      ],
+      "value": 3346.33
+    },
+    {
+      "name": "status nóng, 10000 tệp, 0.3.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "status_hot",
+        "p95_ms"
+      ],
+      "value": 8.27
+    },
+    {
+      "name": "RSS đỉnh khi tạo gói, 10000 tệp, 0.3.0, MiB",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "pack_query",
+        "peak_rss_mib"
+      ],
+      "value": 10.9
+    },
+    {
+      "name": "RSS MCP rảnh, 10000 tệp, 0.3.0, MiB",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "mcp_idle",
+        "rss_mib"
+      ],
+      "value": 5.5
+    },
+    {
+      "name": "CPU MCP rảnh, 10000 tệp, 0.3.0, %",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "results",
+        2,
+        "mcp_idle",
+        "cpu_percent"
+      ],
+      "value": 0.0
+    },
+    {
+      "name": "binary, 0.3.0, MiB",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "baseline",
+        "mib"
+      ],
+      "value": 5.02
+    },
+    {
+      "name": "status nóng, 10000 tệp, 0.4.0, p95 ms",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "status_hot",
+        "p95_ms"
+      ],
+      "value": 6.63
+    },
+    {
+      "name": "RSS đỉnh khi tạo gói, 10000 tệp, 0.4.0, MiB",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "pack_query",
+        "peak_rss_mib"
+      ],
+      "value": 9.2
+    },
+    {
+      "name": "RSS MCP rảnh, 10000 tệp, 0.4.0, MiB",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "mcp_idle",
+        "rss_mib"
+      ],
+      "value": 5.7
+    },
+    {
+      "name": "CPU MCP rảnh, 10000 tệp, 0.4.0, %",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "mcp_idle",
+        "cpu_percent"
+      ],
+      "value": 0.0
+    },
+    {
+      "name": "binary, 0.4.0, MiB",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "mib"
+      ],
+      "value": 5.34
+    },
+    {
+      "name": "tệp cần tìm theo tên hàm",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "selection",
+        "symbol",
+        "wanted"
+      ],
+      "value": 2
+    },
+    {
+      "name": "tệp tìm đúng theo tên hàm",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "selection",
+        "symbol",
+        "found"
+      ],
+      "value": 2
+    },
+    {
+      "name": "tệp thừa theo tên hàm",
+      "file": "docs/v4-bench.json",
+      "path": [
+        "binaries",
+        "current",
+        "results",
+        2,
+        "selection",
+        "symbol",
+        "extra"
+      ],
+      "value": 0
+    },
+    {
+      "name": "yêu cầu tới bẫy qua ntl open strict",
+      "file": "docs/v4-cost.json",
+      "path": [
+        "paid_inference_requests_observed"
+      ],
+      "value": 0
+    }
+  ]
+}

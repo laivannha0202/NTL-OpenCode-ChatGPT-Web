@@ -19,4 +19,6 @@ Rules that reviews will hold you to:
 - Test code from a repository runs only inside the sandbox.
 - Never put keys, tokens, account e-mails or real source code in issues, logs or fixtures.
 
-Status claims live in `docs/v3-report.json`. Edit that file, then run `scripts/check_report.py --write` to regenerate `docs/v3-matrix.md`.
+Status claims live in `docs/v4-report.json`. Edit that file, then run `scripts/check_report_v4.py --write` to regenerate `docs/v4-matrix.md` and `docs/v4-regressions.md`. The V3 files are history. `scripts/ci-local.sh` writes its result outside the repository, under `~/.cache/ntl-ci/<sha>`.
+
+Mark MCP test clients with `ntl mcp serve --mock`, so their evidence can never be read as ChatGPT.

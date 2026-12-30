@@ -11,7 +11,10 @@ Một binary Rust `ntl` và một plugin TUI mỏng. Không có daemon, cổng m
 | `context.rs` | Chọn tệp, dựng gói |
 | `session.rs` | Trạng thái, receipt, journal, phục hồi |
 | `mcp.rs` | 10 tool MCP qua stdio |
-| `guard.rs` | `ntl open`: profile riêng, network namespace, bằng chứng chi phí |
+| `select.rs` | Xếp hạng tệp theo yêu cầu, chọn đoạn của tệp dài |
+| `auth.rs` | Đọc danh sách đăng nhập của OpenCode, từ chối điều không nhận ra |
+| `guard.rs` | `ntl open`, `ntl auth`: profile riêng, network namespace, nhật ký từng lần mở |
+| `evidence.rs` | Một lượt MCP: mã ping, chuỗi bước, hạn, xác nhận của người dùng |
 | `modes.rs` | Auto và Think: lựa chọn theo phiên, điều người dùng quan sát |
 | `probe.rs` | Repo mồi để thử MCP từ ChatGPT thật |
 | `capability.rs`, `install.rs`, `main.rs` | doctor, cài gỡ, CLI và RPC |
@@ -34,7 +37,7 @@ sequenceDiagram
     O-->>U: kết quả
 ```
 
-OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền của OpenCode quyết định được ghi hay không. `ntl` chỉ khóa các provider khác qua `ntl open --chatgpt`, không nằm trên đường này. Chưa chạy với tài khoản thật. Với phiên chatgpt.com, sơ đồ này không tồn tại: [v3-transport.md](v3-transport.md).
+OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền của OpenCode quyết định được ghi hay không. `ntl` chỉ khóa các provider khác qua `ntl open --chatgpt`, không nằm trên đường này. Chưa chạy với tài khoản thật. Với phiên chatgpt.com, chưa có sơ đồ nào được kiểm chứng: [v4-transport.md](v4-transport.md).
 
 ## ChatGPT → MCP → executor
 
@@ -57,6 +60,26 @@ sequenceDiagram
 ```
 
 ChatGPT sở hữu lượt. `tunnel-client` chủ động mở kết nối ra ngoài. `ntl` là executor duy nhất. Câu trả lời cuối ở lại ChatGPT. OpenCode chỉ hiện dữ liệu từ nhật ký cục bộ.
+
+## Một lượt MCP
+
+Mỗi prompt MCP mở một lượt với mã riêng, ghi ở `run.json` cạnh task. Một lần gọi chỉ được tính khi `ping` đúng mã đã tới trước, trên cùng một tiến trình `ntl mcp serve`, và khi thứ tự hợp lý:
+
+1. Đọc tệp. Bản vá phải dựa trên đúng hash đã đọc.
+2. Bản vá được duyệt, do bạn hoặc do chính sách.
+3. Áp dụng. Kết quả test và diff trước đó mất giá trị.
+4. Mọi test trong allowlist đạt trên đúng cây mã sau khi vá.
+5. `git_diff` trả về đúng cây mã đó.
+
+Receipt gửi lại không tính lần hai. Hủy, kết nối khác, hết 30 phút, đồng hồ lùi hay đăng xuất đều đóng lượt. `doctor` đọc một tệp nhỏ mỗi task, không đọc nhật ký. `mcp serve --mock` đánh dấu client thử, và nhãn đó không gỡ được bằng xác nhận tay.
+
+`ntl` thấy kết quả đã giao cho transport. ChatGPT hay OpenCode đã nhận hay chưa luôn ghi `UNKNOWN`.
+
+## Chọn tệp
+
+Không index, không cache, không model. Thứ tự: dòng lỗi, tệp được nêu tên, nơi định nghĩa hàm được nêu, test cùng tên, import, nơi dùng, manifest, README. Tối đa 16 tệp và 96 KiB. Tệp dài hơn 32 KiB chỉ gửi 40 dòng quanh chỗ liên quan, kèm hash của cả tệp. Tệp bạn nêu bằng `--file` luôn gửi đủ.
+
+Cache bị bỏ có chủ ý: tìm bằng `git grep` tốn khoảng một phần mười giây trên 10.000 tệp, còn cache thì phải tự biết khi nào nhánh, nội dung và quyền đổi.
 
 ## Trạng thái
 
