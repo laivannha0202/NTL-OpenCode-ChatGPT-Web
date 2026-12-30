@@ -278,7 +278,7 @@ fn task_dir(paths: &Paths, task_id: &str) -> PathBuf {
     paths.state.join("tasks").join(task_id)
 }
 
-fn epoch(paths: &Paths) -> String {
+pub fn epoch(paths: &Paths) -> String {
     fs::read_to_string(paths.state.join("account-epoch")).unwrap_or_default()
 }
 
@@ -356,16 +356,16 @@ pub fn issue(paths: &Paths, workspace_id: &str, task_id: &str, generation: u32, 
     Ok(nonce)
 }
 
-/// A nonce counts once, before its deadline, on a server of the workspace it was issued for. Any other text is
-/// still echoed by the tool, and proves nothing.
-pub fn ping(paths: &Paths, workspace_id: &str, nonce: &str, client: &str, connection: &Connection) -> Res<()> {
+/// A nonce counts once, before its deadline, on a server of the workspace it was issued for (`None`: a server for every
+/// relay). Any other text is still echoed by the tool, and proves nothing.
+pub fn ping(paths: &Paths, workspace_id: Option<&str>, nonce: &str, client: &str, connection: &Connection) -> Res<()> {
     let hash = sha256(nonce.as_bytes());
     let index = paths.state.join("nonces").join(&hash);
     let Ok(task_id) = fs::read_to_string(&index) else { return Ok(()) };
     let epoch = epoch(paths);
     let used = update(&task_dir(paths, &task_id), |run, now| {
         let ok = run.nonce_sha256 == hash
-            && run.workspace_id == workspace_id
+            && workspace_id.map_or_else(|| crate::relay::serves(paths, &run.workspace_id), |w| run.workspace_id == w)
             && run.ping.is_none()
             && run.invalid(&epoch, now).is_none();
         if ok {

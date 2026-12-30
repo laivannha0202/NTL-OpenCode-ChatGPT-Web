@@ -1,32 +1,39 @@
-//! MCP server over stdio, bound to one trusted project. No shell tool exists.
+//! MCP server over stdio, bound to one trusted project, or with `--web` to every project that `ntl open --web` uses.
+//! No shell tool exists.
 use crate::config::{Paths, Project};
 use crate::context;
 use crate::evidence::{self, Asked, Connection};
 use crate::patch::{Change, Root};
 use crate::policy;
-use crate::session::{Store, Task};
+use crate::relay;
+use crate::session::{Status, Store, Task};
 use crate::util::{NtlError, Res, clip, err, io, now, random_hex};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation, JsonObject, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation, JsonObject, ListResourcesResult,
+    ListToolsResult, MetaObject, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 const MAX_ARGS: usize = 768 * 1024;
 const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 48 * 1024;
+const CARD_URI: &str = "ui://ntl/relay-1.html";
+const CARD_TYPE: &str = "text/html;profile=mcp-app";
+const CARD: &str = include_str!("relay.html");
 
 #[derive(Clone)]
 struct Server {
     paths: Arc<Paths>,
-    workspace_id: String,
-    /// A task was served here. A server that only answered a health check must not pause someone else's task.
-    used: Arc<AtomicBool>,
+    /// `None` serves whichever project the caller's token belongs to, as long as a relay link exists for it.
+    workspace_id: Option<String>,
+    /// Projects whose task was served here. A server that only answered a health check must not pause anyone's task.
+    used: Arc<Mutex<BTreeSet<String>>>,
     connection: Arc<Connection>,
 }
 
@@ -93,11 +100,42 @@ struct RunTest {
     test_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenRelay {
+    code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayNext {
+    card: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelaySent {
+    card: String,
+    turn_id: String,
+    accepted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitReply {
+    turn_token: String,
+    text: String,
+}
+
 fn args<T: DeserializeOwned>(value: Value) -> Res<T> {
     serde_json::from_value(value).map_err(|e| NtlError { code: "SCHEMA", message: format!("tham số sai: {e}") })
 }
 
-pub fn tools() -> Vec<Tool> {
+fn meta(value: Value) -> MetaObject {
+    MetaObject(serde_json::from_value(value).expect("static object"))
+}
+
+fn tools(web: bool) -> Vec<Tool> {
     let tool = |name: &'static str, description: &'static str, read_only: bool, required: &[&str], properties: Value| {
         let schema: JsonObject = serde_json::from_value(
             json!({"type": "object", "additionalProperties": false, "required": required, "properties": properties}),
@@ -115,7 +153,7 @@ pub fn tools() -> Vec<Tool> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let token = s("The task_token from the user's message");
     let request = s("New unique id per logical call; reuse it only to retry the same call");
-    vec![
+    let mut tools = vec![
         tool(
             "ping",
             "Use this to check the connection. Returns the nonce unchanged.",
@@ -185,14 +223,92 @@ pub fn tools() -> Vec<Tool> {
             json!({"task_token": token}),
         ),
         tool("task_status", "Show task state, approvals and test results.", true, &["task_token"], json!({"task_token": token})),
-    ]
+    ];
+    if web {
+        let card = s("Secret of the open card");
+        tools.extend([
+            tool(
+                "open_relay",
+                "Use this when the user gives a code from OpenCode. Shows the ntl card that brings the user's OpenCode requests into this chat.",
+                false,
+                &["code"],
+                json!({"code": s("The code exactly as the user wrote it")}),
+            )
+            .with_meta(meta(json!({"ui": {"resourceUri": CARD_URI, "visibility": ["model"]}}))),
+            tool(
+                "submit_reply",
+                "Use this once at the end of every request that carries a turn_token. Hands your complete answer to the user in OpenCode.",
+                false,
+                &["turn_token", "text"],
+                json!({"turn_token": s("The turn_token from the user's message"), "text": s("The complete answer, in Markdown")}),
+            ),
+            tool("relay_next", "For the ntl card only. Waits for the user's next request.", false, &["card"], json!({"card": card}))
+                .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
+            tool(
+                "relay_sent",
+                "For the ntl card only. Reports whether the chat accepted a request.",
+                false,
+                &["card", "turn_id", "accepted"],
+                json!({"card": card, "turn_id": s("From relay_next"), "accepted": {"type": "boolean"}}),
+            )
+            .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
+        ]);
+    }
+    tools
 }
 
 impl Server {
+    /// Trust is read again on every call, so editing or removing the project record takes effect at once.
+    fn project(&self, task_id: Option<&str>) -> Res<Project> {
+        if let Some(id) = &self.workspace_id {
+            return Project::load_id(&self.paths, id);
+        }
+        let denied = || err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
+        // The id only names a directory here. `authorize` still checks the secret half of the token.
+        let Some(id) = task_id.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())) else {
+            return denied();
+        };
+        let state = std::fs::read(self.paths.state.join("tasks").join(id).join("state.json")).unwrap_or_default();
+        let state: Value = serde_json::from_slice(&state).unwrap_or_default();
+        match state["workspace_id"].as_str() {
+            Some(workspace) if relay::serves(&self.paths, workspace) => Project::load_id(&self.paths, workspace),
+            _ => denied(),
+        }
+    }
+
+    /// Tools that carry a relay code instead of a task token.
+    fn relay(&self, name: &str, value: Value, abort: &dyn Fn() -> bool) -> Res<Value> {
+        let mock = self.connection.mock;
+        match name {
+            "open_relay" => {
+                let (link, card) = relay::open(&self.paths, &args::<OpenRelay>(value)?.code, mock)?;
+                let project = Project::load_id(&self.paths, &link.workspace_id)?;
+                let name = project.root.file_name().map(|n| n.to_string_lossy().into_owned());
+                Ok(json!({"open": true, "project": name, "mode": link.mode, "card": card,
+                    "next": "The card posts the user's requests here by itself. Reply with one short sentence and stop."}))
+            }
+            "relay_next" => relay::next(&self.paths, &args::<RelayNext>(value)?.card, abort),
+            "relay_sent" => {
+                let a: RelaySent = args(value)?;
+                relay::sent(&self.paths, &a.card, &a.turn_id, a.accepted)
+            }
+            _ => {
+                let a: SubmitReply = args(value)?;
+                relay::reply(&self.paths, &a.turn_token, &a.text, mock, |link, task_id| {
+                    let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
+                    Ok(store.end_web_turn(task_id)? == Status::Done)
+                })
+            }
+        }
+    }
+
     /// Runs the call, then records which tool answered what, without arguments or file text.
     fn dispatch(&self, name: &str, value: Value, client: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
         if value.to_string().len() > MAX_ARGS {
             return err("LIMIT", "tham số quá lớn");
+        }
+        if self.workspace_id.is_none() && matches!(name, "open_relay" | "relay_next" | "relay_sent" | "submit_reply") {
+            return self.relay(name, value, abort);
         }
         let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id.to_string());
         let path = value["path"].as_str().map(|p| clip(p, 200));
@@ -200,9 +316,9 @@ impl Server {
         let result = self.run(name, value, client, abort);
         let denied = result.as_ref().is_err_and(|e| e.code == "UNAUTHORIZED");
         if let Some(id) = task.filter(|_| !denied) {
-            let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &self.workspace_id)? };
+            let store = Store { paths: &self.paths, project: self.project(Some(&id))? };
             if store.load(&id).is_ok() {
-                self.used.store(true, Ordering::Relaxed);
+                self.used.lock().expect("no panic while held").insert(store.project.workspace_id.clone());
                 let code = result.as_ref().map_or_else(|e| e.code, |_| "OK");
                 store.log(
                     &id,
@@ -225,11 +341,11 @@ impl Server {
             if ping.nonce.is_empty() || ping.nonce.len() > 128 || policy::has_hidden_chars(&ping.nonce) {
                 return err("SCHEMA", "nonce cần 1 đến 128 ký tự in được");
             }
-            evidence::ping(&self.paths, &self.workspace_id, &ping.nonce, client, &self.connection)?;
+            evidence::ping(&self.paths, self.workspace_id.as_deref(), &ping.nonce, client, &self.connection)?;
             return Ok(json!({"nonce": ping.nonce, "server": "ntl", "version": env!("CARGO_PKG_VERSION"), "at": now()}));
         }
-        // Re-read trust on every call, so editing or removing the project record takes effect at once.
-        let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &self.workspace_id)? };
+        let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id);
+        let store = Store { paths: &self.paths, project: self.project(task)? };
         match name {
             "propose_patch" => {
                 let a: Propose = args(value)?;
@@ -351,7 +467,9 @@ fn search(task: &Task, a: &Search) -> Res<Value> {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder().enable_tools();
+        let web = self.workspace_id.is_none();
+        ServerConfig::new(if web { capabilities.enable_resources().build() } else { capabilities.build() })
             .with_server_info(Implementation::new("ntl", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "Tools act on one isolated Git worktree of the user's project. Every tool except ping needs the task_token \
@@ -365,7 +483,39 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult { tools: tools(), ..Default::default() })
+        Ok(ListToolsResult { tools: tools(self.workspace_id.is_none()), ..Default::default() })
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        if self.workspace_id.is_some() {
+            return Ok(ListResourcesResult::default());
+        }
+        let mut card = Resource::new(CARD_URI, "ntl-relay");
+        card.mime_type = Some(CARD_TYPE.into());
+        Ok(ListResourcesResult { resources: vec![card], ..Default::default() })
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if self.workspace_id.is_some() || request.uri != CARD_URI {
+            return Err(ErrorData::resource_not_found("no such resource", None));
+        }
+        // No outside address at all: the card talks to its host and to nothing else.
+        let policy = meta(json!({"ui": {"prefersBorder": true, "csp": {"connectDomains": [], "resourceDomains": []}}}));
+        let card = ResourceContents::TextResourceContents {
+            uri: CARD_URI.into(),
+            mime_type: Some(CARD_TYPE.into()),
+            text: CARD.into(),
+            meta: Some(policy),
+        };
+        Ok(ReadResourceResult::new(vec![card]).into())
     }
 
     async fn call_tool(
@@ -383,7 +533,13 @@ impl ServerHandler for Server {
             .await
             .map_err(|e| ErrorData::internal_error(format!("tool task: {e}"), None))?;
         Ok(match result {
-            Ok(value) => CallToolResult::structured(value),
+            Ok(mut value) => {
+                // The card's secret goes where only the card can read it, never into the model's view.
+                let card = value.as_object_mut().and_then(|v| v.remove("card"));
+                let mut result = CallToolResult::structured(value);
+                result.meta = card.map(|card| meta(json!({"ntl/card": card})));
+                result
+            }
             Err(e) => CallToolResult::structured_error(json!({"error": e.code, "message": policy::redact(&e.message)})),
         }
         .into())
@@ -391,21 +547,22 @@ impl ServerHandler for Server {
 }
 
 /// `mock` marks everything this process records as coming from a test client, for good.
-pub fn serve(paths: Paths, project: Project, mock: bool) -> Res<()> {
+pub fn serve(paths: Paths, project: Option<Project>, mock: bool) -> Res<()> {
     let connection = Arc::new(Connection { id: random_hex(8)?, mock });
     let paths = Arc::new(paths);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io("tokio"))?;
-    let used = Arc::new(AtomicBool::new(false));
-    let server = Server { paths: paths.clone(), workspace_id: project.workspace_id.clone(), used: used.clone(), connection };
-    eprintln!("ntl mcp: sẵn sàng, workspace {}", project.workspace_id);
+    let used = Arc::new(Mutex::new(BTreeSet::new()));
+    let workspace_id = project.map(|p| p.workspace_id);
+    eprintln!("ntl mcp: sẵn sàng, workspace {}", workspace_id.as_deref().unwrap_or("theo ntl open --web"));
+    let server = Server { paths: paths.clone(), workspace_id, used: used.clone(), connection };
     let outcome = runtime.block_on(async {
         let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
         running.waiting().await.map_err(|e| e.to_string())
     });
     // Waits for a tool call already in progress, so its result is recorded before we mark the pause.
     drop(runtime);
-    if used.load(Ordering::Relaxed) {
-        Store { paths: &paths, project }.disconnected()?;
+    for id in used.lock().expect("no panic while held").iter() {
+        Store { paths: &paths, project: Project::load_id(&paths, id)? }.disconnected()?;
     }
     outcome.map(|_| ()).or_else(|e| err("MCP", policy::redact(&e)))
 }

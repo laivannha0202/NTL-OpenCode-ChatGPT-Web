@@ -7,8 +7,9 @@ phản hồi là fixture cố định.
 Dùng: scripts/opencode_test.py [đường/dẫn/ntl]        NTL_SHOW=1 để in màn hình
 NTL_COST_REPORT=tệp.json để ghi báo cáo chi phí của phần bẫy.
 """
-import codecs, fcntl, hashlib, http.server, json, os, pathlib, pty, re, select, shutil, signal, struct
-import subprocess, sys, tempfile, termios, threading, time
+import hashlib, http.server, json, os, pathlib, re, shutil
+import subprocess, sys, tempfile, threading, time
+from terminal import SHOW, Terminal, ok
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/release/ntl").resolve())
@@ -24,8 +25,7 @@ ENV = {"PATH": f"{WORK}/bin:{pathlib.Path(OPENCODE).parent}:/usr/bin:/bin", "HOM
        "XDG_CONFIG_HOME": f"{HOME}/.config", "XDG_STATE_HOME": f"{HOME}/.local/state",
        "XDG_CACHE_HOME": f"{HOME}/.cache", "XDG_DATA_HOME": f"{HOME}/.local/share"}
 CONFIG = HOME / ".config/opencode/opencode.jsonc"
-TRAP, ROWS, COLS = 18099, 50, 160
-SHOW = os.environ.get("NTL_SHOW")
+TRAP = 18099
 trapped, marks = [], 0
 
 
@@ -41,109 +41,9 @@ class Trap(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def ok(condition, name, detail=""):
-    print(("PASS " if condition else "FAIL ") + name + ("" if condition else f": {detail}"), flush=True)
-    if not condition:
-        raise SystemExit(1)
-
-
 def ntl(*args):
     out = subprocess.run([NTL, "--json", *args], cwd=REPO, env=ENV, capture_output=True, text=True)
     return json.loads(out.stdout)
-
-
-class Terminal:
-    """Just enough of a terminal to read what the TUI has on screen."""
-    TOKEN = re.compile(r"\x1b\[([?>=<]?)([0-9;:]*)[ !$']*([@-~])|\x1b[\]P_^].*?(?:\x07|\x1b\\)|\x1b[()].|\x1b[^\[\]P_^]", re.S)
-
-    def __init__(self, argv):
-        self.pid, self.fd = pty.fork()
-        if self.pid == 0:
-            os.chdir(REPO)
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
-            os.execve(argv[0], argv, ENV)
-        self.cells = [[" "] * COLS for _ in range(ROWS)]
-        self.row = self.col = 0
-        self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
-        self.pending = ""
-
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while (left := end - time.time()) > 0 and select.select([self.fd], [], [], left)[0]:
-            try:
-                self.feed(self.decode(os.read(self.fd, 65536)))
-            except OSError:
-                return
-
-    def feed(self, text):
-        text, i = self.pending + text, 0
-        self.pending = ""
-        while i < len(text):
-            if text[i] == "\x1b":
-                match = self.TOKEN.match(text, i)
-                if not match:
-                    self.pending = text[i:]
-                    return
-                self.control(match)
-                i = match.end()
-                continue
-            char = text[i]
-            i += 1
-            if char == "\r":
-                self.col = 0
-            elif char == "\n":
-                self.row = min(self.row + 1, ROWS - 1)
-            elif char >= " ":
-                if self.col < COLS:
-                    self.cells[self.row][self.col] = char
-                self.col += 1
-
-    def control(self, match):
-        private, args, final = match.group(1), match.group(2), match.group(3)
-        if private or not final:
-            return
-        n = [int(a or 0) for a in re.split("[;:]", args)] if args else [0]
-        if final in "Hf":
-            self.row, self.col = min(max(n[0], 1), ROWS) - 1, max(n[1] if len(n) > 1 else 1, 1) - 1
-        elif final == "G":
-            self.col = max(n[0], 1) - 1
-        elif final == "C":
-            self.col += max(n[0], 1)
-        elif final == "J" and n[0] == 2:
-            self.cells = [[" "] * COLS for _ in range(ROWS)]
-        elif final == "K":
-            self.cells[self.row][self.col:] = [" "] * (COLS - min(self.col, COLS))
-
-    def screen(self):
-        return "\n".join("".join(r).rstrip() for r in self.cells)
-
-    def wait(self, needle, seconds=25):
-        end = time.time() + seconds
-        while needle not in self.screen() and time.time() < end:
-            self.pump(0.2)
-        return needle in self.screen()
-
-    def keys(self, text, pause=0.3):
-        os.write(self.fd, text.encode())
-        self.pump(pause)
-
-    def slash(self, line, expected, name):
-        self.keys("\x1b", 0.6)
-        for char in line:
-            self.keys(char, 0.01)
-        self.pump(0.8)
-        self.keys("\r")
-        ok(self.wait(expected, 40), name, "\n" + self.screen())
-        if SHOW:
-            print(self.screen())
-
-    def close(self):
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            os.kill(self.pid, sig)
-            for _ in range(80):
-                if os.waitpid(self.pid, os.WNOHANG)[0]:
-                    return
-                self.pump(0.1)
 
 
 def quiet(argv, extra=None, cwd=REPO, seconds=20):
@@ -341,7 +241,7 @@ class Mcp:
 
 def tui_mcp():
     """/ntl-status tự cập nhật trong lúc một client MCP làm việc. Client là bài thử, không phải ChatGPT."""
-    term = Terminal([str(HOME / ".local/bin/ntl"), "open"])
+    term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)
     mcp = None
     try:
         ok(term.wait("Ask anything", 60), "mở lại TUI cho MCP", "\n" + term.screen())
@@ -375,7 +275,7 @@ def tui_mcp():
 
 def tui_think():
     """Phiên thứ hai trong TUI: chọn Think cho phiên, vá, rồi hỏi tiếp."""
-    term = Terminal([str(HOME / ".local/bin/ntl"), "open"])
+    term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)
     try:
         ok(term.wait("Ask anything", 60), "mở lại TUI cho Think", "\n" + term.screen())
         term.pump(4)
@@ -414,11 +314,11 @@ def main():
     ntl("init", "--test", "unit=python3 -m unittest discover -s tests -v")
     version = subprocess.run([OPENCODE, "--version"], env=ENV, capture_output=True, text=True).stdout.strip()
 
-    term = Terminal([str(HOME / ".local/bin/ntl"), "open"])
+    term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)
     try:
         ok(term.wait("Ask anything", 60), f"TUI {version} khởi động trong profile rỗng", "\n" + term.screen())
         term.pump(4)
-        term.slash("/ntl-doctor ", "OPENCODE_INITIATED_UNAVAILABLE", "/ntl-doctor hiện trong TUI")
+        term.slash("/ntl-doctor ", "MODE_UNVERIFIED", "/ntl-doctor hiện trong TUI")
         term.slash("/ntl-modes ", "think: /models KHÔNG", "/ntl-modes nói rõ hai chế độ không có trong /models")
         term.slash("/models", "No items available", "/models trống trong profile strict")
         ok(not re.search(r"GPT Web|ntl-web|Free Auto|Free Think|Paid|Zen", term.screen()), "/models không có mục giả hay provider khác", term.screen())

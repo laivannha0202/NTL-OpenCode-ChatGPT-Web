@@ -30,7 +30,8 @@ impl NtlError {
             | "NOT_TRUSTED"
             | "LIMIT"
             | "COST_GUARD_UNVERIFIED"
-            | "MODE_UNAVAILABLE" => 6,
+            | "MODE_UNAVAILABLE"
+            | "MODE_UNVERIFIED" => 6,
             _ => 1,
         }
     }

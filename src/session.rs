@@ -482,6 +482,8 @@ impl Store<'_> {
             return err("BUSY", format!("task {} đang hoạt động", other.task_id));
         }
         let ended = matches!(task.status, Status::Done | Status::Failed)
+            // Between two turns of `ntl open --web` a task has no token, whatever state the last answer left it in.
+            || (session.is_some() && task.channel == Channel::WebMcp && task.token_sha256.is_none())
             || (task.status == Status::NeedsApproval && task.channel == Channel::Manual);
         if !ended {
             return err("STATE", format!("task đang ở {:?}, chỉ hỏi tiếp khi task đã xong", task.status));
@@ -511,6 +513,22 @@ impl Store<'_> {
         let mut result = self.describe_start(&task, false);
         result["history"] = json!("local");
         Ok(result)
+    }
+
+    /// ChatGPT gave its answer for this turn: nothing it still holds may touch the task. Returns the status that stays.
+    pub fn end_web_turn(&self, task_id: &str) -> Res<Status> {
+        let _lock = self.lock()?;
+        let mut task = self.load(task_id)?;
+        task.token_sha256 = None;
+        let mut status = task.status;
+        if status.active() && status != Status::NeedsApproval {
+            status = task.resting.unwrap_or(Status::Paused);
+            task.reason = "ChatGPT đã trả lời, chưa có bản vá nào đạt test ở lượt này".into();
+        }
+        task.resting = None;
+        self.set(&mut task, status)?;
+        self.log(&task.task_id, "answered", json!({"generation": task.generation}))?;
+        Ok(status)
     }
 
     fn calls_path(&self, task_id: &str) -> PathBuf {

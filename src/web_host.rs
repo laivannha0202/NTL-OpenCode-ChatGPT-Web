@@ -1,0 +1,427 @@
+//! Runs beside OpenCode inside the network namespace of `ntl open --web` and is the only thing OpenCode can reach.
+//!
+//! It speaks just enough of the OpenAI chat format for OpenCode's own provider package, and calls no model: a request
+//! becomes a turn in `relay`, and the answer is what ChatGPT handed back through MCP. Requests OpenCode makes on its own
+//! (titles, summaries, subagents) never become turns.
+//!
+//! OpenCode repeats a request after an error inside a stream. So failures are reported before the stream starts, as a
+//! status it does not repeat, or as plain text once it has started; and a repeated request joins the turn it already has.
+use crate::config::{Paths, Project, WebMode};
+use crate::context;
+use crate::policy;
+use crate::relay::{self, Link, Turn, TurnState};
+use crate::session::{Channel, StartOptions, Store};
+use crate::util::{NtlError, Res, err, io, now, random_hex, sha256};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const PROVIDER: &str = "ntl-web";
+const MAX_HEAD: usize = 32 * 1024;
+const MAX_BODY: usize = 8 * 1024 * 1024;
+const TICK: Duration = Duration::from_millis(200);
+const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+struct Host {
+    paths: Paths,
+    root: PathBuf,
+    token: String,
+    port: u16,
+    modes: Vec<WebMode>,
+    /// `opencode run` prints nothing before the end, so the user could not see how to open the card.
+    batch: bool,
+}
+
+/// The provider entry for OpenCode's configuration. `address` is filled in by `run`.
+pub fn provider(modes: &[(WebMode, bool)]) -> Value {
+    let models: serde_json::Map<String, Value> = modes
+        .iter()
+        .map(|(mode, verified)| {
+            let name = if *mode == WebMode::Auto { "GPT Web Free Auto" } else { "GPT Web Free Think" };
+            let name = if *verified { name.to_string() } else { format!("{name} [THỬ, MODE_UNVERIFIED]") };
+            // Only the newest message is sent; ChatGPT keeps the chat. A large limit stops OpenCode from compacting.
+            (mode.name().into(), json!({"name": name, "limit": {"context": 1_000_000, "output": 64_000}}))
+        })
+        .collect();
+    json!({PROVIDER: {"name": "ChatGPT Web qua ntl", "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": "http://127.0.0.1:9/v1", "apiKey": "unset", "chunkTimeout": false}, "models": models}})
+}
+
+/// `command` is OpenCode and its arguments. Returns its exit code.
+pub fn run(paths: Paths, root: &Path, command: &[String]) -> Res<u8> {
+    let devices = std::fs::read_to_string("/proc/net/dev").map_err(io("/proc/net/dev"))?;
+    if devices.matches(':').count() != 1 {
+        return err("POLICY", "lệnh này chỉ chạy bên trong ntl open --web");
+    }
+    let mut config: Value = std::env::var("OPENCODE_CONFIG_CONTENT")
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .map_or_else(|| err("CONFIG", "thiếu cấu hình của ntl open --web"), Ok)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(io("127.0.0.1"))?;
+    let port = listener.local_addr().map_err(io("127.0.0.1"))?.port();
+    let token = random_hex(24)?;
+    let provider = &mut config["providers"][PROVIDER];
+    let modes = provider["models"].as_object().into_iter().flatten().filter_map(|(id, _)| WebMode::parse(id)).collect();
+    provider["settings"]["baseURL"] = json!(format!("http://127.0.0.1:{port}/v1"));
+    provider["settings"]["apiKey"] = json!(token);
+    let Some((program, args)) = command.split_first() else { return err("CONFIG", "thiếu lệnh opencode") };
+    let batch = args.first().is_some_and(|a| a == "run");
+    let host = Arc::new(Host { paths, root: root.to_path_buf(), token, port, modes, batch });
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let host = host.clone();
+            std::thread::spawn(move || host.serve(stream));
+        }
+    });
+    let status =
+        Command::new(program).args(args).env("OPENCODE_CONFIG_CONTENT", config.to_string()).status().map_err(io("opencode"))?;
+    use std::os::unix::process::ExitStatusExt;
+    Ok(status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1) as u8)
+}
+
+struct Request {
+    session: String,
+    model: String,
+    body: Value,
+}
+
+struct Refusal {
+    status: &'static str,
+    code: &'static str,
+    message: String,
+}
+
+impl From<NtlError> for Refusal {
+    // 400 is a status OpenCode shows and does not repeat.
+    fn from(e: NtlError) -> Self {
+        Self { status: "400 Bad Request", code: e.code, message: e.message }
+    }
+}
+
+fn refuse(status: &'static str, message: &str) -> Refusal {
+    Refusal { status, code: "REQUEST", message: message.into() }
+}
+
+fn text_of(content: &Value) -> Res<String> {
+    if let Some(text) = content.as_str() {
+        return Ok(text.into());
+    }
+    let mut out = vec![];
+    for part in content.as_array().into_iter().flatten() {
+        match part["text"].as_str() {
+            Some(text) => out.push(text),
+            None => return err("SCHEMA", "ntl chỉ gửi được chữ. Bỏ ảnh hoặc tệp nhị phân ra khỏi yêu cầu"),
+        }
+    }
+    Ok(out.join("\n"))
+}
+
+/// OpenCode puts attached files into the message itself. Those obey the same rule as files ChatGPT asks for.
+fn check_attachments(text: &str) -> Res<()> {
+    for rest in text.split("<file name=\"").skip(1) {
+        let name = rest.split('"').next().unwrap_or("");
+        if policy::is_sensitive(name.trim_start_matches('/')) {
+            return err("SECRET", format!("{name}: tệp nhạy cảm, không gửi lên ChatGPT"));
+        }
+    }
+    Ok(())
+}
+
+impl Host {
+    fn read(&self, stream: &mut TcpStream) -> Result<Request, Refusal> {
+        let broken = |_| refuse("400 Bad Request", "yêu cầu bị ngắt");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let (mut bytes, mut chunk) = (vec![], [0u8; 16 * 1024]);
+        let head_end = loop {
+            if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at;
+            }
+            if bytes.len() > MAX_HEAD {
+                return Err(refuse("431 Request Header Fields Too Large", "header quá lớn"));
+            }
+            match stream.read(&mut chunk).map_err(broken)? {
+                0 => return Err(refuse("400 Bad Request", "yêu cầu bị ngắt")),
+                n => bytes.extend_from_slice(&chunk[..n]),
+            }
+        };
+        let head = String::from_utf8_lossy(&bytes[..head_end]).into_owned();
+        let mut lines = head.split("\r\n");
+        let first = lines.next().unwrap_or("");
+        let headers: Vec<(String, &str)> =
+            lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim())).collect();
+        let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| *v);
+        // A web page could reach a loopback port through a renamed host, but not with these three.
+        if header("host") != Some(&format!("127.0.0.1:{}", self.port)) || header("origin").is_some() {
+            return Err(refuse("403 Forbidden", "nguồn gọi không hợp lệ"));
+        }
+        let given = header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+        if sha256(given.as_bytes()) != sha256(self.token.as_bytes()) {
+            return Err(refuse("401 Unauthorized", "sai mã của phiên"));
+        }
+        if first != "POST /v1/chat/completions HTTP/1.1" {
+            return Err(refuse("404 Not Found", "không có đường này"));
+        }
+        let Some(length) = header("content-length").and_then(|v| v.parse::<usize>().ok()) else {
+            return Err(refuse("411 Length Required", "thiếu content-length"));
+        };
+        if length > MAX_BODY {
+            return Err(refuse("413 Content Too Large", "yêu cầu lớn hơn 8 MiB"));
+        }
+        let mut body = bytes.split_off(head_end + 4);
+        while body.len() < length {
+            match stream.read(&mut chunk).map_err(broken)? {
+                0 => return Err(refuse("400 Bad Request", "yêu cầu bị ngắt")),
+                n => body.extend_from_slice(&chunk[..n]),
+            }
+        }
+        body.truncate(length);
+        let body: Value = serde_json::from_slice(&body).map_err(|_| refuse("400 Bad Request", "thân không phải JSON"))?;
+        if header("x-opencode-parent-session-id").is_some() {
+            return Err(refuse(
+                "400 Bad Request",
+                "ntl không chạy subagent của OpenCode: mỗi lượt con sẽ tốn thêm một lượt ChatGPT",
+            ));
+        }
+        let session = header("x-opencode-session").unwrap_or("").to_string();
+        Ok(Request { session, model: body["model"].as_str().unwrap_or("").into(), body })
+    }
+
+    fn serve(&self, mut stream: TcpStream) {
+        let outcome = self.read(&mut stream).and_then(|request| {
+            if request.body["tools"].as_array().is_none_or(Vec::is_empty) {
+                let mut reply = Reply::start(&mut stream, &request.model);
+                reply.text(&housekeeping(&request.body));
+                reply.finish();
+                return Ok(());
+            }
+            self.turn(&mut stream, &request)
+        });
+        if let Err(r) = outcome {
+            let body = json!({"error": {"message": format!("[{}] {}", r.code, policy::redact(&r.message)), "type": "ntl", "code": r.code}})
+                .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                r.status,
+                body.len()
+            );
+        }
+    }
+
+    fn turn(&self, stream: &mut TcpStream, request: &Request) -> Result<(), Refusal> {
+        let Some(mode) = WebMode::parse(&request.model).filter(|m| self.modes.contains(m)) else {
+            return Err(refuse("400 Bad Request", "model này không được bật"));
+        };
+        if request.session.is_empty() {
+            return Err(refuse("400 Bad Request", "OpenCode không cho biết phiên nào gửi yêu cầu"));
+        }
+        let messages = request.body["messages"].as_array().map_or(&[][..], Vec::as_slice);
+        let Some(last) = messages.last().filter(|m| m["role"] == "user") else {
+            return Err(refuse("400 Bad Request", "không có yêu cầu mới của người dùng"));
+        };
+        let text = text_of(&last["content"])?;
+        check_attachments(&text)?;
+        let project = Project::find(&self.paths, &self.root)?;
+        let mut link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
+        if self.batch && !link.card_alive() {
+            return Err(refuse(
+                "400 Bad Request",
+                "phiên này chưa có thẻ NTL đang mở. Mở nó trong TUI trước: ntl open --web, rồi dùng run với --session của phiên đó",
+            ));
+        }
+        let history = json!([request.model, messages.iter().filter(|m| m["role"] != "system").collect::<Vec<_>>()]);
+        let key = sha256(history.to_string().as_bytes());
+        let turn = match relay::existing(&link, &key) {
+            Some(turn) => turn,
+            None if relay::busy(&link) => {
+                return Err(refuse("400 Bad Request", "phiên này còn một lượt đang chờ ChatGPT. Bấm Esc để hủy nó trước"));
+            }
+            None => self.start(&link, &key, project.clone(), &text)?,
+        };
+        let mut reply = Reply::start(stream, &request.model);
+        if !link.card_alive() {
+            let code = relay::new_code(&self.paths, &link.link_id)?;
+            reply.note(&starter(&link, &code));
+        }
+        let mut asked_click = false;
+        let mut quiet = Instant::now();
+        loop {
+            let Some(current) = relay::load(&self.paths, &link.link_id) else {
+                self.stop(&link, &turn, project);
+                reply.note("Tài khoản đã đổi trong lúc chờ, lượt này bị hủy.");
+                break;
+            };
+            link = current;
+            let state = link.turn.as_ref().filter(|t| t.id == turn.id).map(|t| (t.state, t.answer.clone()));
+            match state {
+                Some((TurnState::Answered, Some(answer))) => {
+                    // One piece, because that is how it arrived.
+                    reply.text(&answer);
+                    break;
+                }
+                None | Some((TurnState::Answered | TurnState::Cancelled, _)) => {
+                    reply.note("Lượt này đã bị hủy.");
+                    break;
+                }
+                Some((TurnState::NeedsClick, _)) if !asked_click => {
+                    asked_click = true;
+                    reply.note("ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ NTL ở cửa sổ trình duyệt.");
+                }
+                _ => {}
+            }
+            if now() >= turn.deadline {
+                self.stop(&link, &turn, project);
+                reply.note(
+                    "Hết thời gian chờ, lượt đã bị hủy và sẽ không tự gửi lại. Xem cửa sổ ChatGPT: nếu trang báo hết hạn mức \
+                     thì đây là LIMIT_REACHED. ntl không đọc được trang và không tự đổi chế độ.",
+                );
+                break;
+            }
+            if quiet.elapsed() >= KEEP_ALIVE {
+                quiet = Instant::now();
+                reply.raw(": ntl\n\n");
+            }
+            if reply.gone() {
+                // Esc in OpenCode closes the connection.
+                self.stop(&link, &turn, project);
+                return Ok(());
+            }
+            std::thread::sleep(TICK);
+        }
+        reply.finish();
+        Ok(())
+    }
+
+    /// Gives the request to the session's task and puts the message for ChatGPT in the relay.
+    fn start(&self, link: &Link, key: &str, project: Project, text: &str) -> Res<Turn> {
+        let mut store = Store { paths: &self.paths, project };
+        let session = Some(link.session.as_str());
+        let mine = store
+            .tasks()
+            .into_iter()
+            .find(|t| t.oc_session.as_deref() == session && t.channel == Channel::WebMcp && t.worktree.is_dir());
+        let started = match mine {
+            Some(task) => store.follow(text, Some(link.mode), false, Some(&task.task_id), session)?,
+            None => store.start(StartOptions {
+                request: text.into(),
+                channel: Channel::WebMcp,
+                mode: Some(link.mode),
+                files: vec![],
+                // `ntl open --web` does not start before the user agreed to what may be shared.
+                confirmed: store.project.share_acknowledged,
+                oc_session: Some(link.session.clone()),
+                rpc_request: None,
+            })?,
+        };
+        let task_id = started["task_id"].as_str().unwrap_or("").to_string();
+        let packet = std::fs::read_to_string(started["packet"].as_str().unwrap_or("")).map_err(io("packet"))?;
+        let queued = relay::queue(&self.paths, &link.link_id, key, &task_id, |token| context::web_message(&packet, token));
+        if queued.is_err() {
+            let _ = store.cancel(Some(&task_id), session);
+        }
+        queued
+    }
+
+    /// The relay first, so a late answer is refused; then the task, which stops its test and drops its token.
+    fn stop(&self, link: &Link, turn: &Turn, project: Project) {
+        if relay::cancel(&self.paths, &link.link_id, &turn.id).unwrap_or(true) {
+            let _ = Store { paths: &self.paths, project }.cancel(Some(&turn.task_id), Some(&link.session));
+        }
+    }
+}
+
+fn starter(link: &Link, code: &str) -> String {
+    let mode = if link.mode == WebMode::Think { "bật Think" } else { "để chế độ mặc định, không bật Think" };
+    format!(
+        "Phiên này chưa nối với đoạn chat nào đang mở. Trong cửa sổ ChatGPT của NTL, mở đoạn chat mới, {mode}, rồi gửi một lần:\n\n\
+         `@ntl Gọi open_relay với code {code}`\n\n\
+         Nếu đoạn chat cũ của phiên này vẫn còn, chỉ cần mở lại nó. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
+    )
+}
+
+/// Requests OpenCode makes for itself. Answered here, because each would cost the user a ChatGPT message.
+fn housekeeping(body: &Value) -> String {
+    let last = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| text_of(&m["content"]).ok()).unwrap_or_default();
+    match last.split_once("<message>") {
+        Some((_, rest)) => {
+            let line = rest.trim_start().lines().next().unwrap_or("").trim();
+            if line.is_empty() || line.starts_with('<') { "Phiên ChatGPT Web".into() } else { line.chars().take(50).collect() }
+        }
+        None => "ntl không tóm tắt: đoạn chat ChatGPT giữ toàn bộ nội dung trước đó.".into(),
+    }
+}
+
+/// A streamed chat completion. Write errors are kept quiet: `gone` finds out that the reader left.
+struct Reply<'a> {
+    stream: &'a mut TcpStream,
+    id: String,
+    model: String,
+}
+
+impl<'a> Reply<'a> {
+    fn start(stream: &'a mut TcpStream, model: &str) -> Self {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let mut reply = Self { stream, id: format!("ntl-{}", now()), model: model.into() };
+        reply.raw("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        reply
+    }
+
+    fn raw(&mut self, text: &str) {
+        let _ = self.stream.write_all(text.as_bytes()).and_then(|()| self.stream.flush());
+    }
+
+    fn chunk(&mut self, delta: Value, finish: Option<&str>) {
+        let data = json!({"id": self.id, "object": "chat.completion.chunk", "created": now(), "model": self.model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
+        self.raw(&format!("data: {data}\n\n"));
+    }
+
+    fn text(&mut self, text: &str) {
+        self.chunk(json!({"role": "assistant", "content": text}), None);
+    }
+
+    /// Words of ntl, marked so nobody takes them for ChatGPT's.
+    fn note(&mut self, text: &str) {
+        let quoted: String = text.lines().map(|l| format!("> {l}\n")).collect();
+        self.text(&format!("> **ntl:**\n{quoted}\n"));
+    }
+
+    fn finish(&mut self) {
+        self.chunk(json!({}), Some("stop"));
+        self.raw("data: [DONE]\n\n");
+    }
+
+    fn gone(&mut self) -> bool {
+        let _ = self.stream.set_nonblocking(true);
+        let read = self.stream.peek(&mut [0u8; 1]);
+        let _ = self.stream.set_nonblocking(false);
+        match read {
+            Ok(n) => n == 0,
+            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_are_made_here_and_attached_secrets_are_refused() {
+        let ask = |text: &str| json!({"messages": [{"role": "user", "content": text}]});
+        let title =
+            "Here is the first message of the conversation:\n\n<message>\nSửa lỗi cộng\n</message>\n\nReply with only the title.";
+        assert_eq!(housekeeping(&ask(title)), "Sửa lỗi cộng");
+        assert!(housekeeping(&ask("Summarize the conversation")).starts_with("ntl không tóm tắt"));
+        assert!(check_attachments("xem <file name=\"src/a.rs\">\nx\n</file>").is_ok());
+        for bad in [".env", "/home/x/.ssh/id_ed25519", "config/.env.local"] {
+            let e = check_attachments(&format!("a <file name=\"a.rs\"></file> <file name=\"{bad}\">\nx\n</file>")).unwrap_err();
+            assert_eq!(e.code, "SECRET", "{bad}");
+        }
+        assert_eq!(text_of(&json!([{"type": "image_url"}])).unwrap_err().code, "SCHEMA");
+    }
+}

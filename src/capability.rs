@@ -1,8 +1,10 @@
 //! `ntl doctor`: each check reports PASS, FAIL, BLOCKED or UNKNOWN with a concrete reason.
-use crate::config::{Paths, Project, TestSpec};
+use crate::browser;
+use crate::config::{Paths, Project, TestSpec, WebMode};
 use crate::evidence;
 use crate::guard;
 use crate::install;
+use crate::relay;
 use crate::runner::{self, Outcome};
 use crate::util::{Res, atomic_write, err, private_dir, random_hex};
 use serde_json::{Value, json};
@@ -175,11 +177,26 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool, run: Option<&str
          công cụ mã nguồn mở dùng được với mọi tài khoản. ntl chưa thử. Đây là Responses API, không phải phiên chat web"
             .into(),
     );
+    for mode in [WebMode::Auto, WebMode::Think] {
+        let proof = relay::proof(paths, mode);
+        let (result, detail) = match (proof.answered_at, relay::verified(paths, mode)) {
+            (None, _) => {
+                ("UNKNOWN", format!("MODE_UNVERIFIED: chưa có lượt thật nào. Thử: ntl open --web --trial {}", mode.name()))
+            }
+            (Some(_), false) => ("UNKNOWN", "MODE_UNVERIFIED: đã có lượt thật, chưa xác nhận đúng chế độ. Xem: ntl modes".into()),
+            (Some(_), true) => ("OBSERVED", "lượt thật đã đi và về, chế độ do bạn xác nhận".into()),
+        };
+        add(&format!("E.web_{}", mode.name()), result, detail);
+    }
+    let window = browser::status(paths);
     add(
-        "E.chat_web_session",
-        "BLOCKED",
-        "OPENCODE_INITIATED_UNAVAILABLE: không tìm thấy API chính thức để ứng dụng ngoài gửi lượt vào phiên chatgpt.com, nên không có model ntl-web"
-            .into(),
+        "browser",
+        if window["login"] == "USER_CONFIRMED" { "OBSERVED" } else { "UNKNOWN" },
+        format!(
+            "đăng nhập: {}. Custom MCP: {}",
+            window["login"].as_str().unwrap_or(""),
+            window["custom_mcp"].as_str().unwrap_or("chưa xem")
+        ),
     );
 
     let mut current = Value::Null;

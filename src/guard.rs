@@ -2,17 +2,24 @@
 //!
 //! Strict mode has two independent layers. OpenCode gets a private profile whose policies deny every provider, and
 //! its whole process tree runs in a network namespace with nothing but loopback. The second layer does not depend on
-//! how OpenCode reads its settings. `--chatgpt` needs the network, so it only has the first layer and says so.
+//! how OpenCode reads its settings. `--web` keeps both: the one provider it allows is `web_host` on that loopback, and
+//! ChatGPT is reached by the user's browser and the tunnel, outside. `--chatgpt` needs the network, so it only has the
+//! first layer and says so.
 //!
 //! Every question asked before the start is asked without a network, whichever mode follows. Managing sign-ins
 //! (`ntl auth`) is a separate path with fixed arguments: it can always inspect and repair a profile the guard refuses,
 //! and it can never start a session.
 use crate::auth::{self, Connection, Kind, Login, OPENAI, UNVERIFIED};
+use crate::browser::{self, CustomMcp};
 use crate::capability::find_program;
-use crate::config::Paths;
+use crate::config::{Paths, Project, WebMode};
+use crate::context;
 use crate::evidence;
 use crate::install;
+use crate::relay;
+use crate::tunnel;
 use crate::util::{Res, atomic_write, err, io, now, now_ms, private_dir, random_hex};
+use crate::web_host;
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::fs;
@@ -24,7 +31,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Everything else in the user's environment is dropped: provider keys, OPENCODE_* overrides, proxies.
-const KEEP_ENV: &[&str] = &[
+pub const KEEP_ENV: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -47,8 +54,8 @@ const KEEP_ENV: &[&str] = &[
     "EDITOR",
     "VISUAL",
 ];
-/// Only for `--chatgpt`, which has to reach OpenAI.
-const KEEP_NETWORK_ENV: &[&str] =
+/// Only for `--chatgpt` and the browser window, which have to reach OpenAI.
+pub const KEEP_NETWORK_ENV: &[&str] =
     &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"];
 
 const MAX_ANSWER: u64 = 1024 * 1024;
@@ -61,12 +68,28 @@ const SIGN_IN_METHOD: &str = "chatgpt-token-sharing";
 pub enum Profile {
     Free,
     Chatgpt,
+    Web,
 }
 
 impl Profile {
     fn name(self) -> &'static str {
-        if self == Self::Free { "free" } else { "chatgpt" }
+        match self {
+            Self::Free => "free",
+            Self::Chatgpt => "chatgpt",
+            Self::Web => "web",
+        }
     }
+}
+
+/// How the user asked to open OpenCode.
+#[derive(Clone, Copy)]
+pub enum Access {
+    /// No provider at all.
+    Strict,
+    /// `credits_off` is the user's word that ChatGPT may not spend credits for other apps.
+    Plan { credits_off: bool },
+    /// `trial` adds one mode that has not been verified yet.
+    Web { trial: Option<WebMode>, browser: bool },
 }
 
 /// What one OpenCode process is allowed to be for.
@@ -121,12 +144,14 @@ struct Guard<'a> {
     opencode: PathBuf,
     dir: &'a Path,
     profile: Profile,
+    /// Modes offered with `Profile::Web`, and whether each is verified.
+    web: Vec<(WebMode, bool)>,
 }
 
 impl<'a> Guard<'a> {
     fn new(paths: &'a Paths, dir: &'a Path, profile: Profile) -> Res<Self> {
         match find_program(paths, "opencode") {
-            Some(opencode) => Ok(Self { paths, opencode, dir, profile }),
+            Some(opencode) => Ok(Self { paths, opencode, dir, profile, web: vec![] }),
             None => err("BLOCKED", "không tìm thấy opencode"),
         }
     }
@@ -162,9 +187,18 @@ impl<'a> Guard<'a> {
                 allow("integration.use", OPENAI);
                 allow("integration.use", "openai#*");
             }
+            Purpose::Session if self.profile == Profile::Web => {
+                allow("provider.use", web_host::PROVIDER);
+                allow("integration.use", web_host::PROVIDER);
+            }
             _ => {}
         }
-        json!({"policies": policies, "share": "disabled", "update": "disable"}).to_string()
+        let mut config = json!({"policies": policies, "share": "disabled", "update": "disable"});
+        if self.profile == Profile::Web {
+            config["providers"] = web_host::provider(&self.web);
+            config["compaction"] = json!({"auto": false});
+        }
+        config.to_string()
     }
 
     /// `program` in the locked environment. Bubblewrap ties its life to ours in every case.
@@ -251,8 +285,10 @@ impl<'a> Guard<'a> {
     fn verify(&self, attempt: &mut Attempt) -> Res<()> {
         self.isolated()?;
         attempt.set("opencode_version", json!(self.version()?));
-        if self.profile == Profile::Chatgpt {
+        if self.profile != Profile::Free {
             self.no_foreign_config()?;
+        }
+        if self.profile == Profile::Chatgpt {
             let login = auth::chatgpt_only(&self.connections()?)?;
             attempt.set("auth_kind", json!(if login == Login::None { "none" } else { "chatgpt_oauth" }));
             if login == Login::None {
@@ -261,8 +297,18 @@ impl<'a> Guard<'a> {
         }
         let listed = String::from_utf8_lossy(&self.ask(Purpose::Session, &["models", "--standalone"])?).into_owned();
         let models: Vec<&str> = listed.lines().map(str::trim).filter(|l| l.contains('/')).collect();
-        if let Some(model) = models.iter().find(|m| !(self.profile == Profile::Chatgpt && m.starts_with("openai/"))) {
+        let allowed = |model: &str| match self.profile {
+            Profile::Free => false,
+            Profile::Chatgpt => model.starts_with("openai/"),
+            Profile::Web => model.split_once('/').is_some_and(|(provider, id)| {
+                provider == web_host::PROVIDER && WebMode::parse(id).is_some_and(|m| self.web.iter().any(|(w, _)| *w == m))
+            }),
+        };
+        if let Some(model) = models.iter().find(|m| !allowed(m)) {
             return err(UNVERIFIED, format!("OpenCode vẫn cho phép {model} dù đã khóa. Kiểm tra /etc/opencode"));
+        }
+        if self.profile == Profile::Web && models.len() != self.web.len() {
+            return err(UNVERIFIED, "OpenCode không nhận đủ model của ntl. Phiên bản này có thể đã đổi cách khai báo provider");
         }
         let mut providers: Vec<&str> = models.iter().filter_map(|m| m.split('/').next()).collect();
         providers.dedup();
@@ -301,13 +347,12 @@ impl Attempt {
             let _ = fs::remove_file(file);
         }
         let id = random_hex(6)?;
-        let strict = profile == Profile::Free;
         let mut attempt = Self {
             file: attempts_dir(paths).join(format!("{:015}-{id}.json", now_ms())),
             record: json!({
                 "attempt_id": id, "started_at": now(), "profile": profile.name(),
-                "mode": if strict { "strict_free" } else { "chatgpt_plan" },
-                "auth_kind": if strict { "not_checked" } else { "UNKNOWN" }, "provider_ids": [], "opencode_version": null,
+                "mode": match profile { Profile::Free => "strict_free", Profile::Chatgpt => "chatgpt_plan", Profile::Web => "web_free" },
+                "auth_kind": if profile == Profile::Chatgpt { "UNKNOWN" } else { "not_checked" }, "provider_ids": [], "opencode_version": null,
                 "reason": null, "exit_code": null,
                 // ntl has no meter on OpenCode's traffic, so these two are never numbers.
                 "paid_inference_requests_observed": "UNKNOWN", "requests_blocked": "UNKNOWN",
@@ -334,6 +379,11 @@ impl Attempt {
                 "loopback_only",
                 "suy ra từ cách ly, không phải số đo: nhân Linux chỉ cho mọi tiến trình con của lần mở này dùng loopback. \
                  Không gồm opencode mở ngoài ntl, trình duyệt và tunnel-client",
+            ),
+            Profile::Web => (
+                "loopback_only",
+                "suy ra từ cách ly, không phải số đo: OpenCode và tiến trình con chỉ có loopback, nơi chỉ có ntl. Lượt ChatGPT đi qua \
+                 trình duyệt và tunnel-client ở ngoài, theo hạn mức gói. Không gồm hai chương trình đó",
             ),
             Profile::Chatgpt => (
                 "provider_policy",
@@ -381,13 +431,65 @@ pub fn last_report(paths: &Paths) -> Value {
     last
 }
 
-/// Returns OpenCode's exit code. `credits_off` is the user's word that ChatGPT may not spend credits for other apps.
-pub fn open(paths: &Paths, dir: &Path, chatgpt: bool, credits_off: bool, args: &[String]) -> Res<u8> {
-    let profile = if chatgpt { Profile::Chatgpt } else { Profile::Free };
+/// The modes to offer, after everything that has to hold before a request may leave for ChatGPT.
+fn web_ready(
+    paths: &Paths,
+    dir: &Path,
+    trial: Option<WebMode>,
+    agree: impl FnOnce(&str) -> Res<bool>,
+) -> Res<Vec<(WebMode, bool)>> {
+    let mut project = Project::find(paths, dir)?;
+    if matches!(browser::custom_mcp(paths), Some(CustomMcp::Missing | CustomMcp::NoTunnel)) {
+        return err(
+            "BLOCKED",
+            "bạn đã báo tài khoản này không nối được MCP qua Tunnel. Nếu đã khác: ntl setup --custom-mcp tunnel",
+        );
+    }
+    let modes: Vec<(WebMode, bool)> = [WebMode::Auto, WebMode::Think]
+        .into_iter()
+        .map(|mode| (mode, relay::verified(paths, mode)))
+        .filter(|(mode, verified)| *verified || trial == Some(*mode))
+        .collect();
+    if modes.is_empty() {
+        return err(
+            "MODE_UNVERIFIED",
+            "chưa có chế độ nào được chứng minh đi và về thật trên tài khoản này. Thử một chế độ: ntl open --web --trial auto, \
+             hoặc --trial think",
+        );
+    }
+    if !project.share_acknowledged {
+        let shared = context::tracked(&project.root, &[])?;
+        let mut top: Vec<&str> = shared.iter().filter_map(|f| f.split('/').next()).collect();
+        top.dedup();
+        top.truncate(20);
+        let what = format!(
+            "ChatGPT Web sẽ được đọc từng phần khi cần, trong {} tệp đã commit của {}: {}.\n\
+             Không gồm tệp nhạy cảm như .env, khóa, credential, và tệp chưa commit. Yêu cầu bạn gõ cũng được gửi.\nĐồng ý chia sẻ",
+            shared.len(),
+            project.root.display(),
+            top.join(", ")
+        );
+        if !agree(&what)? {
+            return err("NEEDS_CONFIRM", format!("{what}? Chưa đồng ý, chưa có gì được gửi. Thêm --yes để đồng ý"));
+        }
+        project.share_acknowledged = true;
+        project.save(paths)?;
+    }
+    Ok(modes)
+}
+
+/// Returns OpenCode's exit code. `agree` asks the user about sharing, the first time.
+pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: impl FnOnce(&str) -> Res<bool>) -> Res<u8> {
+    let profile = match access {
+        Access::Strict => Profile::Free,
+        Access::Plan { .. } => Profile::Chatgpt,
+        Access::Web { .. } => Profile::Web,
+    };
+    let chatgpt = profile == Profile::Chatgpt;
     let mut attempt = Attempt::begin(paths, profile)?;
     let ready = (|| {
         check_args(dir, args)?;
-        if chatgpt && !credits_off {
+        if let Access::Plan { credits_off: false } = access {
             return err(
                 UNVERIFIED,
                 "ntl không đọc được cài đặt credit của tài khoản, nên không bảo đảm được đường này miễn phí. Mở ChatGPT, Settings, Usage, \
@@ -397,9 +499,21 @@ pub fn open(paths: &Paths, dir: &Path, chatgpt: bool, credits_off: bool, args: &
         if chatgpt {
             attempt.set("credit_policy", json!("user_observed: đã tắt"));
         }
-        let guard = Guard::new(paths, dir, profile)?;
+        let mut guard = Guard::new(paths, dir, profile)?;
+        if let Access::Web { trial, .. } = access {
+            guard.web = web_ready(paths, dir, trial, agree)?;
+        }
         guard.prepare()?;
         guard.verify(&mut attempt)?;
+        if let Access::Web { browser, .. } = access {
+            // Without a tunnel of ntl's own, the user may run tunnel-client by hand.
+            if tunnel::configured(paths) {
+                tunnel::start(paths, false)?;
+            }
+            if browser {
+                browser::open(paths, false)?;
+            }
+        }
         Ok(guard)
     })();
     let started = ready.and_then(|guard| {
@@ -409,7 +523,15 @@ pub fn open(paths: &Paths, dir: &Path, chatgpt: bool, credits_off: bool, args: &
                  Đây là Responses API dùng hạn mức gói, không phải phiên ChatGPT Web. Phí: UNKNOWN."
             );
         }
-        guard.command(&guard.opencode, Purpose::Session, chatgpt).args(args).arg("--standalone").spawn().map_err(io("opencode"))
+        let mut command = if profile == Profile::Web {
+            let ntl = std::env::current_exe().map_err(io("current_exe"))?;
+            let mut c = guard.command(&ntl, Purpose::Session, false);
+            c.arg("--root").arg(dir).args(["web-host", "--"]).arg(&guard.opencode);
+            c
+        } else {
+            guard.command(&guard.opencode, Purpose::Session, chatgpt)
+        };
+        command.args(args).arg("--standalone").spawn().map_err(io("opencode"))
     });
     let mut child = match started {
         Ok(child) => child,

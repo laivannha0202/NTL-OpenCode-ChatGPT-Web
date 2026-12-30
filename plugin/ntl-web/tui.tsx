@@ -133,14 +133,19 @@ interface Dimension { id: string; state: string; checked_at: string | number | n
 const when = (at: string | number | null) => (typeof at === "number" ? new Date(at * 1000).toLocaleString("vi-VN") : (at ?? "chưa kiểm tra"))
 
 function showModes(r: Result): string {
-  const rows = r.modes as { mode: string; selected: boolean; account_access: string; manual: string }[]
+  const rows = r.modes as { mode: string; selected: boolean; in_models: boolean; account_access: string; manual: string; missing: string; next: string }[]
+  const relay = (r.relay as { mode: string; card: string; turn: string | null }[] | null) ?? []
   const label: Record<string, string> = {
     opencode_to_chatgpt: "OpenCode mở lượt trên ChatGPT Web",
     chatgpt_to_ntl: "ChatGPT gọi ntl qua MCP",
     reply_in_opencode: "Câu trả lời về OpenCode",
   }
   return [
-    ...rows.map((m) => `${m.selected ? "●" : "○"} ${m.mode}: /models KHÔNG, dán tay ${m.manual}, tài khoản ${m.account_access}, streaming không`),
+    ...rows.flatMap((m) => [
+      `${m.selected ? "●" : "○"} ${m.mode}: /models ${m.in_models ? "CÓ" : "KHÔNG"}, dán tay ${m.manual}, tài khoản ${m.account_access}, streaming không`,
+      ...(m.missing ? [`  Còn thiếu: ${m.missing}. Cách thử: ${m.next}`] : []),
+    ]),
+    ...relay.map((l) => `Phiên này, ${l.mode}: thẻ NTL ${l.card === "open" ? "đang mở" : "không mở"}, lượt ${l.turn ?? "chưa có"}`),
     "",
     ...(r.dimensions as Dimension[]).flatMap((d) => [
       `${label[d.id] ?? d.id}: ${d.state} (${when(d.checked_at)})`,

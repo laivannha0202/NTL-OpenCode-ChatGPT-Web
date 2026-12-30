@@ -1,4 +1,5 @@
 mod auth;
+mod browser;
 mod capability;
 mod config;
 mod context;
@@ -10,14 +11,17 @@ mod modes;
 mod patch;
 mod policy;
 mod probe;
+mod relay;
 mod runner;
 mod select;
 mod session;
+mod tunnel;
 mod util;
+mod web_host;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use config::{Paths, Project, WebMode, WritePolicy};
-use guard::Profile;
+use guard::{Access, Profile};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use session::{Channel, StartOptions, Store};
@@ -137,6 +141,12 @@ enum Cmd {
         /// Bạn thấy tài khoản không có chế độ này. ntl sẽ từ chối nó trong 24 giờ, không tự đổi
         #[arg(long, value_name = "MODE")]
         unavailable: Option<WebMode>,
+        /// Chế độ của lượt ntl open --web vừa chạy mà bạn đang xác nhận
+        #[arg(long, value_name = "MODE", requires = "saw")]
+        trial: Option<WebMode>,
+        /// Chế độ bạn thật sự thấy ChatGPT dùng ở lượt đó
+        #[arg(long, value_name = "MODE", requires = "trial")]
+        saw: Option<WebMode>,
     },
     /// Kiểm tra phản hồi, vá worktree, chạy test, tạo gói tiếp theo nếu còn đỏ
     Apply {
@@ -182,6 +192,18 @@ enum Cmd {
     },
     /// Mở OpenCode trong profile riêng, không provider, không mạng ngoài. Không cách ly được thì không mở
     Open {
+        /// Gửi yêu cầu vào đoạn chat ChatGPT Web của bạn qua thẻ NTL. OpenCode vẫn không có mạng ngoài
+        #[arg(long, conflicts_with = "chatgpt")]
+        web: bool,
+        /// Với --web: thêm một chế độ chưa được chứng minh để thử
+        #[arg(long, value_name = "MODE", requires = "web")]
+        trial: Option<WebMode>,
+        /// Với --web: đồng ý chia sẻ dự án này mà không hỏi
+        #[arg(long, requires = "web")]
+        yes: bool,
+        /// Với --web: không mở cửa sổ trình duyệt
+        #[arg(long, requires = "web")]
+        no_browser: bool,
         /// Chỉ cho provider openai, có mạng, sau khi đã ntl auth login
         #[arg(long)]
         chatgpt: bool,
@@ -196,6 +218,28 @@ enum Cmd {
     Auth {
         #[command(subcommand)]
         command: AuthCmd,
+    },
+    /// Lần đầu: mở cửa sổ trình duyệt riêng để bạn tự đăng nhập ChatGPT Free. Chạy lại bất cứ lúc nào
+    Setup {
+        /// Trình duyệt họ Chromium cần dùng. Bỏ trống để ntl tự tìm
+        #[arg(long, value_name = "FILE")]
+        browser: Option<PathBuf>,
+        /// Bạn thấy gì trong cửa sổ của ntl
+        #[arg(long)]
+        account: Option<browser::Account>,
+        /// Bạn thấy gì ở chatgpt.com/plugins khi bấm dấu +
+        #[arg(long)]
+        custom_mcp: Option<browser::CustomMcp>,
+    },
+    /// Đường để ChatGPT gọi tới ntl trên máy này, cho ntl open --web
+    Tunnel {
+        #[command(subcommand)]
+        command: TunnelCmd,
+    },
+    /// Cửa sổ trình duyệt riêng của ntl. ntl không đọc nội dung trang hay đăng nhập
+    Browser {
+        #[command(subcommand)]
+        command: BrowserCmd,
     },
     /// Bằng chứng về chi phí của lần ntl open gần nhất
     Cost,
@@ -227,6 +271,56 @@ enum Cmd {
     /// Một yêu cầu JSON từ plugin OpenCode qua stdin
     #[command(hide = true)]
     Rpc,
+    /// Cầu nối bên trong ntl open --web
+    #[command(hide = true)]
+    WebHost {
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TunnelCmd {
+    /// Lưu tunnel_id và hỏi runtime key trên terminal, không hiện ra. Không tạo gì trên Platform
+    Setup {
+        tunnel_id: String,
+        /// tunnel-client cần dùng. Bỏ trống để tìm trong PATH
+        #[arg(long, value_name = "FILE")]
+        client: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        control_plane: Option<String>,
+    },
+    /// Chạy tunnel-client ở nền và chờ sẵn sàng
+    Start {
+        #[arg(long, hide = true)]
+        mock: bool,
+    },
+    /// Ngắt ngay: ChatGPT không gọi được máy này nữa
+    Stop,
+    /// tunnel-client có chạy và sẵn sàng không
+    Status,
+    /// Ngắt và xóa khóa khỏi máy này
+    Forget,
+}
+
+#[derive(Subcommand)]
+enum BrowserCmd {
+    /// Cửa sổ có đang mở không, và những gì bạn đã xác nhận
+    Status,
+    /// Mở cửa sổ với đăng nhập đã lưu
+    Open {
+        /// Mở trang Plugins thay cho trang chat
+        #[arg(long)]
+        plugins: bool,
+    },
+    /// Đóng cửa sổ của ntl, giữ đăng nhập. Không đụng trình duyệt khác
+    Close,
+    /// Xóa hẳn profile này, gồm cả đăng nhập
+    Forget {
+        /// Đồng ý xóa mà không hỏi lại
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -268,6 +362,9 @@ enum ProbeCmd {
 enum McpCmd {
     /// Chạy trên stdio cho dự án ở --root
     Serve {
+        /// Phục vụ mọi dự án đang dùng ntl open --web, và thêm thẻ NTL. Không cần --root
+        #[arg(long)]
+        web: bool,
         /// Client là bài thử: mọi bằng chứng ghi được mang nhãn mock
         #[arg(long)]
         mock: bool,
@@ -530,7 +627,10 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             }
             Ok(result)
         }
-        Cmd::Modes { available, unavailable } => {
+        Cmd::Modes { available, unavailable, trial, saw } => {
+            if let (Some(asked), Some(saw)) = (trial, saw) {
+                relay::attest(paths, asked, saw)?;
+            }
             for (mode, seen) in [(available, true), (unavailable, false)] {
                 if let Some(mode) = mode {
                     modes::observe(paths, mode, seen)?;
@@ -553,8 +653,14 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Cancel { task } => store()?.cancel(task.as_deref(), None),
         Cmd::Report { task } => store()?.report(task.as_deref(), None),
         // OpenCode owned the terminal; its exit code is the whole answer.
-        Cmd::Open { chatgpt, credits_off, args } => {
-            std::process::exit(guard::open(paths, &dir, chatgpt, credits_off, &args)?.into())
+        Cmd::Open { web, trial, yes, no_browser, chatgpt, credits_off, args } => {
+            let access = match (web, chatgpt) {
+                (true, _) => Access::Web { trial, browser: !no_browser },
+                (_, true) => Access::Plan { credits_off },
+                _ => Access::Strict,
+            };
+            let agree = |what: &str| Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?));
+            std::process::exit(guard::open(paths, &dir, access, &args, agree)?.into())
         }
         Cmd::Auth { command: AuthCmd::Status { profile } } => guard::auth_status(paths, profile),
         Cmd::Auth { command: AuthCmd::Login } => guard::auth_login(paths),
@@ -563,6 +669,23 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
                 Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?))
             })
         }
+        Cmd::Setup { browser, account, custom_mcp } => browser::setup(paths, browser.as_deref(), account, custom_mcp),
+        Cmd::Tunnel { command: TunnelCmd::Setup { tunnel_id, client, control_plane } } => {
+            tunnel::setup(paths, &tunnel_id, client.as_deref(), control_plane)
+        }
+        Cmd::Tunnel { command: TunnelCmd::Start { mock } } => tunnel::start(paths, mock),
+        Cmd::Tunnel { command: TunnelCmd::Stop } => tunnel::stop(paths),
+        Cmd::Tunnel { command: TunnelCmd::Status } => Ok(tunnel::status(paths)),
+        Cmd::Tunnel { command: TunnelCmd::Forget } => tunnel::forget(paths),
+        Cmd::Browser { command: BrowserCmd::Status } => Ok(browser::status(paths)),
+        Cmd::Browser { command: BrowserCmd::Open { plugins } } => browser::open(paths, plugins),
+        Cmd::Browser { command: BrowserCmd::Close } => browser::close(paths),
+        Cmd::Browser { command: BrowserCmd::Forget { yes } } => {
+            browser::forget(
+                paths,
+                |what| Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?)),
+            )
+        }
         Cmd::Cost => Ok(guard::last_report(paths)),
         Cmd::Probe { command: ProbeCmd::Start } => probe::start(paths),
         Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
@@ -570,7 +693,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Clean => store()?.clean(),
         Cmd::Install { dry_run } => install::install(paths, dry_run),
         Cmd::Uninstall { dry_run, purge } => install::uninstall(paths, dry_run, purge),
-        Cmd::Mcp { .. } | Cmd::Rpc => unreachable!("handled in main"),
+        Cmd::Mcp { .. } | Cmd::Rpc | Cmd::WebHost { .. } => unreachable!("handled in main"),
     }
 }
 
@@ -660,10 +783,14 @@ fn main() -> ExitCode {
     let result = Paths::load().and_then(|paths| {
         paths.ensure()?;
         match &cli.command {
-            Cmd::Mcp { command: McpCmd::Serve { mock } } => {
+            Cmd::Mcp { command: McpCmd::Serve { web, mock } } => {
                 let dir = cli.root.clone().map_or_else(std::env::current_dir, Ok).map_err(io("cwd"))?;
-                let project = Project::find(&paths, &dir)?;
+                let project = if *web { None } else { Some(Project::find(&paths, &dir)?) };
                 mcp::serve(paths, project, *mock).map(|()| None)
+            }
+            Cmd::WebHost { command } => {
+                let dir = cli.root.clone().map_or_else(std::env::current_dir, Ok).map_err(io("cwd"))?;
+                std::process::exit(web_host::run(paths, &dir, command)?.into())
             }
             Cmd::Rpc => Ok(Some(rpc(&paths))),
             _ => run(&paths, cli).map(Some),

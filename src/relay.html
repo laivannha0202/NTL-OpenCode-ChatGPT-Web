@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>NTL</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 12px 16px; color-scheme: light dark }
+  button { font: inherit; padding: 6px 14px; margin-top: 8px; cursor: pointer }
+  p { margin: 0 }
+</style>
+<p><b>NTL</b> <span id="mode"></span></p>
+<p id="state" role="status">Đang nối…</p>
+<button id="send" hidden>Gửi yêu cầu này vào đoạn chat</button>
+<script type="module">
+// Speaks only the MCP Apps bridge. It never looks at the page around it, and the host decides about every message.
+const state = document.getElementById("state"), button = document.getElementById("send")
+const say = (text) => { state.textContent = text }
+const pending = new Map()
+let count = 0, card = null, running = false
+
+const post = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*")
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = ++count
+  pending.set(id, { resolve, reject })
+  post({ id, method, params })
+})
+async function tool(name, args) {
+  const result = await request("tools/call", { name, arguments: { card, ...args } })
+  if (result.isError) throw Object.assign(new Error(result.structuredContent?.message ?? "tool lỗi"), { code: result.structuredContent?.error })
+  return result.structuredContent
+}
+const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+
+async function deliver(turn) {
+  const send = async () => {
+    const answer = await request("ui/message", { role: "user", content: [{ type: "text", text: turn.text }] })
+    if (answer?.isError) throw new Error("bị từ chối")
+  }
+  try {
+    await send()
+  } catch {
+    // Refused, so nothing was posted. From here only the user's own click may post it.
+    await tool("relay_sent", { turn_id: turn.turn_id, accepted: false })
+    say("ChatGPT chưa nhận tin tự động. Bấm nút để gửi.")
+    button.hidden = false
+    await new Promise((done) => { button.onclick = done })
+    button.hidden = true
+    const { open } = await tool("relay_sent", { turn_id: turn.turn_id, accepted: false })
+    if (!open) return
+    await send()
+  }
+  await tool("relay_sent", { turn_id: turn.turn_id, accepted: true })
+}
+
+async function run() {
+  if (running || !card) return
+  running = true
+  for (let failures = 0; ;) {
+    try {
+      const turn = await tool("relay_next", {})
+      say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")
+      if (turn.turn_id) {
+        say("Đang gửi yêu cầu…")
+        await deliver(turn)
+      } else if (turn.busy) await pause(2000) // the tunnel carries one call at a time; leave it to ChatGPT's tools
+      failures = 0
+    } catch (error) {
+      if (error.code === "CLOSED" || error.code === "UNAUTHORIZED") return say(`Thẻ này đã đóng. ${error.message}`)
+      failures++
+      say("Mất kết nối tới máy của bạn. Kiểm tra tunnel-client. Đang thử lại…")
+      await pause(Math.min(30000, 1000 * 2 ** failures))
+    }
+  }
+}
+
+function opened(result) {
+  // ChatGPT gives `_meta` to the component only, never to the model.
+  const meta = result?._meta ?? window.openai?.toolResponseMetadata
+  if (!meta?.["ntl/card"]) return
+  card = meta["ntl/card"]
+  document.getElementById("mode").textContent = `${result?.structuredContent?.project ?? ""} · ${result?.structuredContent?.mode ?? ""}`
+  run()
+}
+
+addEventListener("message", ({ source, data }) => {
+  if (source !== parent || data?.jsonrpc !== "2.0") return
+  if (data.id !== undefined && data.method === undefined) {
+    const waiting = pending.get(data.id)
+    pending.delete(data.id)
+    if (data.error) waiting?.reject(new Error(data.error.message))
+    else waiting?.resolve(data.result)
+  } else if (data.method === "ui/notifications/tool-result") opened(data.params)
+  else if (data.id !== undefined) post({ id: data.id, result: {} })
+})
+
+await request("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  appInfo: { name: "ntl", version: "1" },
+  appCapabilities: { availableDisplayModes: ["inline", "pip"] },
+})
+post({ method: "ui/notifications/initialized", params: {} })
+const size = () => post({ method: "ui/notifications/size-changed", params: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth } })
+new ResizeObserver(size).observe(document.body)
+if (window.openai?.toolResponseMetadata) opened({ structuredContent: window.openai.toolOutput, _meta: window.openai.toolResponseMetadata })
+</script>
+</html>

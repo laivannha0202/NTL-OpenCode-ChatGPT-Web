@@ -236,6 +236,17 @@ fn render_run(run: &TestRun, mark: &str) -> String {
     )
 }
 
+/// The message ntl's card posts: the usual MCP prompt, and how the answer gets back to OpenCode.
+pub fn web_message(packet: &str, turn_token: &str) -> String {
+    format!(
+        "{packet}\n\
+         Nếu yêu cầu không cần đọc hay sửa mã thì bỏ qua các bước 1 đến 4.\n\
+         CUỐI CÙNG, sau mọi bước khác: gọi submit_reply đúng một lần với turn_token {turn_token} và text là toàn bộ câu trả lời \
+         cho người dùng, viết bằng Markdown. Người dùng đọc câu trả lời ở OpenCode, không đọc đoạn chat này. \
+         Nếu bản vá phải chờ duyệt, gọi submit_reply để nói rõ hash cần duyệt rồi dừng.\n"
+    )
+}
+
 pub fn mcp_prompt(store: &Store, task: &Task, requests: &[String], token: &str, nonce: &str) -> Res<String> {
     let request = requests.last().map_or("", String::as_str);
     let mut text = format!(

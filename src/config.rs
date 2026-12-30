@@ -8,17 +8,20 @@ pub struct Paths {
     pub config: PathBuf,
     pub state: PathBuf,
     pub cache: PathBuf,
+    /// Only the browser profile lives here. Created on first use.
+    pub data: PathBuf,
     pub opencode: PathBuf,
     pub home: PathBuf,
 }
 
 impl Paths {
     /// `ntl open` points XDG_* at a private OpenCode profile. These carry the real locations to the `ntl` it spawns.
-    pub fn inherited(&self) -> [(&'static str, &Path); 3] {
+    pub fn inherited(&self) -> [(&'static str, &Path); 4] {
         [
             ("NTL_XDG_CONFIG_HOME", self.config.parent().expect("ends in ntl")),
             ("NTL_XDG_STATE_HOME", self.state.parent().expect("ends in ntl")),
             ("NTL_XDG_CACHE_HOME", self.cache.parent().expect("ends in ntl")),
+            ("NTL_XDG_DATA_HOME", self.data.parent().expect("ends in ntl")),
         ]
     }
     pub fn load() -> Res<Self> {
@@ -37,6 +40,7 @@ impl Paths {
             config: config.join("ntl"),
             state: dir("XDG_STATE_HOME", ".local/state").join("ntl"),
             cache: dir("XDG_CACHE_HOME", ".cache").join("ntl"),
+            data: dir("XDG_DATA_HOME", ".local/share").join("ntl"),
             home,
         })
     }
@@ -66,6 +70,16 @@ pub enum WritePolicy {
 pub enum WebMode {
     Auto,
     Think,
+}
+
+impl WebMode {
+    pub fn name(self) -> &'static str {
+        if self == Self::Auto { "auto" } else { "think" }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Auto, Self::Think].into_iter().find(|m| m.name() == name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

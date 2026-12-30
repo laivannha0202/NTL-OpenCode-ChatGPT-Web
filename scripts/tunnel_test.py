@@ -4,7 +4,7 @@
 Chứng minh đường stdio, đường dẫn có dấu cách, mất kết quả sau khi ghi và chết giữa lúc test. Không chứng minh tunnel thật.
 Dùng: TUNNEL_CLIENT=/đường/dẫn/tunnel-client scripts/tunnel_test.py [ntl]
 """
-import http.server, json, os, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import hashlib, http.server, json, os, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/release/ntl").resolve())
@@ -190,6 +190,64 @@ def whole_chain(plane):
         kill(process)
 
 
+def managed(plane):
+    """ntl tunnel giữ khóa và chạy tunnel-client. tunnel-client đưa từng yêu cầu một, nên thẻ không được giữ đường lâu."""
+    import pty
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(REPO)
+        os.execve(NTL, [NTL, "tunnel", "setup", TUNNEL, "--client", CLIENT, "--control-plane", plane.url], ENV)
+    shown = b""
+    while b"hi\xe1\xbb\x87n ra: " not in shown:
+        shown += os.read(fd, 4096)
+    os.write(fd, (KEY + "\n").encode())
+    try:
+        while chunk := os.read(fd, 4096):
+            shown += chunk
+    except OSError:
+        pass
+    ok(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0 and KEY.encode() not in shown and "khớp bản phát hành" in shown.decode(), "ntl tunnel setup: khóa không hiện, checksum đúng", shown.decode())
+    key = HOME / ".config/ntl/tunnel.key"
+    ok(key.read_text() == KEY and key.stat().st_mode & 0o777 == 0o600, "khóa chỉ nằm trong một tệp 0600")
+    started = ntl("tunnel", "start", "--mock")
+    ok(started.get("ready") is True, "ntl tunnel start: tunnel-client sẵn sàng", (started, (HOME / ".local/state/ntl/tunnel/client.log").read_text()))
+    ok(ntl("tunnel", "start")["pid"] == started["pid"], "start lần hai không tạo tiến trình thứ hai")
+    process = pathlib.Path(f"/proc/{started['pid']}")
+    ok(KEY.encode() not in process.joinpath("cmdline").read_bytes() + process.joinpath("environ").read_bytes(), "khóa không nằm trong argv hay môi trường")
+    try:
+        plane.handshake()
+        tools = plane.answer(plane.send("tools/list"))["resp_json"]["result"]["tools"]
+        hidden = [t["name"] for t in tools if t.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]]
+        ok(len(tools) == 14 and hidden == ["relay_next", "relay_sent"], "serve --web qua tunnel: 14 tool, hai tool chỉ dành cho thẻ", tools)
+        card = plane.answer(plane.send("resources/read", {"uri": "ui://ntl/relay-1.html"}))["resp_json"]["result"]["contents"][0]
+        ok(card["mimeType"] == "text/html;profile=mcp-app" and card["_meta"]["ui"]["csp"]["connectDomains"] == [], "thẻ đi qua tunnel, không gọi địa chỉ ngoài", card)
+
+        # Thẻ thật cần một liên kết. Tạo như ntl web-host làm: OpenCode gửi một yêu cầu.
+        link, code, secret = "0123456789abcdef", "ma-mo-the", HOME / ".local/state/ntl/relay/0123456789abcdef"
+        secret.mkdir(parents=True, mode=0o700)
+        workspace = json.loads(next((HOME / ".config/ntl/projects").glob("*.json")).read_text())["workspace_id"]
+        (secret / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": link, "workspace_id": workspace, "session": "ses", "mode": "auto",
+                                                      "created_at": int(time.time()), "account_epoch": "", "code_sha256": hashlib.sha256(code.encode()).hexdigest(), "card": None, "turn": None}))
+        opened = plane.answer(plane.send("tools/call", {"name": "open_relay", "arguments": {"code": f"{link}.{code}"}}))["resp_json"]["result"]
+        waiting = plane.send("tools/call", {"name": "relay_next", "arguments": {"card": opened["_meta"]["ntl/card"]}})
+        began = time.time()
+        ok(plane.call("ping", nonce="song-song")["nonce"] == "song-song" and time.time() - began < 3, "thẻ đang chờ chỉ làm chậm tool khác dưới 3 giây")
+        ok(plane.answer(waiting)["resp_json"]["result"]["structuredContent"] == {"turn_id": None, "busy": False}, "không có yêu cầu: thẻ nhận câu trả lời rỗng")
+        state = json.loads((secret / "link.json").read_text())
+        state["turn"] = {"id": "t", "key": "k", "state": "SENT", "text": None, "token_sha256": "", "task_id": "", "deadline": int(time.time()) + 600, "answer": None, "answer_sha256": None}
+        (secret / "link.json").write_text(json.dumps(state))
+        began = time.time()
+        busy = plane.call("relay_next", card=opened["_meta"]["ntl/card"])
+        ok(busy == {"turn_id": None, "busy": True} and time.time() - began < 1, "ChatGPT đang làm một lượt: thẻ được trả lời ngay", busy)
+        log = (HOME / ".local/state/ntl/tunnel/client.log").read_text()
+        ok(KEY not in log and opened["_meta"]["ntl/card"] not in log, "log tunnel không có khóa hay mã của thẻ")
+    finally:
+        stopped = ntl("tunnel", "stop")
+    ok(stopped["stopped"] and until(lambda: not processes(b"\0mcp\0serve\0--web")), "ntl tunnel stop dừng cả tunnel-client và ntl")
+    ntl("tunnel", "forget")
+    ok(not key.exists() and ntl("tunnel", "status")["configured"] is False, "ntl tunnel forget xóa khóa")
+
+
 def main():
     HOME.mkdir()
     subprocess.run([HERE / "scripts/fixture.sh", REPO], check=True)
@@ -243,6 +301,7 @@ def main():
         kill(process)
         ok(running and until(lambda: not processes(b"sleep\x0061234")), "tunnel-client bị kill giữa lúc test: test dừng theo")
         whole_chain(plane)
+        managed(plane)
         ok(KEY not in (WORK / "client.log").read_text() and token not in (WORK / "client.log").read_text(), "log tunnel-client không chứa khóa hay token")
     finally:
         if process.poll() is None:
