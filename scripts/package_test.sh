@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Thử gói trong dist/ như người dùng mới: HOME tạm có dấu cách, không có mã nguồn, không sudo.
-# OLD_NTL=/đường/dẫn/ntl-cũ để thử nâng cấp từ bản đó.
+# OLD_NTL=/đường/dẫn/ntl-0.3.0 để thử thêm nâng cấp và quay lại, với dữ liệu mẫu do bản cũ tạo.
 set -euo pipefail
 cd "$(dirname "$0")/../dist"
 sha256sum -c SHA256SUMS
@@ -11,8 +11,13 @@ export HOME="$tmp/nhà mới"; mkdir -p "$HOME/.config/opencode"
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME
 printf '{\n  // của tôi\n  "plugins": ["other"],\n}\n' > "$HOME/.config/opencode/opencode.jsonc"
 before=$(cd "$HOME" && find . -type f -exec sha256sum {} + | sort)
+bin="$HOME/.local/bin/ntl"
+field() { python3 -c 'import json,sys; v=json.load(sys.stdin)
+for k in sys.argv[1].split("."): v=v[int(k)] if k.isdigit() else v[k]
+print(v)' "$1"; }
 
 find . -type f -printf '%P\n' | grep -v '^MANIFEST.txt$' | LC_ALL=C sort | diff - MANIFEST.txt
+for f in ntl scripts/demo.sh scripts/fixture.sh; do [ -x "$f" ] || { echo "FAIL $f không chạy được" >&2; exit 1; }; done
 if grep -rIlE '/home/[a-z]|ghp_|sk-[A-Za-z0-9]{16}' . | grep -v THIRD_PARTY_LICENSES; then echo "FAIL gói chứa đường dẫn cá nhân hoặc khóa" >&2; exit 1; fi
 want=$(python3 -c 'import json; print("ntl", json.load(open("BUILD.json"))["version"])')
 [ "$(./ntl --version)" = "$want" ]; echo "PASS $want"
@@ -20,10 +25,37 @@ want=$(python3 -c 'import json; print("ntl", json.load(open("BUILD.json"))["vers
 grep -q '^PASS *sandbox' "$tmp/doctor.txt"; echo "PASS doctor offline"
 scripts/demo.sh ./ntl | grep -q '+    return a + b'; echo "PASS demo đỏ rồi xanh"
 
-if [ -n "${OLD_NTL:-}" ]; then "$OLD_NTL" install >/dev/null; echo "PASS cài bản cũ $("$HOME/.local/bin/ntl" --version)"; fi
+if [ -n "${OLD_NTL:-}" ]; then
+  "$OLD_NTL" install >/dev/null; echo "PASS cài bản cũ $("$bin" --version)"
+  repo="$tmp/dự án"
+  scripts/fixture.sh "$repo"
+  "$bin" --root "$repo" init --test 'unit=python3 -m unittest discover -s tests' >/dev/null
+  task=$("$bin" --root "$repo" --json pack --yes 'sửa calc.py' | field task_id)
+fi
 ./ntl install >/dev/null
-[ "$("$HOME/.local/bin/ntl" --version)" = "$want" ]; echo "PASS cài hoặc nâng cấp lên $want"
+[ "$("$bin" --version)" = "$want" ]; echo "PASS cài hoặc nâng cấp lên $want"
 ./ntl --json install | python3 -c 'import json,sys; assert all(f["action"] == "unchanged" for f in json.load(sys.stdin)["files"])'; echo "PASS cài lại không đổi gì"
-"$HOME/.local/bin/ntl" uninstall --purge >/dev/null
+if [ -n "${OLD_NTL:-}" ]; then
+  [ "$("$bin" --root "$repo" --json status | field task_id)" = "$task" ]; echo "PASS bản mới đọc task của bản cũ"
+  packet=$("$bin" --root "$repo" --json more README.md | field packet)
+  python3 - "$packet" "$repo/calc.py" > "$tmp/reply.json" <<'PY'
+import hashlib, json, re, sys
+template = json.loads(re.search(r"MẪU TRẢ LỜI\n```json\n(.*?)\n```", open(sys.argv[1]).read(), re.S)[1])
+template["changes"] = [{"path": "calc.py", "old_sha256": hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest(),
+                        "diff": "@@ -5,2 +5,2 @@\n     \"\"\"Trả về a + b.\"\"\"\n-    return a + abs(b)\n+    return a + b\n"}]
+print(json.dumps(template))
+PY
+  [ "$("$bin" --root "$repo" --json apply "$tmp/reply.json" | field status)" = DONE ]; echo "PASS bản mới làm xong task của bản cũ"
+  "$OLD_NTL" install >/dev/null
+  [ "$("$bin" --root "$repo" --json status | field status)" = DONE ]; echo "PASS quay lại $("$bin" --version), vẫn đọc được task"
+  ./ntl install >/dev/null
+fi
+plugin="$HOME/.config/opencode/plugins/ntl-web/tui.tsx"
+echo "// tôi sửa" >> "$plugin"
+"$bin" uninstall >/dev/null
+[ -f "$plugin" ] && [ ! -e "$bin" ]; echo "PASS gỡ giữ lại tệp người dùng đã sửa"
+rm "$plugin"
+./ntl install >/dev/null
+"$bin" uninstall --purge >/dev/null
 find "$HOME" -depth -type d -empty -delete
 [ "$before" = "$(cd "$HOME" && find . -type f -exec sha256sum {} + | sort)" ]; echo "PASS gỡ sạch, cấu hình có sẵn còn nguyên"

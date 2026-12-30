@@ -21,7 +21,7 @@ stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 root="$stage/$name"
 mkdir -p "$root/scripts" "$root/fixtures"
 install -m 755 "$bin" "$root/ntl"
-install -m 755 scripts/demo.sh scripts/fixture.sh "$root/scripts/"
+install -m 755 scripts/demo.sh scripts/fixture.sh scripts/live_test.py "$root/scripts/"
 cp -r fixtures/sum "$root/fixtures/"
 cp ./*.md LICENSE "$root/"
 cp -r docs schema examples "$root/"

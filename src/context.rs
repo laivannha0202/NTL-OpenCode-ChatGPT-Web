@@ -150,7 +150,8 @@ pub fn packet(store: &Store, task: &Task, requests: &[String]) -> Res<(String, B
     files.extend(changed.split('\0').filter(|p| !p.is_empty()).map(str::to_string));
     files.sort();
     files.dedup();
-    let changed_lines = if changed.is_empty() { vec![] } else { store.changed_lines(task)? };
+    let partial_files = task.picks.iter().any(|p| !p.lines.is_empty());
+    let changed_lines = if partial_files && !changed.is_empty() { store.changed_lines(task)? } else { vec![] };
     let mut partial = false;
     let (mut body, mut sent) = (String::new(), BTreeMap::new());
     for rel in &files {

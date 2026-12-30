@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -491,6 +491,7 @@ impl Store<'_> {
         }
         let mode = mode.or_else(|| session.and_then(|s| modes::selected(self.paths, s))).unwrap_or(task.requested_mode);
         modes::check(self.paths, mode)?;
+        self.refresh_index(&task);
         let before = task.clone();
         task.generation += 1;
         task.follow_ups.push(task.generation);
@@ -740,6 +741,19 @@ impl Store<'_> {
         Ok(result)
     }
 
+    /// Files checked out in the same second as the index was written look possibly modified to Git, which then hashes
+    /// all of them for every diff. One refresh in a later second ends that. Callers hold the project lock, so this never
+    /// takes `index.lock` from a write.
+    fn refresh_index(&self, task: &Task) {
+        let index = fs::read_to_string(task.worktree.join(".git"))
+            .ok()
+            .and_then(|link| Some(PathBuf::from(link.strip_prefix("gitdir: ")?.trim()).join("index")));
+        let written = index.and_then(|i| fs::metadata(i).ok()).and_then(|m| u64::try_from(m.mtime()).ok());
+        if written.is_some_and(|at| at <= task.created_at) && now() > task.created_at {
+            let _ = git(&task.worktree, &["update-index", "-q", "--refresh"]);
+        }
+    }
+
     pub fn tree(&self, task: &Task) -> Res<String> {
         Ok(sha256(&self.raw_diff(task)?))
     }
@@ -765,6 +779,7 @@ impl Store<'_> {
             None => self.project.tests.iter().collect(),
         };
         let _ = fs::remove_file(self.cancel_flag(task));
+        self.refresh_index(task);
         let before = task.status;
         self.set(task, Status::Testing)?;
         let tree = self.tree(task)?;

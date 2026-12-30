@@ -287,15 +287,13 @@ impl Ranking {
                 }
             }
         }
+        // Work in progress moves a related file up. It is no reason to send a file nothing else points at.
         let changed = git(root, &["diff", "--name-only", "-z", "HEAD", "--"]).unwrap_or_default();
-        let changed: Vec<String> = String::from_utf8_lossy(&changed)
-            .split('\0')
-            .filter(|p| self.all.iter().any(|f| f == p))
-            .take(5)
-            .map(str::to_string)
-            .collect();
-        for path in changed {
-            self.add(&path, 30, "đang sửa dở ở repo gốc, gói lấy bản đã commit", None);
+        for path in String::from_utf8_lossy(&changed).split('\0') {
+            if let Some(found) = self.found.get_mut(path) {
+                found.score += 5;
+                found.reasons.insert("đang sửa dở ở repo gốc, gói lấy bản đã commit".into());
+            }
         }
     }
 }

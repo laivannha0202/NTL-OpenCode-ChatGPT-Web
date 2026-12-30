@@ -148,7 +148,7 @@ def measure(binary, size, seed, idle):
         result["apply_and_test"] = summary([ntl.run("apply", str(work / "r.json"))])
         follow = []
         for _ in range(20):
-            follow.append(ntl.run("follow", "Bạn vừa thay dòng nào?"))
+            follow.append(ntl.run("follow", "--task", last["task_id"], "Bạn vừa thay dòng nào?"))
             (work / "a.json").write_text(json.dumps({**reply, "generation": follow[-1][2]["generation"], "changes": []}))
             ntl.run("apply", str(work / "a.json"))
         result["follow"] = summary(follow)
