@@ -17,7 +17,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 const MAX_ARGS: usize = 768 * 1024;
@@ -33,7 +33,7 @@ struct Server {
     /// `None` serves whichever project the caller's token belongs to, as long as a relay link exists for it.
     workspace_id: Option<String>,
     /// Projects whose task was served here. A server that only answered a health check must not pause anyone's task.
-    used: Arc<Mutex<BTreeSet<String>>>,
+    used: Arc<Mutex<BTreeMap<String, Project>>>,
     connection: Arc<Connection>,
 }
 
@@ -318,7 +318,7 @@ impl Server {
         if let Some(id) = task.filter(|_| !denied) {
             let store = Store { paths: &self.paths, project: self.project(Some(&id))? };
             if store.load(&id).is_ok() {
-                self.used.lock().expect("no panic while held").insert(store.project.workspace_id.clone());
+                self.used.lock().expect("no panic while held").insert(store.project.workspace_id.clone(), store.project.clone());
                 let code = result.as_ref().map_or_else(|e| e.code, |_| "OK");
                 store.log(
                     &id,
@@ -551,7 +551,7 @@ pub fn serve(paths: Paths, project: Option<Project>, mock: bool) -> Res<()> {
     let connection = Arc::new(Connection { id: random_hex(8)?, mock });
     let paths = Arc::new(paths);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io("tokio"))?;
-    let used = Arc::new(Mutex::new(BTreeSet::new()));
+    let used = Arc::new(Mutex::new(BTreeMap::new()));
     let workspace_id = project.map(|p| p.workspace_id);
     eprintln!("ntl mcp: sẵn sàng, workspace {}", workspace_id.as_deref().unwrap_or("theo ntl open --web"));
     let server = Server { paths: paths.clone(), workspace_id, used: used.clone(), connection };
@@ -561,8 +561,9 @@ pub fn serve(paths: Paths, project: Option<Project>, mock: bool) -> Res<()> {
     });
     // Waits for a tool call already in progress, so its result is recorded before we mark the pause.
     drop(runtime);
-    for id in used.lock().expect("no panic while held").iter() {
-        Store { paths: &paths, project: Project::load_id(&paths, id)? }.disconnected()?;
+    // The project as it was served: it may have lost its trust since, and its task still has to be paused.
+    for project in used.lock().expect("no panic while held").values() {
+        Store { paths: &paths, project: project.clone() }.disconnected()?;
     }
     outcome.map(|_| ()).or_else(|e| err("MCP", policy::redact(&e)))
 }
