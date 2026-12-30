@@ -1,0 +1,183 @@
+//! XDG locations and the per-project trust record. The record lives outside the repository, so no
+//! patch can change which root is trusted, which tests exist, or whether writes need approval.
+use crate::util::{Res, atomic_write, err, git_text, io, private_dir, sha256};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub struct Paths {
+    pub config: PathBuf,
+    pub state: PathBuf,
+    pub cache: PathBuf,
+    pub opencode: PathBuf,
+    pub home: PathBuf,
+}
+
+impl Paths {
+    pub fn load() -> Res<Self> {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) else {
+            return err("IO", "HOME không hợp lệ");
+        };
+        let dir = |var: &str, fallback: &str| {
+            std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(fallback))
+        };
+        let config = dir("XDG_CONFIG_HOME", ".config");
+        Ok(Self {
+            opencode: config.join("opencode"),
+            config: config.join("ntl"),
+            state: dir("XDG_STATE_HOME", ".local/state").join("ntl"),
+            cache: dir("XDG_CACHE_HOME", ".cache").join("ntl"),
+            home,
+        })
+    }
+
+    pub fn ensure(&self) -> Res<()> {
+        for dir in [&self.config, &self.state, &self.cache] {
+            private_dir(dir)?;
+        }
+        for dir in ["tasks", "worktrees", "locks"] {
+            private_dir(&self.state.join(dir))?;
+        }
+        private_dir(&self.config.join("projects"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum WritePolicy {
+    /// Every MCP patch waits for `ntl approve <hash>`.
+    Ask,
+    /// MCP patches may be applied inside the task worktree without a local prompt.
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum WebMode {
+    Auto,
+    Think,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestSpec {
+    pub id: String,
+    pub argv: Vec<String>,
+    #[serde(default = "default_timeout")]
+    pub timeout_s: u64,
+    /// Extra read-only directories the sandbox may see, for example a toolchain outside /usr.
+    #[serde(default)]
+    pub ro_binds: Vec<PathBuf>,
+}
+
+fn default_timeout() -> u64 {
+    120
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub schema_version: u32,
+    pub workspace_id: String,
+    pub root: PathBuf,
+    pub write_policy: WritePolicy,
+    pub protect_tests: bool,
+    pub protected: Vec<String>,
+    pub tests: Vec<TestSpec>,
+    pub max_rounds: u32,
+    pub task_ttl_s: u64,
+    pub share_acknowledged: bool,
+    pub last_mode: Option<WebMode>,
+}
+
+impl Project {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            schema_version: 1,
+            workspace_id: workspace_id(&root),
+            root,
+            write_policy: WritePolicy::Ask,
+            protect_tests: true,
+            protected: vec![],
+            tests: vec![],
+            max_rounds: 3,
+            task_ttl_s: 4 * 3600,
+            share_acknowledged: false,
+            last_mode: None,
+        }
+    }
+
+    pub fn file(paths: &Paths, id: &str) -> PathBuf {
+        paths.config.join("projects").join(format!("{id}.json"))
+    }
+
+    pub fn save(&self, paths: &Paths) -> Res<()> {
+        let json = serde_json::to_vec_pretty(self).expect("serializable");
+        atomic_write(&Self::file(paths, &self.workspace_id), &json, 0o600)
+    }
+
+    pub fn load_id(paths: &Paths, id: &str) -> Res<Self> {
+        let file = Self::file(paths, id);
+        let bytes = std::fs::read(&file).map_err(io(file.display()))?;
+        let project: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| crate::util::NtlError { code: "CONFIG", message: format!("{}: {e}", file.display()) })?;
+        if project.schema_version != 1 || project.workspace_id != workspace_id(&project.root) {
+            return err("CONFIG", format!("{}: sai phiên bản hoặc root không khớp workspace_id", file.display()));
+        }
+        Ok(project)
+    }
+
+    /// The trusted project that contains `dir`. Being inside a Git repository is not enough: `ntl init` grants trust.
+    pub fn find(paths: &Paths, dir: &Path) -> Res<Self> {
+        let root = repo_root(dir)?;
+        let id = workspace_id(&root);
+        if !Self::file(paths, &id).exists() {
+            return err("NOT_TRUSTED", format!("{} chưa được tin cậy. Chạy: ntl init --test 'id=lệnh'", root.display()));
+        }
+        Self::load_id(paths, &id)
+    }
+
+    pub fn test(&self, id: &str) -> Res<&TestSpec> {
+        self.tests
+            .iter()
+            .find(|t| t.id == id)
+            .map_or_else(|| err("POLICY", format!("test_id không có trong allowlist: {id}")), Ok)
+    }
+}
+
+pub fn workspace_id(root: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    sha256(root.as_os_str().as_bytes())[..16].to_string()
+}
+
+pub fn repo_root(dir: &Path) -> Res<PathBuf> {
+    let Ok(top) = git_text(dir, &["rev-parse", "--show-toplevel"]) else {
+        return err(
+            "NO_GIT",
+            format!("{} không nằm trong Git repo. Tạo bản thử: git init && git add -A && git commit -m base", dir.display()),
+        );
+    };
+    std::fs::canonicalize(&top).map_err(io(top))
+}
+
+/// `id=argv` where argv is whitespace separated, or a JSON array when arguments contain spaces.
+/// There is no shell: the first element is executed directly.
+pub fn parse_test(spec: &str) -> Res<TestSpec> {
+    let Some((id, command)) = spec.split_once('=') else {
+        return err("CONFIG", "--test cần dạng id=lệnh");
+    };
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+        return err("CONFIG", format!("test_id chỉ gồm chữ, số, - và _: {id}"));
+    }
+    let argv: Vec<String> = if command.trim_start().starts_with('[') {
+        match serde_json::from_str(command) {
+            Ok(v) => v,
+            Err(e) => return err("CONFIG", format!("argv JSON: {e}")),
+        }
+    } else {
+        command.split_whitespace().map(str::to_string).collect()
+    };
+    if argv.is_empty() {
+        return err("CONFIG", "argv rỗng");
+    }
+    Ok(TestSpec { id: id.to_string(), argv, timeout_s: 120, ro_binds: vec![] })
+}

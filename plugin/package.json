@@ -1,0 +1,13 @@
+{
+  "name": "ntl-web-plugin",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "@opentui/core": "*",
+    "@opentui/solid": "*",
+    "@types/node": "^24",
+    "solid-js": "*",
+    "typescript": "^5"
+  }
+}

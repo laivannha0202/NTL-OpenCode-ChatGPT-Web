@@ -1,0 +1,125 @@
+//! Errors, hashing, atomic files and the git wrapper shared by every module.
+use sha2::{Digest, Sha256};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub type Res<T> = Result<T, NtlError>;
+
+#[derive(Debug, Clone)]
+pub struct NtlError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl NtlError {
+    /// 3 = rejected by policy, 4 = stale/conflict, 5 = tests failed, 6 = blocked, 1 = everything else.
+    /// clap uses 2 for usage errors.
+    pub fn exit_code(&self) -> u8 {
+        match self.code {
+            "POLICY" | "SECRET" | "PATH" | "PROTECTED" | "SCHEMA" | "PATCH" | "UNAUTHORIZED" | "NEEDS_CONFIRM" => 3,
+            "STALE" | "ID_REUSE" | "BUSY" | "CONFLICT" | "RECOVERY" | "STATE" | "SESSION" => 4,
+            "TEST_FAILED" => 5,
+            "BLOCKED" | "NO_SANDBOX" | "NO_GIT" | "EXPIRED" | "NOT_TRUSTED" | "LIMIT" => 6,
+            _ => 1,
+        }
+    }
+}
+
+pub fn err<T>(code: &'static str, message: impl Into<String>) -> Res<T> {
+    Err(NtlError { code, message: message.into() })
+}
+
+pub fn io(what: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> NtlError {
+    move |e| NtlError { code: "IO", message: format!("{what}: {e}") }
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn sha256(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+pub fn random_hex(bytes: usize) -> Res<String> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).map_err(|e| NtlError { code: "IO", message: format!("getrandom: {e}") })?;
+    Ok(hex(&buf))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+pub fn private_dir(path: &Path) -> Res<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(io(path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io(path.display()))
+}
+
+/// Write to a sibling temp file, fsync, then rename. Readers never see a partial file.
+pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Res<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex(6)?));
+    let written = (|| {
+        let mut f = OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written.map_err(io(path.display()))
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> Res<Vec<u8>> {
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(io("git"))?;
+    if !out.status.success() {
+        let first = String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").to_string();
+        return err("GIT", format!("git {}: {first}", args.first().unwrap_or(&"")));
+    }
+    Ok(out.stdout)
+}
+
+pub fn git_text(dir: &Path, args: &[&str]) -> Res<String> {
+    Ok(String::from_utf8_lossy(&git(dir, args)?).trim_end().to_string())
+}
+
+/// Keep the head and the tail, cutting on char boundaries.
+pub fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut a = max / 3;
+    while !text.is_char_boundary(a) {
+        a -= 1;
+    }
+    let mut b = text.len() - (max - max / 3);
+    while !text.is_char_boundary(b) {
+        b += 1;
+    }
+    format!("{}\n… [đã cắt {} byte] …\n{}", &text[..a], b - a, &text[b..])
+}

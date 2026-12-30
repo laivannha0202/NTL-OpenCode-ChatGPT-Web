@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "workspace_id": "do ntl init sinh, không sửa tay",
+  "root": "/đường/dẫn/dự-án",
+  "write_policy": "ask",
+  "protect_tests": true,
+  "protected": ["migrations"],
+  "tests": [
+    { "id": "unit", "argv": ["python3", "-m", "unittest", "discover", "-s", "tests"], "timeout_s": 120, "ro_binds": [] }
+  ],
+  "max_rounds": 3,
+  "task_ttl_s": 14400,
+  "share_acknowledged": false,
+  "last_mode": null
+}

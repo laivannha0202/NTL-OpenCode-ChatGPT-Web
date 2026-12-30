@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "task_id": "0123456789abcdef",
+  "base_sha": "0000000000000000000000000000000000000000",
+  "generation": 1,
+  "changes": [
+    {
+      "path": "calc.py",
+      "old_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "diff": "@@ -5,2 +5,2 @@\n     \"\"\"Trả về a + b.\"\"\"\n-    return a + abs(b)\n+    return a + b\n"
+    }
+  ],
+  "tests": [
+    "unit"
+  ],
+  "summary": "abs() làm sai số âm",
+  "command": "cargo test"
+}
