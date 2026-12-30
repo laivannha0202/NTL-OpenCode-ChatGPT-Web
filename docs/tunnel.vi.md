@@ -33,7 +33,7 @@ Dùng `mcp_command` vừa in ra:
 
 ```sh
 tunnel-client init --sample sample_mcp_stdio_local --profile ntl --tunnel-id tunnel_… \
-  --mcp-command '"/home/bạn/.local/bin/ntl" --root "/home/bạn/.local/state/ntl/probe/repo" mcp serve'
+  --mcp-command '"/home/TÊN/.local/bin/ntl" --root "/home/TÊN/.local/state/ntl/probe/repo" mcp serve'
 read -rs CONTROL_PLANE_API_KEY && export CONTROL_PLANE_API_KEY   # không hiện, không vào lịch sử shell
 tunnel-client doctor --profile ntl --explain
 tunnel-client run --profile ntl

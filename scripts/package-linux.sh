@@ -19,13 +19,12 @@ name="ntl-$version-linux-x86_64"
 rm -rf dist
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 root="$stage/$name"
-mkdir -p "$root/docs" "$root/scripts" "$root/fixtures"
+mkdir -p "$root/scripts" "$root/fixtures"
 install -m 755 "$bin" "$root/ntl"
 install -m 755 scripts/demo.sh scripts/fixture.sh "$root/scripts/"
 cp -r fixtures/sum "$root/fixtures/"
-cp README.md README.vi.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md "$root/"
-cp docs/tunnel.vi.md docs/security.md docs/v3-transport.md "$root/docs/"
-cp -r schema examples "$root/"
+cp ./*.md LICENSE "$root/"
+cp -r docs schema examples "$root/"
 find "$root" -name __pycache__ -prune -exec rm -rf {} +
 python3 scripts/crate_licenses.py > "$root/THIRD_PARTY_LICENSES.txt"
 python3 - "$root/BUILD.json" "$version" "$sha" "$glibc" "$(rustc --version)" <<'PY'
