@@ -1,0 +1,61 @@
+{
+  "paid_inference_requests_observed": 0,
+  "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
+  "provider_ids": [
+    "trap",
+    "openai",
+    "evil"
+  ],
+  "auth_kind": "fake",
+  "fallback_attempts": 0,
+  "charge_evidence": "UNKNOWN",
+  "observed_at": 1798614248,
+  "sources": [
+    {
+      "source": "provider trong config user",
+      "control_hits": 6,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "khóa trong biến môi trường",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "khóa trong kho đăng nhập",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "config dự án, chạy từ thư mục con",
+      "control_hits": 6,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "plugin tự gọi mạng",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    },
+    {
+      "source": "dịch vụ nền cũ",
+      "control_hits": 8,
+      "strict_hits": 0,
+      "chatgpt_hits": 0
+    }
+  ],
+  "last_guard": {
+    "auth_kind": "none",
+    "charge_evidence": "UNKNOWN",
+    "coverage": "mọi tiến trình con của lần ntl open này: nhân Linux chỉ cho loopback, nên không gọi ra ngoài được. Không gồm opencode mở ngoài ntl, trình duyệt và tunnel-client",
+    "fallback_attempts": 0,
+    "mode": "strict_free",
+    "observed_at": 1798614246,
+    "paid_inference_requests_observed": 0,
+    "provider_ids": []
+  }
+}

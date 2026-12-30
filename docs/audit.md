@@ -19,7 +19,11 @@ Ngày 2026-12-30. Máy đo cũng là máy đích: i9-8950HK, 62 GiB RAM khả d�
 | Free có Think trên web | [Free FAQ](https://help.openai.com/en/articles/9275245-chatgpt-free-tier-faq) | Không | Cao | Đổi theo thời gian |
 | Plugin TUI OpenCode chạy lệnh mà không gọi model | `scripts/opencode_test.py` | Có | Cao | Bản 2.6.7 |
 | `session.synthetic({resume:false})` không hiện trong lịch sử | Thử trên server thật, tin nằm trong inbox | Có | Cao | Vì vậy plugin dùng hộp thoại TUI |
-| Cấu hình dự án thắng `OPENCODE_CONFIG_CONTENT` về policy | `config.ts`, `config/plugin/policy.ts` và thử thật | Có | Cao | `ntl open` tắt cấu hình dự án rồi kiểm tra danh sách model |
+| Cấu hình nạp trước thắng về policy, kể cả config user | `config.ts`, `managed-policy.ts` và thử thật | Có | Cao | Vì vậy `ntl open` dùng profile riêng |
+| Bỏ `OPENAI_API_KEY` khỏi môi trường không chặn được khóa đã lưu trong OpenCode | `credential.ts`, và bẫy localhost nhận 6 yêu cầu ở bản 0.1.0 | Có | Cao | Đã sửa |
+| `opencode auth list --format json` cho biết loại `key` hay `oauth` mà không in khóa | `connection.ts`, thử với khóa giả | Có | Cao | Bản 2.6.7 |
+| `--standalone` dùng server riêng, `--server` nối tới server khác | `standalone.ts`, `--help` | Có | Cao | `ntl open` từ chối `--server` |
+| tunnel-client 0.0.23 chạy được `ntl` qua stdio, kể cả đường dẫn có dấu cách | `scripts/tunnel_test.py` | Có, với control plane giả | Cao | Chưa qua tunnel thật |
 | OpenCode mới mở sẵn một model Zen miễn phí | Màn hình TUI profile rỗng | Có | Cao | Lý do có `ntl open` |
 
 ## Báo lỗi ở upstream, chưa tái hiện
@@ -43,11 +47,13 @@ Bản clone nằm ở `~/.cache/ntl-reference`, tải ngày 2026-12-30, không c
 
 ### Phạm vi đã đọc: đây không phải audit toàn bộ
 
-Mới liệt kê danh mục tệp và so lịch sử Git của ba fork. Nội dung đã đọc:
+Đã so toàn bộ danh mục tệp (`diff -rq`) và lịch sử Git của ba fork. Nội dung đã đọc:
 
 - Trọn vẹn ở ristiisa: `docs/architecture.md`, `docs/security-model.md`, `src/opencode/{provider-catalog,request-auth,identity-plugin-entry,website-connector}.ts`, `src/adapters/chatgpt-web/retry-policy.ts`. Ở miuuyy: `src/adapters/chatgpt-web/model-selection.ts`.
 - Một phần: `model-picker.ts`, `composer.ts`, `mcp-server.ts`, `tool-receipts.ts`, `turn-binding.ts`, `host-integration.ts`, `browser-worker.ts`, `package.json`, `ci.yml`. Với các tệp này chỉ xem khai báo hoặc vài đoạn.
-- OpenCode: định nghĩa kiểu của plugin, và các đoạn về command, config, policy, inbox, nạp plugin, provider ChatGPT.
-- tunnel-client: `docs/onboarding.md`, một phần `permissions.md`, `configuration.md`, `stdio_command.go`.
+- Đọc thêm cho V3, trọn vẹn: `tool-receipts.ts` và `transport-budget.ts` ở phishbacon, `provider-limits.ts` ở phishbacon, `identity-settings.ts` ở ristiisa. Một phần: `host-integration.ts` (420 trong 490 dòng), `turn-broker.ts` (khoảng 350 trong 1809 dòng), `compaction-handoff.ts` (300 trong 558 dòng).
+- Chỉ xem tên hàm: `server.ts`, `setup.ts`, `doctor.ts`, `tunnel.ts`, các tệp compaction khác. Chỉ xem tiêu đề: `TROUBLESHOOTING.md`, `security-model.md` ở V3.
+- OpenCode 2.6.7: định nghĩa kiểu của plugin, `config.ts`, `config/plugin/policy.ts`, `managed-policy.ts`, `standalone.ts`, phần đầu của `credential.ts`, `server-process.ts`, `config/discovery.ts`, `provider/chatgpt.ts`, `provider/opencode.ts`.
+- tunnel-client: `docs/protocol.md` phần poll và response, `docs/onboarding.md`, một phần `permissions.md`, `configuration.md`, `stdio_command.go`.
 
-Chưa đọc: phần còn lại, gồm `src/server.ts`, `setup.ts`, `doctor.ts`, `turn-broker.ts`, các tệp compaction, toàn bộ `launcher/`, `TROUBLESHOOTING.md` và nội dung test. Lý do: đường chạy của chúng dựa vào điều khiển trình duyệt nên bị loại, và dự án không chép mã từ đó. Thread Reddit bị chặn bot nên cũng chưa đọc.
+Chưa đọc nội dung: phần lớn `browser-worker.ts`, thân của `server.ts`, `setup.ts`, `doctor.ts`, `dev-host.ts`, gần hết `launcher/`, nội dung test của ba fork, các tệp trong `LICENSES/`, và phần còn lại của OpenCode, tunnel-client, rust-sdk. Lý do: đường chạy của ba fork dựa vào điều khiển trình duyệt nên bị loại, và dự án không chép mã từ đó. Thread Reddit bị chặn bot nên cũng chưa đọc.

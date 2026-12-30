@@ -32,4 +32,21 @@ M, P, R là miuuyy, phishbacon, ristiisa. “Viết lại” nghĩa là chỉ l�
 | 6. Chế độ | Browser-only, Full harness, Zero Risk | Hai chế độ đầu điều khiển trình duyệt Electron. Zero Risk chép prompt vào clipboard và nhận kết quả qua MCP | Bỏ hai chế độ đầu. WEB_MCP và MANUAL gần với Zero Risk, không dùng tên đó vì vẫn có rủi ro | – |
 | 7. Test, CI | M 105, P 119, R 118 tệp trong `tests/`. CI đều có ubuntu-latest | P và R thêm test `opencode-*` | Không chạy CI của họ. Tự viết test tích hợp | `scripts/verify.sh` |
 
+Kiểm lại ngày 2026-12-30: đầu nhánh của cả ba repo không đổi so với bảng trên, và các con số khớp.
+
+## Tình huống lấy từ mã của fork và bài thử tương ứng ở ntl
+
+| Tình huống ở fork | Symbol | Bài thử ở ntl |
+| --- | --- | --- |
+| Kết quả tool gửi lại y hệt thì bỏ qua, khác nội dung thì lỗi | `TurnBroker.completeTool` | `full_cycle_with_automatic_write_policy` |
+| ID đã phát bị dùng lại | `OpenCodeToolReceiptLedger.issueBatch` | `ID_REUSE` trong `plugin_rpc_checks_version_deadline_session_and_replays` |
+| Mất kết quả sau khi giao, giao lại | `nextToolBatch`, nhánh `replay` | `scripts/tunnel_test.py`, mất kết quả sau khi ghi |
+| Hủy khi đang chờ tool | `nextToolBatch`, `AbortSignal` | `cancelling_a_request_stops_its_test_but_not_the_task` |
+| Kết quả tới sau khi lượt đã đóng | `completedActivities` | `cancel_stops_a_running_test_and_isolates_the_late_reply` |
+| Tin quá cỡ | `transport-budget.ts`, commit `72fd539` | `a_follow_up_survives_cancel_and_a_failed_one_leaves_the_task_done` |
+| Phiên khác nhận nhầm tool | `turn-binding.ts` | `sessions_keep_their_own_mode_and_their_own_task` |
+| Giới hạn lượt là lỗi không tự thử lại | `throwIfChatGptRateLimitDialog` | Không có. `ntl` không gửi lượt nên không gặp |
+
+Giấy phép: cả ba là MIT, cùng dòng “Copyright (c) 2026 codex-chatgpt-web contributors”. `LICENSES/` của P liệt kê Bun, libnotify (LGPL-2.1) và tiktoken. ntl không dùng thành phần nào trong đó.
+
 Cài đặt: chỉ R có `host-integration.ts`, nó viết lại `opencode.json` và từ chối JSONC có chú thích. ntl không đụng tệp đó.

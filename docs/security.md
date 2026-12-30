@@ -10,9 +10,22 @@ Không tin: mã nguồn, output của test, README, phản hồi của model, th
 | Sửa test để xanh | Tệp test, CI, `.opencode` bị cấm sửa mặc định |
 | Lộ bí mật | Chỉ tệp Git tracked, chặn theo tên và theo nội dung. Output được che trước khi gửi hoặc lưu |
 | Mã repo chạy tùy ý | bubblewrap: không mạng, không home, không `.env`, chạy trên bản sao dùng một lần. Không có sandbox thì không chạy test |
-| Gọi nhầm phiên MCP | Token 192 bit theo task, lưu dạng hash, hết hạn, mất hiệu lực khi hủy hoặc tạo lại gói |
+| Gọi nhầm phiên MCP | Token 192 bit theo task, lưu dạng hash. Hết hạn sau 1 giờ hoặc 300 lần gọi, mất hiệu lực khi hủy hoặc tạo lại gói |
+| Tự ghi quá phạm vi | Mặc định duyệt từng hash. `--write auto` có thể giới hạn bằng `--auto-path`. Nội dung đổi sau khi duyệt thì từ chối |
+| Test còn chạy khi không ai chờ | Hủy yêu cầu MCP hoặc mất client sẽ kill cả nhóm tiến trình |
 | Ghi lặp | Receipt theo ID và hash |
-| Gửi nhầm sang model khác | Plugin không gọi model. `ntl open` chặn provider và kiểm tra danh sách model trước khi mở |
+| Gửi nhầm sang model khác | Plugin không gọi model. `ntl open` có hai lớp độc lập, xem dưới |
+
+## `ntl open`
+
+1. **Profile riêng.** Config, data, state, cache của OpenCode nằm trong `~/.local/state/ntl/opencode/free`. Biến môi trường theo danh sách cho phép, nên khóa API, `OPENCODE_*` và proxy bị bỏ. Config dự án bị tắt. Policy chặn mọi provider, integration, web search và MCP. OpenCode chạy server riêng, không dùng dịch vụ nền có sẵn.
+2. **Không có mạng.** Cả cây tiến trình nằm trong network namespace của bubblewrap, chỉ có loopback riêng. Lớp này không phụ thuộc OpenCode đọc cấu hình thế nào, nên plugin tự gọi mạng cũng không ra được.
+
+Trước khi mở, `ntl` thử namespace và hỏi chính OpenCode đã khóa có model nào không. Sai một điều thì thoát với `COST_GUARD_UNVERIFIED`.
+
+`ntl open --chatgpt` cần mạng nên chỉ có lớp 1, với kho đăng nhập riêng và provider `openai`. Có API key trong kho đó thì không mở. Nếu bạn nhập API key qua `/connect` khi OpenCode đang mở, `ntl` chỉ phát hiện ở lần mở sau.
+
+`tunnel-client`, trình duyệt và `opencode` mở ngoài `ntl` không được bảo vệ.
 
 ## Giới hạn cần biết
 
@@ -20,6 +33,7 @@ Không tin: mã nguồn, output của test, README, phản hồi của model, th
 - Giữa lần so hash cuối và `rename` còn một khoảng rất ngắn. Tiến trình khác của chính bạn ghi đúng lúc đó có thể bị đè, chỉ trong worktree.
 - Sandbox dùng chung kernel. Khi không có cgroup của systemd, RAM chỉ giới hạn theo từng tiến trình.
 - Gói gửi ChatGPT chịu chính sách dữ liệu của OpenAI. Free có thể dùng nội dung để huấn luyện nếu bạn chưa tắt.
-- Token MCP nằm trong nội dung chat. Ai đọc được đoạn chat và gọi được tunnel đều dùng được token đến khi hết hạn.
-- `ntl open` không phát hiện API key OpenAI đã lưu trong OpenCode.
-- Tên client MCP do client tự khai, không chứng minh cuộc gọi đến từ tài khoản Free.
+- Token MCP nằm trong nội dung chat, clipboard và tệp gói 0600. Ai đọc được nó và gọi được tunnel đều dùng được đến khi hết hạn.
+- `ntl` không xóa clipboard, vì lúc đó có thể đã là nội dung khác của bạn.
+- Tên client MCP do client tự khai, không chứng minh cuộc gọi đến từ tài khoản Free. `--attest-free` chỉ ghi lời của bạn.
+- Lệnh shell bạn tự gõ trong OpenCode có thể nhờ dịch vụ khác của máy, ví dụ `systemd-run --user`, chạy ngoài network namespace.
