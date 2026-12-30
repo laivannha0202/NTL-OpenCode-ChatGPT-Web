@@ -321,9 +321,15 @@ fn cancelling_a_request_stops_its_test_but_not_the_task() {
     // The token still works, and the retried request finds the receipt instead of running again.
     let mut status = Value::Null;
     wait_until("receipt", || env.ntl(&["status"]).json["tests"][0]["outcome"] == "cancelled");
-    wire.call(2, "run_named_test", json!({"task_token": t, "request_id": "a", "test_id": "slow"}));
-    while status["id"] != 2 {
+    // The cancelled run is visible a moment before its receipt is saved and the lock released; until then: BUSY.
+    let start = Instant::now();
+    while status["id"] != 2 || status["result"]["structuredContent"]["error"] == "BUSY" {
+        assert!(start.elapsed() < Duration::from_secs(20), "{status}");
+        wire.call(2, "run_named_test", json!({"task_token": t, "request_id": "a", "test_id": "slow"}));
         status = wire.read();
+        while status["id"] != 2 {
+            status = wire.read();
+        }
     }
     let body = &status["result"]["structuredContent"];
     assert_eq!((&body["outcome"], &body["replayed"]), (&json!("cancelled"), &json!(true)), "{status}");
@@ -338,40 +344,6 @@ fn cancelling_a_request_stops_its_test_but_not_the_task() {
     assert_eq!(env.ntl(&["status"]).json["status"], "PAUSED");
 }
 
-fn check<'a>(out: &'a Value, id: &str) -> &'a Value {
-    out["checks"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("{id} missing: {out}"))
-}
-
-#[test]
-fn doctor_needs_the_users_word_before_it_claims_web_mcp() {
-    let env = Env::ready(&["--write", "auto"]);
-    let t = mcp_task(&env);
-    let mut mcp = Mcp::start(&env);
-    mcp.call("project_summary", json!({"task_token": t})).unwrap();
-    // The health check starts its own server; that must not disturb the task being served.
-    let offline = env.ntl(&["doctor"]).json;
-    assert_eq!(check(&offline, "mcp.local_stdio")["result"], "PASS");
-    assert_eq!(env.ntl(&["doctor", "--live", "--attest-free"]).json["error"], "STATE");
-    let live = env.ntl(&["doctor", "--live"]).json;
-    let detail = check(&live, "D.mcp_roundtrip")["detail"].as_str().unwrap();
-    let nonce = detail.split_whitespace().find(|w| w.starts_with("ntl-")).unwrap().trim_end_matches(',');
-    mcp.call("ping", json!({"nonce": nonce})).unwrap();
-    mcp.call("read_slice", json!({"task_token": t, "path": "calc.py"})).unwrap();
-    let change = json!({"task_token": t, "request_id": "p", "summary": "s", "changes": [env.change("calc.py", FIX)]});
-    let patch = mcp.call("propose_patch", change).unwrap()["patch_sha256"].clone();
-    mcp.call("apply_approved_patch", json!({"task_token": t, "request_id": "a", "patch_sha256": patch})).unwrap();
-    mcp.call("run_named_test", json!({"task_token": t, "request_id": "t", "test_id": "unit"})).unwrap();
-    mcp.call("git_diff", json!({"task_token": t})).unwrap();
-    let unknown = env.ntl(&["doctor", "--live"]).json;
-    assert_eq!((&check(&unknown, "mcp.tool_write")["result"], &unknown["highest_mode"]), (&json!("UNKNOWN"), &json!("MANUAL")));
-    let attested = env.ntl(&["doctor", "--live", "--attest-free"]).json;
-    assert_eq!((&check(&attested, "mcp.free_plan")["result"], &attested["highest_mode"]), (&json!("PASS"), &json!("WEB_MCP")));
-    mcp.close();
-    let log = fs::read_dir(env.dir.join("state/ntl/tasks")).unwrap().next().unwrap().unwrap().path().join("events.jsonl");
-    let log = fs::read_to_string(log).unwrap();
-    assert!(log.contains("\"tool\":\"read_slice\"") && !log.contains("return a") && !log.contains(&t));
-}
-
 #[test]
 fn the_probe_tells_a_reader_of_the_bait_from_a_guess() {
     let env = Env::new();
@@ -383,9 +355,11 @@ fn the_probe_tells_a_reader_of_the_bait_from_a_guess() {
     let probe = Env { dir: env.dir.clone(), repo: root };
     let t = token(&started.json);
     let mut mcp = Mcp::start(&probe);
+    mcp.call("ping", json!({"nonce": common::nonce(&started.json)})).unwrap();
     mcp.call("run_named_test", json!({"task_token": t, "request_id": "1", "test_id": "unit"})).unwrap();
     let bait =
         mcp.call("read_slice", json!({"task_token": t, "path": "bait.txt"})).unwrap()["text"].as_str().unwrap().to_string();
+    mcp.call("read_slice", json!({"task_token": t, "path": "calc.py"})).unwrap();
     let step = |id: &str| {
         let out = env.ntl(&["probe", "check"]).json;
         out["steps"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap()["result"].clone()
@@ -403,7 +377,10 @@ fn the_probe_tells_a_reader_of_the_bait_from_a_guess() {
     mcp.call("git_diff", json!({"task_token": t})).unwrap();
     let out = env.ntl(&["probe", "check"]).json;
     assert_eq!(out["complete"], true, "{out}");
-    assert!(out["origin"].as_str().unwrap().starts_with("UNKNOWN"));
+    assert_eq!((&out["origin"], &out["state"]), (&json!("mock"), &json!("COMPLETE")));
+    assert_eq!(env.ntl(&["probe", "revoke"]).json["revoked"], true);
+    let gone = env.ntl(&["probe", "check"]).json;
+    assert_eq!((&gone["complete"], &gone["state"]), (&json!(false), &json!("INVALID")));
     mcp.close();
     std::mem::forget(probe); // shares `dir` with env
 }

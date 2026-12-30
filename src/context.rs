@@ -216,7 +216,7 @@ fn render_run(run: &TestRun, mark: &str) -> String {
     )
 }
 
-pub fn mcp_prompt(store: &Store, task: &Task, requests: &[String], token: &str) -> Res<String> {
+pub fn mcp_prompt(store: &Store, task: &Task, requests: &[String], token: &str, nonce: &str) -> Res<String> {
     let request = requests.last().map_or("", String::as_str);
     let mut text = format!(
         "Dùng plugin MCP \"ntl\" để hoàn thành yêu cầu dưới đây trên máy của tôi. Không dùng công cụ khác.\n\n\
@@ -224,6 +224,7 @@ pub fn mcp_prompt(store: &Store, task: &Task, requests: &[String], token: &str) 
          task_token: {token}\n\
          Truyền task_token này vào mọi tool trừ ping. Token chỉ có hiệu lực cho một task và sẽ hết hạn.\n\n\
          TRÌNH TỰ\n\
+         0. ping với nonce {nonce}. Gọi đúng một lần, trước mọi tool khác.\n\
          1. project_summary, rồi run_named_test với từng test_id để có kết quả trước khi sửa: {}.\n\
          2. list_files, read_slice, search_text để tìm nguyên nhân.\n\
          3. propose_patch với old_sha256 lấy từ read_slice, rồi apply_approved_patch với patch_sha256 nhận được.\n\

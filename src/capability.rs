@@ -1,71 +1,16 @@
 //! `ntl doctor`: each check reports PASS, FAIL, BLOCKED or UNKNOWN with a concrete reason.
 use crate::config::{Paths, Project, TestSpec};
+use crate::evidence;
 use crate::guard;
 use crate::install;
 use crate::runner::{self, Outcome};
-use crate::session::{Channel, Store};
-use crate::util::{Res, atomic_write, err, now, private_dir, random_hex, sha256};
-use serde::{Deserialize, Serialize};
+use crate::util::{Res, atomic_write, err, private_dir, random_hex};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-
-const NONCE_TTL: u64 = 1800;
-
-#[derive(Default, Serialize, Deserialize)]
-struct Nonces {
-    /// sha256(nonce) -> issue time
-    issued: std::collections::BTreeMap<String, u64>,
-    confirmed_at: Option<u64>,
-    /// As declared by the peer; not proof of who it is.
-    client: String,
-    /// The user stated that the confirmed calls came from their own ChatGPT Free chat.
-    #[serde(default)]
-    attested_at: Option<u64>,
-}
-
-fn nonces(paths: &Paths) -> Nonces {
-    fs::read(paths.state.join("nonces.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-fn save_nonces(paths: &Paths, nonces: &Nonces) -> Res<()> {
-    atomic_write(&paths.state.join("nonces.json"), &serde_json::to_vec(nonces).expect("serializable"), 0o600)
-}
-
-pub fn issue_nonce(paths: &Paths) -> Res<String> {
-    let nonce = format!("ntl-{}", random_hex(12)?);
-    let mut all = nonces(paths);
-    all.issued.retain(|_, at| now() < *at + NONCE_TTL);
-    all.issued.insert(sha256(nonce.as_bytes()), now());
-    save_nonces(paths, &all)?;
-    Ok(nonce)
-}
-
-/// Only a nonce issued here, still fresh and not used before counts as evidence.
-pub fn record_nonce(paths: &Paths, nonce: &str, client: &str) -> Res<()> {
-    let mut all = nonces(paths);
-    if all.issued.remove(&sha256(nonce.as_bytes())).is_some_and(|at| now() < at + NONCE_TTL) {
-        all.confirmed_at = Some(now());
-        all.client = client.to_string();
-        // A statement about an earlier connection says nothing about this one.
-        all.attested_at = None;
-        save_nonces(paths, &all)?;
-    }
-    Ok(())
-}
-
-/// The user's own word is the only evidence of the account's plan. Without a returned nonce there is nothing to attest.
-pub fn attest_free(paths: &Paths) -> Res<()> {
-    let mut all = nonces(paths);
-    if all.confirmed_at.is_none() {
-        return err("STATE", "chưa có lần gọi nào mang nonce quay về, nên chưa có gì để xác nhận. Chạy: ntl doctor --live");
-    }
-    all.attested_at = Some(now());
-    save_nonces(paths, &all)
-}
 
 /// Start our own server the way tunnel-client does and speak the protocol to it.
 fn self_test(root: &Path) -> Result<usize, String> {
@@ -95,17 +40,6 @@ fn self_test(root: &Path) -> Result<usize, String> {
         (Some(hello), Some(tools)) if hello["result"]["serverInfo"]["name"] == "ntl" => Ok(tools.len()),
         _ => Err("server không trả lời đúng giao thức".into()),
     }
-}
-
-/// Tools that were called successfully through any MCP client, from the call log of this project's MCP tasks.
-fn called_tools(store: &Store) -> std::collections::BTreeSet<String> {
-    let logs =
-        store.tasks().into_iter().filter(|t| t.channel == Channel::WebMcp).map(|t| store.dir(&t.task_id).join("events.jsonl"));
-    logs.filter_map(|p| fs::read_to_string(p).ok())
-        .flat_map(|text| text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>())
-        .filter(|e| e["event"] == "call" && e["detail"]["result"] == "OK")
-        .filter_map(|e| e["detail"]["tool"].as_str().map(str::to_string))
-        .collect()
 }
 
 pub fn find_program(paths: &Paths, name: &str) -> Option<PathBuf> {
@@ -173,7 +107,8 @@ fn probe_sandbox(paths: &Paths) -> Res<String> {
     }
 }
 
-pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
+/// Read-only. `run` names the MCP run to judge when a project has several open.
+pub fn doctor(paths: &Paths, project: Res<Project>, live: bool, run: Option<&str>) -> Res<Value> {
     let mut checks: Vec<Value> = vec![];
     let mut add = |id: &str, result: &str, detail: String| checks.push(json!({"id": id, "result": result, "detail": detail}));
 
@@ -221,8 +156,17 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
     let guard = guard::last_report(paths);
     add(
         "cost_guard",
-        if guard["paid_inference_requests_observed"] == 0 { "PASS" } else { "UNKNOWN" },
-        format!("lần ntl open gần nhất: {}. {}", guard["mode"].as_str().unwrap_or(""), guard["coverage"].as_str().unwrap_or("")),
+        match (guard["isolation"].as_str(), guard["stage"].as_str()) {
+            (Some("loopback_only"), _) => "PASS",
+            (_, Some("rejected")) => "BLOCKED",
+            _ => "UNKNOWN",
+        },
+        format!(
+            "lần ntl open gần nhất: {} {}. {}",
+            guard["mode"].as_str().unwrap_or(""),
+            guard["stage"].as_str().unwrap_or(""),
+            guard["reason"]["message"].as_str().or(guard["coverage"].as_str()).unwrap_or("")
+        ),
     );
     add(
         "E.opencode_to_chatgpt",
@@ -238,9 +182,8 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
             .into(),
     );
 
-    let mut web_mcp = false;
+    let mut current = Value::Null;
     if live {
-        let recorded = nonces(paths);
         add(
             "B.custom_mcp_free",
             "UNKNOWN",
@@ -271,51 +214,53 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
                 }
             }
         }
-        match recorded.confirmed_at {
-            Some(at) => add(
-                "D.mcp_roundtrip",
-                "PASS",
-                format!("nonce đã quay về lúc {at}, client tự khai \"{}\". Không chứng minh gói tài khoản", recorded.client),
-            ),
-            None => {
-                let nonce = issue_nonce(paths)?;
+        let mut source = json!("none");
+        match project.as_ref().map_err(|e| e.message.clone()).map(|p| evidence::select(paths, &p.workspace_id, run)) {
+            Err(why) => add("D.mcp_run", "BLOCKED", why),
+            Ok(Err(e)) => add("D.mcp_run", "UNKNOWN", e.message),
+            Ok(Ok(None)) => {
+                let old = if paths.state.join("nonces.json").exists() {
+                    " Xác nhận của bản 0.3 không còn giá trị."
+                } else {
+                    ""
+                };
+                add("D.mcp_run", "UNKNOWN", format!("dự án này chưa có lượt MCP nào. Thử trên repo mồi: ntl probe start.{old}"));
+            }
+            Ok(Ok(Some(found))) => {
+                let text = |key: &str| found[key].as_str().unwrap_or("").to_string();
+                let valid = found["state"] != "INVALID";
+                for step in found["steps"].as_array().into_iter().flatten() {
+                    let (id, ok) = (step["id"].as_str().unwrap_or(""), valid && step["result"] == "PASS");
+                    let detail = format!("lượt {}, nguồn gọi: {}", text("run_id"), text("origin"));
+                    add(&format!("mcp.{id}"), if ok { "PASS" } else { "UNKNOWN" }, detail);
+                }
+                let chain = matches!(found["state"].as_str(), Some("COMPLETE" | "ATTESTED"));
                 add(
-                    "D.mcp_roundtrip",
-                    "UNKNOWN",
-                    format!("trong 30 phút, nhờ ChatGPT gọi tool ping của ntl với nonce {nonce}, rồi chạy lại lệnh này"),
+                    "D.mcp_run",
+                    if chain { "PASS" } else { "UNKNOWN" },
+                    format!(
+                        "chuỗi cục bộ: {}. {}{}",
+                        text("state"),
+                        found["reason"].as_str().map_or(String::new(), |r| format!("{r}. ")),
+                        text("next")
+                    ),
                 );
+                source = found["source"].clone();
+                current = found;
             }
         }
-        let attested = recorded.confirmed_at.is_some() && recorded.attested_at.is_some();
+        // Never PASS: the protocol does not say who called, and the user's word is not a check.
         for id in ["mcp.chatgpt_origin", "mcp.free_plan"] {
-            match attested {
-                true => add(id, "PASS", "user_observed: bạn đã xác nhận bằng --attest-free. ntl không tự kiểm chứng được".into()),
-                false => add(
-                    id,
-                    "UNKNOWN",
-                    "giao thức không cho biết ai gọi. Khi chính bạn thấy ChatGPT Free gọi: ntl doctor --live --attest-free"
-                        .into(),
-                ),
-            }
-        }
-        let called = project.ok().map(|project| called_tools(&Store { paths, project })).unwrap_or_default();
-        web_mcp = attested;
-        for (id, tool) in [
-            ("mcp.tool_read", "read_slice"),
-            ("mcp.tool_write", "apply_approved_patch"),
-            ("mcp.named_test", "run_named_test"),
-            ("mcp.result_return", "git_diff"),
-        ] {
-            let seen = called.contains(tool);
-            web_mcp &= seen;
-            match (seen, attested) {
-                (true, true) => add(id, "PASS", format!("{tool} đã trả kết quả, nguồn gọi do bạn xác nhận")),
-                (true, false) => add(id, "UNKNOWN", format!("{tool} đã trả kết quả cho một client chưa rõ nguồn")),
-                (false, _) => add(id, "UNKNOWN", format!("chưa thấy lần gọi {tool} nào thành công trong dự án này")),
+            match (source == "user_observed", current["origin"] == "mock") {
+                (_, true) => add(id, "UNKNOWN", "MOCK: client thử, không phải ChatGPT".into()),
+                (true, _) => add(id, "OBSERVED", "user_observed: chính bạn xác nhận, ntl không kiểm chứng được".into()),
+                _ => add(id, "UNKNOWN", "giao thức không cho biết ai gọi".into()),
             }
         }
         add("cost", "UNKNOWN", "ntl không gọi API suy luận. Không kiểm tra được trang thanh toán của bạn".into());
     }
-    let mode = if web_mcp { "WEB_MCP" } else { "MANUAL" };
-    Ok(json!({"live": live, "highest_mode": mode, "checks": checks}))
+    let web_mcp = current["state"] == "ATTESTED" && current["origin"] != "mock";
+    let last = project.ok().and_then(|p| evidence::last_success(paths, &p.workspace_id));
+    Ok(json!({"live": live, "highest_mode": if web_mcp { "WEB_MCP" } else { "MANUAL" }, "checks": checks,
+        "run": current, "last_success": last}))
 }

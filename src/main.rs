@@ -1,6 +1,8 @@
+mod auth;
 mod capability;
 mod config;
 mod context;
+mod evidence;
 mod guard;
 mod install;
 mod mcp;
@@ -14,6 +16,7 @@ mod util;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use config::{Paths, Project, WebMode, WritePolicy};
+use guard::Profile;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use session::{Channel, StartOptions, Store};
@@ -42,12 +45,15 @@ enum Cmd {
         /// Không dùng mạng (mặc định)
         #[arg(long, conflicts_with = "live")]
         offline: bool,
-        /// Thêm kiểm tra tunnel và nonce MCP
+        /// Thêm kiểm tra tunnel và lượt MCP của dự án này
         #[arg(long)]
         live: bool,
-        /// Bạn xác nhận các lần gọi MCP vừa rồi đến từ phiên ChatGPT Free của chính bạn
-        #[arg(long, requires = "live")]
-        attest_free: bool,
+        /// Lượt MCP cần xem, khi dự án có nhiều lượt đang mở
+        #[arg(long, value_name = "RUN", requires = "live")]
+        run: Option<String>,
+        /// Bạn xác nhận chính bạn thấy ChatGPT Free thực hiện lượt này. Dùng mã do ntl doctor --live in ra
+        #[arg(long, value_name = "RUN.EVIDENCE", num_args = 0..=1, default_missing_value = "", requires = "live", conflicts_with = "run")]
+        attest_free: Option<String>,
     },
     /// Tin cậy dự án này và khai báo test được phép chạy
     Init {
@@ -161,12 +167,20 @@ enum Cmd {
     },
     /// Mở OpenCode trong profile riêng, không provider, không mạng ngoài. Không cách ly được thì không mở
     Open {
-        /// Chỉ cho provider openai, để thử "Sign in with ChatGPT" chính thức qua /connect
+        /// Chỉ cho provider openai, có mạng, sau khi đã ntl auth login
         #[arg(long)]
         chatgpt: bool,
+        /// Bạn đã tắt việc ứng dụng khác dùng credit trong ChatGPT, Settings, Usage. Bắt buộc với --chatgpt
+        #[arg(long, requires = "chatgpt")]
+        credits_off: bool,
         /// Tham số chuyển cho opencode, đặt sau --
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Đăng nhập nằm trong profile OpenCode riêng của ntl. Không đụng OpenCode thường
+    Auth {
+        #[command(subcommand)]
+        command: AuthCmd,
     },
     /// Bằng chứng về chi phí của lần ntl open gần nhất
     Cost,
@@ -201,17 +215,48 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum AuthCmd {
+    /// Loại đăng nhập đang lưu, không in khóa hay email
+    Status {
+        #[arg(long, default_value = "chatgpt")]
+        profile: Profile,
+    },
+    /// Đăng nhập bằng "Sign in with ChatGPT" chính thức. Chỉ đăng nhập, không mở phiên
+    Login,
+    /// Gỡ một đăng nhập. Dùng được cả khi ntl open từ chối profile
+    Logout {
+        #[arg(long)]
+        profile: Profile,
+        /// Mã do ntl auth status in ra, cần khi có nhiều đăng nhập
+        #[arg(long, value_name = "ID")]
+        credential: Option<String>,
+        /// Chỉ cho xem sẽ gỡ gì
+        #[arg(long)]
+        dry_run: bool,
+        /// Đồng ý gỡ mà không hỏi lại
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ProbeCmd {
     /// Tạo repo mồi, giá trị ngẫu nhiên và prompt để dán vào ChatGPT
     Start,
-    /// Đọc nhật ký xem ChatGPT đã làm được bước nào
+    /// Xem lượt vừa rồi đã qua bước nào
     Check,
+    /// Thu hồi lượt đang mở: bằng chứng và lời xác nhận của nó mất giá trị
+    Revoke,
 }
 
 #[derive(Subcommand)]
 enum McpCmd {
     /// Chạy trên stdio cho dự án ở --root
-    Serve,
+    Serve {
+        /// Client là bài thử: mọi bằng chứng ghi được mang nhãn mock
+        #[arg(long)]
+        mock: bool,
+    },
 }
 
 const PROTOCOL: u32 = 1;
@@ -294,7 +339,7 @@ fn rpc(paths: &Paths) -> Value {
         let session = Some(call.session_id.as_str()).filter(|s| !s.is_empty());
         let project = Project::find(paths, &p.directory);
         match call.operation.as_str() {
-            "doctor" => return capability::doctor(paths, project, p.flag),
+            "doctor" => return capability::doctor(paths, project, p.flag, None),
             "modes" => {
                 if let Some(mode) = p.mode {
                     let Some(session) = session else {
@@ -393,6 +438,13 @@ fn init(paths: &Paths, dir: &std::path::Path, cmd: Cmd) -> Res<Value> {
     Ok(json!({"config": file, "project": project}))
 }
 
+fn agreed(question: &str) -> Res<bool> {
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(io("stdin"))?;
+    Ok(answer.trim().eq_ignore_ascii_case("y"))
+}
+
 fn request_text(words: Vec<String>) -> Res<String> {
     if !words.is_empty() {
         return Ok(words.join(" "));
@@ -407,11 +459,14 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
     };
     let store = || Ok(Store { paths, project: Project::find(paths, &dir)? });
     match cli.command {
-        Cmd::Doctor { live, attest_free, .. } => {
-            if attest_free {
-                capability::attest_free(paths)?;
-            }
-            capability::doctor(paths, Project::find(paths, &dir), live)
+        Cmd::Doctor { live, run, attest_free, .. } => {
+            let project = Project::find(paths, &dir);
+            let run = match (attest_free, &project) {
+                (None, _) => run,
+                (Some(proof), Ok(p)) => Some(evidence::attest(paths, &p.workspace_id, &proof)?),
+                (Some(_), Err(e)) => return Err(e.clone()),
+            };
+            capability::doctor(paths, project, live, run.as_deref())
         }
         cmd @ Cmd::Init { .. } => init(paths, &dir, cmd),
         Cmd::Pack { request, files, mode, channel, yes, copy } => {
@@ -432,13 +487,9 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
                 && e.message.contains("--yes")
                 && std::io::stdin().is_terminal()
                 && !cli.json
+                && agreed(&format!("{}\nĐồng ý chia sẻ?", e.message))?
             {
-                eprint!("{}\nĐồng ý chia sẻ? [y/N] ", e.message);
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer).map_err(io("stdin"))?;
-                if answer.trim().eq_ignore_ascii_case("y") {
-                    result = store.start(start(true));
-                }
+                result = store.start(start(true));
             }
             let mut result = result?;
             if copy {
@@ -475,10 +526,21 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Resume { task, rollback } => store()?.resume(task.as_deref(), rollback, None),
         Cmd::Cancel { task } => store()?.cancel(task.as_deref(), None),
         Cmd::Report { task } => store()?.report(task.as_deref(), None),
-        Cmd::Open { chatgpt, args } => guard::open(paths, &dir, chatgpt, &args),
+        // OpenCode owned the terminal; its exit code is the whole answer.
+        Cmd::Open { chatgpt, credits_off, args } => {
+            std::process::exit(guard::open(paths, &dir, chatgpt, credits_off, &args)?.into())
+        }
+        Cmd::Auth { command: AuthCmd::Status { profile } } => guard::auth_status(paths, profile),
+        Cmd::Auth { command: AuthCmd::Login } => guard::auth_login(paths),
+        Cmd::Auth { command: AuthCmd::Logout { profile, credential, dry_run, yes } } => {
+            guard::auth_logout(paths, profile, credential.as_deref(), dry_run, |what| {
+                Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?))
+            })
+        }
         Cmd::Cost => Ok(guard::last_report(paths)),
         Cmd::Probe { command: ProbeCmd::Start } => probe::start(paths),
         Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
+        Cmd::Probe { command: ProbeCmd::Revoke } => probe::revoke(paths),
         Cmd::Clean => store()?.clean(),
         Cmd::Install { dry_run } => install::install(paths, dry_run),
         Cmd::Uninstall { dry_run, purge } => install::uninstall(paths, dry_run, purge),
@@ -572,10 +634,10 @@ fn main() -> ExitCode {
     let result = Paths::load().and_then(|paths| {
         paths.ensure()?;
         match &cli.command {
-            Cmd::Mcp { command: McpCmd::Serve } => {
+            Cmd::Mcp { command: McpCmd::Serve { mock } } => {
                 let dir = cli.root.clone().map_or_else(std::env::current_dir, Ok).map_err(io("cwd"))?;
                 let project = Project::find(&paths, &dir)?;
-                mcp::serve(paths, project).map(|()| None)
+                mcp::serve(paths, project, *mock).map(|()| None)
             }
             Cmd::Rpc => Ok(Some(rpc(&paths))),
             _ => run(&paths, cli).map(Some),

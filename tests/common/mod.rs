@@ -53,7 +53,7 @@ impl Env {
     pub fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ntl"));
         c.arg("--json").args(args).current_dir(&self.repo).stdin(Stdio::null());
-        c.env("HOME", self.dir.join("home"));
+        c.env("HOME", self.dir.join("home")).env("NTL_CLOCK", self.dir.join("clock"));
         for (k, d) in [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")] {
             c.env(k, self.dir.join(d));
         }
@@ -129,13 +129,17 @@ pub struct Mcp {
 }
 
 impl Mcp {
+    /// Marked as a test client, so nothing it does can pass for ChatGPT.
     pub fn start(env: &Env) -> Self {
-        let mut child =
-            env.command(&["mcp", "serve"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        Self::with(env, &["mcp", "serve", "--mock"], "it")
+    }
+
+    pub fn with(env: &Env, args: &[&str], client: &str) -> Self {
+        let mut child = env.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut mcp = Self { stdin: child.stdin.take(), stdout: BufReader::new(child.stdout.take().unwrap()), child, id: 0 };
         let info = mcp.request(
             "initialize",
-            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "it", "version": "1"}}),
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}}),
         );
         assert_eq!(info["result"]["serverInfo"]["name"], "ntl");
         mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
@@ -173,6 +177,24 @@ impl Mcp {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
     }
+}
+
+pub fn nonce(pack: &Value) -> String {
+    let text = fs::read_to_string(pack["packet"].as_str().unwrap()).unwrap();
+    let rest = &text[text.find("ntl-").unwrap()..];
+    rest[..28].to_string()
+}
+
+/// Every step of a run, in order, with the write policy `auto`.
+pub fn chain(mcp: &mut Mcp, env: &Env, pack: &Value) {
+    let t = token(pack);
+    mcp.call("ping", json!({"nonce": nonce(pack)})).unwrap();
+    mcp.call("read_slice", json!({"task_token": t, "path": "calc.py"})).unwrap();
+    let change = json!({"task_token": t, "request_id": "p", "summary": "s", "changes": [env.change("calc.py", FIX)]});
+    let patch = mcp.call("propose_patch", change).unwrap()["patch_sha256"].clone();
+    mcp.call("apply_approved_patch", json!({"task_token": t, "request_id": "a", "patch_sha256": patch})).unwrap();
+    mcp.call("run_named_test", json!({"task_token": t, "request_id": "t", "test_id": "unit"})).unwrap();
+    mcp.call("git_diff", json!({"task_token": t})).unwrap();
 }
 
 pub fn token(pack: &Value) -> String {

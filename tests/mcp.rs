@@ -194,35 +194,6 @@ fn disconnect_pauses_and_the_same_token_can_continue() {
 }
 
 #[test]
-fn only_a_fresh_locally_issued_nonce_counts_as_evidence() {
-    let env = Env::ready(&[]);
-    let check = |out: &Value| out["checks"].as_array().unwrap().iter().find(|c| c["id"] == "D.mcp_roundtrip").unwrap().clone();
-    let first = check(&env.ntl(&["doctor", "--live"]).json);
-    assert_eq!(first["result"], "UNKNOWN");
-    let nonce = first["detail"]
-        .as_str()
-        .unwrap()
-        .split_whitespace()
-        .find(|w| w.starts_with("ntl-"))
-        .unwrap()
-        .trim_end_matches(',')
-        .to_string();
-    let mut mcp = Mcp::start(&env);
-    mcp.call("ping", json!({"nonce": "made-up"})).unwrap();
-    assert_eq!(check(&env.ntl(&["doctor", "--live"]).json)["result"], "UNKNOWN");
-    mcp.call("ping", json!({"nonce": nonce})).unwrap();
-    assert_eq!(check(&env.ntl(&["doctor", "--live"]).json)["result"], "PASS");
-    mcp.close();
-    let store = env.dir.join("state/ntl/nonces.json");
-    // An expired nonce is ordinary text.
-    fs::write(&store, json!({"issued": {common::sha(b"old"): 1}, "confirmed_at": null, "client": ""}).to_string()).unwrap();
-    let mut mcp = Mcp::start(&env);
-    mcp.call("ping", json!({"nonce": "old"})).unwrap();
-    assert_eq!(check(&env.ntl(&["doctor", "--live"]).json)["result"], "UNKNOWN");
-    mcp.close();
-}
-
-#[test]
 fn plugin_rpc_checks_version_deadline_session_and_replays() {
     let env = Env::ready(&[]);
     let rpc = |patch: Value| {

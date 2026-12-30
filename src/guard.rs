@@ -3,16 +3,25 @@
 //! Strict mode has two independent layers. OpenCode gets a private profile whose policies deny every provider, and
 //! its whole process tree runs in a network namespace with nothing but loopback. The second layer does not depend on
 //! how OpenCode reads its settings. `--chatgpt` needs the network, so it only has the first layer and says so.
+//!
+//! Every question asked before the start is asked without a network, whichever mode follows. Managing sign-ins
+//! (`ntl auth`) is a separate path with fixed arguments: it can always inspect and repair a profile the guard refuses,
+//! and it can never start a session.
+use crate::auth::{self, Connection, Kind, Login, OPENAI, UNVERIFIED};
 use crate::capability::find_program;
 use crate::config::Paths;
+use crate::evidence;
 use crate::install;
-use crate::util::{Res, atomic_write, err, io, now, private_dir};
+use crate::util::{Res, atomic_write, err, io, now, now_ms, private_dir, random_hex};
+use clap::ValueEnum;
 use serde_json::{Value, json};
-use std::ffi::OsString;
 use std::fs;
-use std::os::unix::process::CommandExt;
+use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// Everything else in the user's environment is dropped: provider keys, OPENCODE_* overrides, proxies.
 const KEEP_ENV: &[&str] = &[
@@ -42,179 +51,475 @@ const KEEP_ENV: &[&str] = &[
 const KEEP_NETWORK_ENV: &[&str] =
     &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"];
 
-const UNVERIFIED: &str = "COST_GUARD_UNVERIFIED";
+const MAX_ANSWER: u64 = 1024 * 1024;
+const KEPT_ATTEMPTS: usize = 20;
+/// The sign-in OpenAI documents for other programs. The two older Codex methods talk to an unpublished endpoint.
+const SIGN_IN_METHOD: &str = "chatgpt-token-sharing";
+
+/// Strict and ChatGPT sign-in never share a credential store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Profile {
+    Free,
+    Chatgpt,
+}
+
+impl Profile {
+    fn name(self) -> &'static str {
+        if self == Self::Free { "free" } else { "chatgpt" }
+    }
+}
+
+/// What one OpenCode process is allowed to be for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The session the user asked for.
+    Session,
+    /// Connect or disconnect OpenAI. No provider is usable, so nothing can be inferred.
+    SignIn,
+    /// List or remove stored sign-ins, always without a network. Policies are absent on purpose: OpenCode leaves
+    /// out of `auth list` every integration that `integration.connect` denies, so a locked profile looks empty.
+    Inspect,
+}
+
+fn preflight_limit() -> Duration {
+    let test = std::env::var("NTL_PREFLIGHT_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse().ok());
+    test.map_or(Duration::from_secs(45), Duration::from_millis)
+}
+
+/// Output of a short command. Killing bubblewrap takes everything below it along.
+fn capture(mut command: Command) -> Result<Vec<u8>, &'static str> {
+    let end = Instant::now() + preflight_limit();
+    let spawned = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let mut child = spawned.map_err(|_| "không chạy được")?;
+    let stdout = child.stdout.take().expect("piped");
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let read = stdout.take(MAX_ANSWER + 1).read_to_end(&mut bytes);
+        let _ = send.send(read.map(|_| bytes));
+    });
+    let answer = match receive.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        Ok(Ok(bytes)) if bytes.len() as u64 <= MAX_ANSWER => Ok(bytes),
+        Ok(Ok(_)) => Err("trả về quá nhiều dữ liệu"),
+        Ok(Err(_)) => Err("ngắt giữa chừng"),
+        Err(_) => Err("không trả lời trong thời hạn"),
+    };
+    while answer.is_ok() && Instant::now() < end {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return answer,
+            Ok(Some(_)) | Err(_) => return Err("báo lỗi"),
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    answer.and(Err("không kết thúc trong thời hạn"))
+}
 
 struct Guard<'a> {
     paths: &'a Paths,
     opencode: PathBuf,
     dir: &'a Path,
-    chatgpt: bool,
+    profile: Profile,
 }
 
-impl Guard<'_> {
-    /// Strict and ChatGPT sign-in never share a credential store.
-    fn profile(&self) -> PathBuf {
-        self.paths.state.join("opencode").join(if self.chatgpt { "chatgpt" } else { "free" })
+impl<'a> Guard<'a> {
+    fn new(paths: &'a Paths, dir: &'a Path, profile: Profile) -> Res<Self> {
+        match find_program(paths, "opencode") {
+            Some(opencode) => Ok(Self { paths, opencode, dir, profile }),
+            None => err("BLOCKED", "không tìm thấy opencode"),
+        }
+    }
+
+    fn home(&self) -> PathBuf {
+        profile_dir(self.paths, self.profile)
     }
 
     fn prepare(&self) -> Res<()> {
         for name in ["config", "data", "state", "cache"] {
-            private_dir(&self.profile().join(name))?;
+            private_dir(&self.home().join(name))?;
         }
-        install::write_plugin(&self.profile().join("config/opencode/plugins/ntl-web"))
+        install::write_plugin(&self.home().join("config/opencode/plugins/ntl-web"))
     }
 
-    fn config(&self) -> String {
+    fn config(&self, purpose: Purpose) -> String {
         let mut policies = vec![];
-        for action in
-            ["provider.use", "integration.use", "integration.connect", "websearch.use", "mcp.use", "experimental.server.pair"]
-        {
-            policies.push(json!({"action": action, "resource": "*", "effect": "deny"}));
-        }
-        if self.chatgpt {
-            policies.push(json!({"action": "provider.use", "resource": "openai", "effect": "allow"}));
-            policies.push(json!({"action": "integration.connect", "resource": "openai", "effect": "allow"}));
-            for resource in ["openai", "openai#*"] {
-                policies.push(json!({"action": "integration.use", "resource": resource, "effect": "allow"}));
+        if purpose != Purpose::Inspect {
+            for action in
+                ["provider.use", "integration.use", "integration.connect", "websearch.use", "mcp.use", "experimental.server.pair"]
+            {
+                policies.push(json!({"action": action, "resource": "*", "effect": "deny"}));
             }
+        }
+        let mut allow = |action: &str, resource: &str| {
+            policies.push(json!({"action": action, "resource": resource, "effect": "allow"}));
+        };
+        match purpose {
+            Purpose::SignIn => allow("integration.connect", OPENAI),
+            // Connecting stays denied, so no API key can be added after the check.
+            Purpose::Session if self.profile == Profile::Chatgpt => {
+                allow("provider.use", OPENAI);
+                allow("integration.use", OPENAI);
+                allow("integration.use", "openai#*");
+            }
+            _ => {}
         }
         json!({"policies": policies, "share": "disabled", "update": "disable"}).to_string()
     }
 
-    /// `program` with the locked environment, inside the network namespace unless `--chatgpt`.
-    fn command(&self, program: &Path) -> Command {
-        let mut c = if self.chatgpt {
-            Command::new(program)
-        } else {
-            let mut c = Command::new("/usr/bin/bwrap");
-            c.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--"]).arg(program);
-            c
-        };
+    /// `program` in the locked environment. Bubblewrap ties its life to ours in every case.
+    fn command(&self, program: &Path, purpose: Purpose, network: bool) -> Command {
+        let mut c = Command::new("/usr/bin/bwrap");
+        c.args(["--dev-bind", "/", "/", "--die-with-parent"]);
+        if !network {
+            c.arg("--unshare-net");
+        }
+        c.arg("--").arg(program);
         c.current_dir(self.dir).env_clear();
         let kept = std::env::vars_os().filter(|(k, _)| {
             k.to_str()
-                .is_some_and(|k| KEEP_ENV.contains(&k) || k.starts_with("LC_") || (self.chatgpt && KEEP_NETWORK_ENV.contains(&k)))
+                .is_some_and(|k| KEEP_ENV.contains(&k) || k.starts_with("LC_") || (network && KEEP_NETWORK_ENV.contains(&k)))
         });
         c.envs(kept);
         for (var, name) in
             [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")]
         {
-            c.env(var, self.profile().join(name));
+            c.env(var, self.home().join(name));
         }
         // The plugin starts `ntl rpc` from inside this profile; it still has to find the user's own ntl state.
         c.envs(self.paths.inherited());
-        c.env("OPENCODE_CONFIG_CONTENT", self.config())
+        c.env("OPENCODE_CONFIG_CONTENT", self.config(purpose))
             .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_DISABLE_FREE_MODELS", "1");
-        if !self.chatgpt {
+        if !network {
             c.env("OPENCODE_DISABLE_MODELS_FETCH", "1");
         }
         c
     }
 
-    fn ask(&self, args: &[&str]) -> Res<String> {
-        let out = self.command(&self.opencode).args(args).arg("--standalone").stdin(Stdio::null()).output();
-        match out {
-            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-            _ => err(UNVERIFIED, format!("opencode {} không chạy được trong profile riêng, ntl không mở", args.join(" "))),
+    /// Ask OpenCode something, without a network and in a bounded time.
+    fn ask(&self, purpose: Purpose, args: &[&str]) -> Res<Vec<u8>> {
+        let mut c = self.command(&self.opencode, purpose, false);
+        c.args(args);
+        capture(c).or_else(|why| err(UNVERIFIED, format!("opencode {} {why}, ntl dừng trước khi mở phiên", args.join(" "))))
+    }
+
+    /// The parser in `auth` was written against 2.x. Another major version may mean something else by the same words.
+    fn version(&self) -> Res<String> {
+        let mut c = self.command(&self.opencode, Purpose::Inspect, false);
+        c.arg("--version");
+        let text = capture(c).map(|b| String::from_utf8_lossy(&b).trim().to_string()).unwrap_or_default();
+        let version = text.split_whitespace().last().unwrap_or("").trim_start_matches('v');
+        if version.starts_with("2.") && version.len() <= 32 {
+            return Ok(version.to_string());
+        }
+        err(UNVERIFIED, "không xác định được phiên bản OpenCode, hoặc không phải 2.x")
+    }
+
+    fn isolated(&self) -> Res<()> {
+        let mut c = self.command(Path::new("/bin/sh"), Purpose::Inspect, false);
+        c.args(["-c", r#"test "$(grep -c : /proc/net/dev)" = 1"#]);
+        capture(c)
+            .map(|_| ())
+            .or_else(|_| err(UNVERIFIED, "không tạo được không gian mạng riêng bằng bubblewrap, ntl không mở OpenCode"))
+    }
+
+    fn connections(&self) -> Res<Vec<Connection>> {
+        auth::parse(&self.ask(Purpose::Inspect, &["auth", "list", "--format", "json", "--standalone"])?)
+    }
+
+    /// OpenCode reads these files beside the settings ntl passes, and one of them can point `openai` at any address.
+    fn no_foreign_config(&self) -> Res<()> {
+        let dir = self.home().join("config/opencode");
+        let mut found: Vec<PathBuf> =
+            ["opencode.json", "opencode.jsonc", "config.json"].iter().map(|f| dir.join(f)).filter(|p| p.exists()).collect();
+        for folder in ["plugin", "plugins"] {
+            let entries = fs::read_dir(dir.join(folder)).into_iter().flatten().flatten();
+            found.extend(entries.map(|e| e.path()).filter(|p| *p != dir.join("plugins/ntl-web")));
+        }
+        match found.first() {
+            None => Ok(()),
+            Some(path) => {
+                err(UNVERIFIED, format!("{} không do ntl tạo và có thể đổi nơi nhận yêu cầu. Hãy bỏ nó ra", path.display()))
+            }
         }
     }
 
-    /// Ask the locked OpenCode itself what it could reach. Nothing the user typed has been handed over yet.
-    fn verify(&self) -> Res<Value> {
-        if !self.chatgpt {
-            let probe = r#"test "$(grep -c : /proc/net/dev)" = 1"#;
-            let isolated = self.command(Path::new("/bin/sh")).args(["-c", probe]).stdin(Stdio::null()).output();
-            if !isolated.is_ok_and(|o| o.status.success()) {
-                return err(UNVERIFIED, "không tạo được không gian mạng riêng bằng bubblewrap, ntl không mở OpenCode");
+    /// Everything that has to hold before the user's own words reach OpenCode.
+    fn verify(&self, attempt: &mut Attempt) -> Res<()> {
+        self.isolated()?;
+        attempt.set("opencode_version", json!(self.version()?));
+        if self.profile == Profile::Chatgpt {
+            self.no_foreign_config()?;
+            let login = auth::chatgpt_only(&self.connections()?)?;
+            attempt.set("auth_kind", json!(if login == Login::None { "none" } else { "chatgpt_oauth" }));
+            if login == Login::None {
+                return err(UNVERIFIED, "profile ChatGPT chưa đăng nhập. Chạy: ntl auth login");
             }
         }
-        let listed = self.ask(&["models"])?;
+        let listed = String::from_utf8_lossy(&self.ask(Purpose::Session, &["models", "--standalone"])?).into_owned();
         let models: Vec<&str> = listed.lines().map(str::trim).filter(|l| l.contains('/')).collect();
-        if let Some(model) = models.iter().find(|m| !(self.chatgpt && m.starts_with("openai/"))) {
+        if let Some(model) = models.iter().find(|m| !(self.profile == Profile::Chatgpt && m.starts_with("openai/"))) {
             return err(UNVERIFIED, format!("OpenCode vẫn cho phép {model} dù đã khóa. Kiểm tra /etc/opencode"));
         }
         let mut providers: Vec<&str> = models.iter().filter_map(|m| m.split('/').next()).collect();
         providers.dedup();
-        let mut auth = "none";
-        if self.chatgpt {
-            // Prints connection types and labels, never the secret.
-            let text = self.ask(&["auth", "list", "--format", "json"])?;
-            let list: Value = serde_json::from_str(&text)
-                .map_err(|_| crate::util::NtlError {
-                    code: UNVERIFIED, message: "không đọc được loại đăng nhập".into()
-                })?;
-            for connection in
-                list.as_array().into_iter().flatten().flat_map(|i| i["connections"].as_array().into_iter().flatten())
-            {
-                if connection["type"] != "credential" || connection["method"] != "oauth" {
-                    return err(
-                        UNVERIFIED,
-                        "profile ChatGPT đang có API key, loại này tính tiền theo lượt gọi. Gỡ bằng: ntl open --chatgpt -- auth logout",
-                    );
-                }
-                auth = "chatgpt_oauth";
-            }
+        attempt.set("provider_ids", json!(providers));
+        Ok(())
+    }
+}
+
+fn profile_dir(paths: &Paths, profile: Profile) -> PathBuf {
+    paths.state.join("opencode").join(profile.name())
+}
+
+/// One `ntl open`, in its own file, so two sessions never overwrite each other's evidence.
+struct Attempt {
+    file: PathBuf,
+    record: Value,
+}
+
+fn attempts_dir(paths: &Paths) -> PathBuf {
+    paths.state.join("cost")
+}
+
+/// Oldest first: names begin with the start time.
+fn attempts(paths: &Paths) -> Vec<PathBuf> {
+    let entries = fs::read_dir(attempts_dir(paths)).into_iter().flatten().flatten();
+    let mut files: Vec<PathBuf> = entries.map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    files.sort();
+    files
+}
+
+impl Attempt {
+    fn begin(paths: &Paths, profile: Profile) -> Res<Self> {
+        private_dir(&attempts_dir(paths))?;
+        let old = attempts(paths);
+        for file in &old[..old.len().saturating_sub(KEPT_ATTEMPTS - 1)] {
+            let _ = fs::remove_file(file);
         }
-        Ok(json!({
-            "observed_at": now(), "mode": if self.chatgpt { "chatgpt_plan" } else { "strict_free" },
-            "provider_ids": providers, "auth_kind": auth, "fallback_attempts": if self.chatgpt { json!("UNKNOWN") } else { json!(0) },
-            "paid_inference_requests_observed": if self.chatgpt { json!("UNKNOWN") } else { json!(0) },
-            "coverage": if self.chatgpt {
-                "chỉ kiểm tra danh sách provider và loại đăng nhập trước khi mở. Không quan sát mạng"
-            } else {
-                "mọi tiến trình con của lần ntl open này: nhân Linux chỉ cho loopback, nên không gọi ra ngoài được. \
-                 Không gồm opencode mở ngoài ntl, trình duyệt và tunnel-client"
-            },
-            "charge_evidence": "UNKNOWN",
-        }))
+        let id = random_hex(6)?;
+        let strict = profile == Profile::Free;
+        let mut attempt = Self {
+            file: attempts_dir(paths).join(format!("{:015}-{id}.json", now_ms())),
+            record: json!({
+                "attempt_id": id, "started_at": now(), "profile": profile.name(),
+                "mode": if strict { "strict_free" } else { "chatgpt_plan" },
+                "auth_kind": if strict { "not_checked" } else { "UNKNOWN" }, "provider_ids": [], "opencode_version": null,
+                "reason": null, "exit_code": null,
+                // ntl has no meter on OpenCode's traffic, so these two are never numbers.
+                "paid_inference_requests_observed": "UNKNOWN", "requests_blocked": "UNKNOWN",
+                "isolation": "none", "coverage": "chưa mở OpenCode ở lần này", "charge_evidence": "UNKNOWN",
+            }),
+        };
+        attempt.stage("preflight")?;
+        Ok(attempt)
+    }
+
+    fn set(&mut self, key: &str, value: Value) {
+        self.record[key] = value;
+    }
+
+    fn stage(&mut self, stage: &str) -> Res<()> {
+        self.set("stage", json!(stage));
+        self.set("observed_at", json!(now()));
+        atomic_write(&self.file, &serde_json::to_vec_pretty(&self.record).expect("serializable"), 0o600)
+    }
+
+    fn launched(&mut self, profile: Profile) -> Res<()> {
+        let (isolation, coverage) = match profile {
+            Profile::Free => (
+                "loopback_only",
+                "suy ra từ cách ly, không phải số đo: nhân Linux chỉ cho mọi tiến trình con của lần mở này dùng loopback. \
+                 Không gồm opencode mở ngoài ntl, trình duyệt và tunnel-client",
+            ),
+            Profile::Chatgpt => (
+                "provider_policy",
+                "chỉ kiểm tra provider và loại đăng nhập trước khi mở. Có mạng, không quan sát yêu cầu nào đã gửi",
+            ),
+        };
+        self.set("isolation", json!(isolation));
+        self.set("coverage", json!(coverage));
+        self.stage("launched")
     }
 }
 
 /// `--server` would attach to someone else's OpenCode, with its own providers. Other subcommands manage shared services.
-fn check_args(dir: &Path, chatgpt: bool, args: &[String]) -> Res<()> {
+fn check_args(dir: &Path, args: &[String]) -> Res<()> {
     if let Some(bad) = args.iter().find(|a| *a == "--server" || a.starts_with("--server=")) {
         return err(UNVERIFIED, format!("{bad} nối tới OpenCode khác, nằm ngoài phạm vi ntl kiểm soát"));
     }
     let Some(first) = args.first().filter(|a| !a.starts_with('-')) else { return Ok(()) };
-    let known = ["run", "mini", "models", "session", "stats"].contains(&first.as_str()) || (chatgpt && first == "auth");
-    if known || dir.join(first).is_dir() {
+    if first == "auth" {
+        return err(UNVERIFIED, "đăng nhập và đăng xuất dùng lệnh riêng: ntl auth status, ntl auth login, ntl auth logout");
+    }
+    if ["run", "mini", "models", "session", "stats"].contains(&first.as_str()) || dir.join(first).is_dir() {
         return Ok(());
     }
     err(UNVERIFIED, format!("ntl open không chuyển lệnh \"{first}\" cho OpenCode"))
 }
 
-fn report_path(paths: &Paths) -> PathBuf {
-    paths.state.join("cost-guard.json")
+/// The most recent `ntl open`, whatever became of it, and a line for each earlier one.
+pub fn last_report(paths: &Paths) -> Value {
+    let read = |file: &PathBuf| fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let mut all: Vec<Value> = attempts(paths).iter().rev().filter_map(read).collect();
+    if all.is_empty() {
+        let old = paths.state.join("cost-guard.json").exists();
+        return json!({"attempt_id": null, "stage": "none", "mode": "none", "provider_ids": [], "auth_kind": "UNKNOWN",
+            "paid_inference_requests_observed": "UNKNOWN", "requests_blocked": "UNKNOWN", "isolation": "none",
+            "coverage": if old { "chỉ có báo cáo của bản 0.3, không dùng làm bằng chứng" } else { "chưa mở OpenCode bằng ntl open lần nào" },
+            "charge_evidence": "UNKNOWN"});
+    }
+    let earlier: Vec<Value> = all[1..]
+        .iter()
+        .map(|a| json!({"attempt_id": a["attempt_id"], "started_at": a["started_at"], "profile": a["profile"], "stage": a["stage"]}))
+        .collect();
+    let mut last = all.swap_remove(0);
+    last["earlier"] = json!(earlier);
+    last
 }
 
-/// What the last `ntl open` established. Absent evidence is UNKNOWN, never zero.
-pub fn last_report(paths: &Paths) -> Value {
-    fs::read(report_path(paths)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| {
-        json!({"observed_at": null, "mode": "none", "provider_ids": [], "auth_kind": "UNKNOWN", "fallback_attempts": "UNKNOWN",
-            "paid_inference_requests_observed": "UNKNOWN", "coverage": "chưa mở OpenCode bằng ntl open lần nào",
-            "charge_evidence": "UNKNOWN"})
+/// Returns OpenCode's exit code. `credits_off` is the user's word that ChatGPT may not spend credits for other apps.
+pub fn open(paths: &Paths, dir: &Path, chatgpt: bool, credits_off: bool, args: &[String]) -> Res<u8> {
+    let profile = if chatgpt { Profile::Chatgpt } else { Profile::Free };
+    let mut attempt = Attempt::begin(paths, profile)?;
+    let ready = (|| {
+        check_args(dir, args)?;
+        if chatgpt && !credits_off {
+            return err(
+                UNVERIFIED,
+                "ntl không đọc được cài đặt credit của tài khoản, nên không bảo đảm được đường này miễn phí. Mở ChatGPT, Settings, Usage, \
+                 tắt việc ứng dụng khác dùng credit, rồi thêm --credits-off",
+            );
+        }
+        if chatgpt {
+            attempt.set("credit_policy", json!("user_observed: đã tắt"));
+        }
+        let guard = Guard::new(paths, dir, profile)?;
+        guard.prepare()?;
+        guard.verify(&mut attempt)?;
+        Ok(guard)
+    })();
+    let started = ready.and_then(|guard| {
+        if chatgpt {
+            eprintln!(
+                "Lưu ý [AUTH_PLAN_UNSUPPORTED với Free]: OpenCode ghi luồng này cần Plus/Pro, người dùng Free báo lỗi 400.\n\
+                 Đây là Responses API dùng hạn mức gói, không phải phiên ChatGPT Web. Phí: UNKNOWN."
+            );
+        }
+        guard.command(&guard.opencode, Purpose::Session, chatgpt).args(args).arg("--standalone").spawn().map_err(io("opencode"))
+    });
+    let mut child = match started {
+        Ok(child) => child,
+        Err(e) => {
+            attempt.set("reason", json!({"code": e.code, "message": crate::policy::redact(&e.message)}));
+            attempt.stage("rejected")?;
+            return Err(e);
+        }
+    };
+    // OpenCode is running now; losing the note about it must not take the session down.
+    let _ = attempt.launched(profile);
+    let status = child.wait().map_err(io("opencode"))?;
+    let code = status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1);
+    attempt.set("exit_code", json!(code));
+    let _ = attempt.stage("exited");
+    Ok(code as u8)
+}
+
+fn state(connections: &[Connection]) -> &'static str {
+    match auth::chatgpt_only(connections) {
+        Ok(Login::None) => "not_signed_in",
+        Ok(Login::ChatgptOauth) => "chatgpt_oauth",
+        Err(_) => "rejected",
+    }
+}
+
+/// Reads the sign-ins of one ntl profile. A profile that was never used is not created just to look at it.
+fn inspect(guard: &Guard) -> Res<Vec<Connection>> {
+    if !guard.home().join("data").is_dir() {
+        return Ok(vec![]);
+    }
+    guard.isolated()?;
+    guard.version()?;
+    guard.connections().or_else(|e| {
+        let home = guard.home();
+        err(e.code, format!("{}. Nếu kho đăng nhập này hỏng, đổi tên {} rồi đăng nhập lại", e.message, home.display()))
     })
 }
 
-pub fn open(paths: &Paths, dir: &Path, chatgpt: bool, args: &[String]) -> Res<Value> {
-    check_args(dir, chatgpt, args)?;
-    let Some(opencode) = find_program(paths, "opencode") else {
-        return err("BLOCKED", "không tìm thấy opencode");
-    };
-    let guard = Guard { paths, opencode, dir, chatgpt };
-    guard.prepare()?;
-    let report = guard.verify()?;
-    atomic_write(&report_path(paths), &serde_json::to_vec_pretty(&report).expect("serializable"), 0o600)?;
-    if chatgpt {
-        eprintln!(
-            "Lưu ý [AUTH_PLAN_UNSUPPORTED với Free]: OpenCode ghi luồng này cần Plus/Pro, người dùng Free báo lỗi 400.\n\
-             Đây là Responses API dùng hạn mức gói, không phải phiên ChatGPT Web. Phí: UNKNOWN."
-        );
+pub fn auth_status(paths: &Paths, profile: Profile) -> Res<Value> {
+    let guard = Guard::new(paths, &paths.state, profile)?;
+    let found = inspect(&guard)?;
+    Ok(
+        json!({"profile": profile.name(), "state": state(&found), "connections": found.iter().map(Connection::describe).collect::<Vec<_>>()}),
+    )
+}
+
+pub fn auth_login(paths: &Paths) -> Res<Value> {
+    let guard = Guard::new(paths, &paths.state, Profile::Chatgpt)?;
+    if auth::chatgpt_only(&inspect(&guard)?)? == Login::ChatgptOauth {
+        return Ok(json!({"profile": "chatgpt", "state": "chatgpt_oauth", "changed": false}));
     }
-    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let e = guard.command(&guard.opencode).args(args).arg("--standalone").exec();
-    Err(io("opencode")(e))
+    guard.prepare()?;
+    guard.no_foreign_config()?;
+    let args = ["auth", "login", OPENAI, "--method", SIGN_IN_METHOD, "--standalone"];
+    let done = guard.command(&guard.opencode, Purpose::SignIn, true).args(args).status().map_err(io("opencode"))?;
+    let after = inspect(&guard)?;
+    if !done.success() || auth::chatgpt_only(&after)? != Login::ChatgptOauth {
+        return err("BLOCKED", "chưa đăng nhập được. Không có phiên nào được mở");
+    }
+    evidence::account_changed(paths)?;
+    Ok(json!({"profile": "chatgpt", "state": state(&after), "changed": true}))
+}
+
+/// Removes exactly one stored sign-in of an ntl profile, after `confirm` agreed to it.
+pub fn auth_logout(
+    paths: &Paths,
+    profile: Profile,
+    credential: Option<&str>,
+    dry_run: bool,
+    confirm: impl FnOnce(&str) -> Res<bool>,
+) -> Res<Value> {
+    let guard = Guard::new(paths, &paths.state, profile)?;
+    let found = inspect(&guard)?;
+    let report = |changed: bool, target: Option<&Connection>, left: &[Connection]| {
+        json!({"profile": profile.name(), "dry_run": dry_run, "changed": changed, "target": target.map(Connection::describe),
+            "state": state(left), "connections": left.iter().map(Connection::describe).collect::<Vec<_>>()})
+    };
+    let stored: Vec<&Connection> =
+        found.iter().filter(|c| c.kind != Kind::Env && credential.is_none_or(|id| c.id == id)).collect();
+    let target = match stored[..] {
+        [] => return Ok(report(false, None, &found)),
+        [one] => one,
+        _ => {
+            let list: Vec<String> = stored.iter().map(|c| format!("  {} {} {}", c.id, c.integration, c.kind.name())).collect();
+            return err("NEEDS_CONFIRM", format!("có nhiều đăng nhập, chọn một bằng --credential:\n{}", list.join("\n")));
+        }
+    };
+    if dry_run {
+        return Ok(report(false, Some(target), &found));
+    }
+    let what = format!("Gỡ đăng nhập {} {} khỏi profile {} của ntl", target.integration, target.id, profile.name());
+    if !confirm(&what)? {
+        return err("NEEDS_CONFIRM", format!("{what}: chưa đồng ý, không đổi gì. Thêm --yes để đồng ý"));
+    }
+    let args = ["auth", "logout", &target.integration, &target.id, "--standalone"];
+    // Only a ChatGPT grant has something to revoke at OpenAI. A key is removed without a network.
+    let mut c = if target.kind == Kind::Oauth && target.integration == OPENAI {
+        guard.no_foreign_config()?;
+        guard.command(&guard.opencode, Purpose::SignIn, true)
+    } else {
+        guard.command(&guard.opencode, Purpose::Inspect, false)
+    };
+    c.args(args);
+    let ran = capture(c);
+    let left = inspect(&guard)?;
+    if left.contains(target) {
+        let why = ran.err().unwrap_or("không xóa");
+        return err("BLOCKED", format!("opencode auth logout {why}, đăng nhập vẫn còn. Profile: {}", guard.home().display()));
+    }
+    evidence::account_changed(paths)?;
+    Ok(report(true, Some(target), &left))
 }

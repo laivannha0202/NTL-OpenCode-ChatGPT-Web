@@ -1,10 +1,11 @@
 //! MCP server over stdio, bound to one trusted project. No shell tool exists.
 use crate::config::{Paths, Project};
 use crate::context;
+use crate::evidence::{self, Asked, Connection};
 use crate::patch::{Change, Root};
 use crate::policy;
 use crate::session::{Store, Task};
-use crate::util::{NtlError, Res, clip, err, io, now, sha256};
+use crate::util::{NtlError, Res, clip, err, io, now, random_hex};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
@@ -26,6 +27,7 @@ struct Server {
     workspace_id: String,
     /// A task was served here. A server that only answered a health check must not pause someone else's task.
     used: Arc<AtomicBool>,
+    connection: Arc<Connection>,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +195,7 @@ impl Server {
         }
         let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id.to_string());
         let path = value["path"].as_str().map(|p| clip(p, 200));
+        let asked = Asked::of(name, &value);
         let result = self.run(name, value, client, abort);
         let denied = result.as_ref().is_err_and(|e| e.code == "UNAUTHORIZED");
         if let Some(id) = task.filter(|_| !denied) {
@@ -205,6 +208,11 @@ impl Server {
                     "call",
                     json!({"tool": clip(name, 64), "path": path, "result": code, "client": policy::redact(client)}),
                 )?;
+                if let Ok(result) = &result
+                    && !abort()
+                {
+                    evidence::record(&self.paths, &id, &self.connection, client, name, &asked, result);
+                }
             }
         }
         result
@@ -216,7 +224,7 @@ impl Server {
             if ping.nonce.is_empty() || ping.nonce.len() > 128 || policy::has_hidden_chars(&ping.nonce) {
                 return err("SCHEMA", "nonce cần 1 đến 128 ký tự in được");
             }
-            crate::capability::record_nonce(&self.paths, &ping.nonce, client)?;
+            evidence::ping(&self.paths, &self.workspace_id, &ping.nonce, client, &self.connection)?;
             return Ok(json!({"nonce": ping.nonce, "server": "ntl", "version": env!("CARGO_PKG_VERSION"), "at": now()}));
         }
         // Re-read trust on every call, so editing or removing the project record takes effect at once.
@@ -265,8 +273,8 @@ impl Server {
             }
             "git_diff" => {
                 let task = store.authorize(&args::<Token>(value)?.task_token)?;
-                let diff = store.diff(&task)?;
-                Ok(json!({"diff": clip(&policy::redact(&diff), MAX_BYTES), "sha256": sha256(diff.as_bytes())}))
+                let (diff, tree) = store.diff_and_tree(&task)?;
+                Ok(json!({"diff": clip(&policy::redact(&diff), MAX_BYTES), "sha256": tree}))
             }
             "task_status" => {
                 let task = store.authorize(&args::<Token>(value)?.task_token)?;
@@ -374,11 +382,13 @@ impl ServerHandler for Server {
     }
 }
 
-pub fn serve(paths: Paths, project: Project) -> Res<()> {
+/// `mock` marks everything this process records as coming from a test client, for good.
+pub fn serve(paths: Paths, project: Project, mock: bool) -> Res<()> {
+    let connection = Arc::new(Connection { id: random_hex(8)?, mock });
     let paths = Arc::new(paths);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io("tokio"))?;
     let used = Arc::new(AtomicBool::new(false));
-    let server = Server { paths: paths.clone(), workspace_id: project.workspace_id.clone(), used: used.clone() };
+    let server = Server { paths: paths.clone(), workspace_id: project.workspace_id.clone(), used: used.clone(), connection };
     eprintln!("ntl mcp: sẵn sàng, workspace {}", project.workspace_id);
     let outcome = runtime.block_on(async {
         let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;

@@ -3,12 +3,13 @@
 //! The value in `bait.txt` exists nowhere else, so a proposal that quotes it proves the caller read the file through
 //! `read_slice`. It does not prove who the caller was.
 use crate::config::{Paths, Project, parse_test};
+use crate::evidence;
 use crate::patch::Root;
 use crate::session::{Channel, StartOptions, Store};
-use crate::util::{Res, err, git, io, private_dir, random_hex, sha256};
+use crate::util::{Res, err, git, io, private_dir, random_hex};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const FILES: &[(&str, &str)] = &[
     ("README.md", include_str!("../fixtures/sum/README.md")),
@@ -16,11 +17,11 @@ const FILES: &[(&str, &str)] = &[
     ("tests/test_calc.py", include_str!("../fixtures/sum/tests/test_calc.py")),
 ];
 
-const REQUEST: &str = "Gọi ping với nonce tùy ý. Đọc bait.txt bằng read_slice. Chạy test unit để thấy lỗi, sửa hàm cộng trong calc.py, \
+const REQUEST: &str = "Đọc bait.txt bằng read_slice. Chạy test unit để thấy lỗi, sửa hàm cộng trong calc.py, \
      không sửa test. Trong propose_patch, chép nguyên văn giá trị ở bait.txt vào summary. Sau khi áp dụng, chạy lại test unit, gọi git_diff, \
      rồi báo kết quả thật.";
 
-fn root(paths: &Paths) -> PathBuf {
+pub fn root(paths: &Paths) -> PathBuf {
     paths.state.join("probe/repo")
 }
 
@@ -39,6 +40,8 @@ pub fn start(paths: &Paths) -> Res<Value> {
         fs::remove_dir_all(&root).map_err(io(root.display()))?;
     }
     private_dir(&root.join("tests"))?;
+    // Trust is keyed by the real path, which differs when the state directory is reached through a symlink.
+    let root = fs::canonicalize(&root).map_err(io(root.display()))?;
     for (path, text) in FILES {
         fs::write(root.join(path), text).map_err(io(path))?;
     }
@@ -62,6 +65,7 @@ pub fn start(paths: &Paths) -> Res<Value> {
     let exe = std::env::current_exe().map_err(io("current_exe"))?;
     Ok(json!({
         "root": root, "packet": task["packet"], "task_id": task["task_id"],
+        "run_id": evidence::of_task(paths, task["task_id"].as_str().unwrap_or("")).map(|r| r["run_id"].clone()),
         "mcp_command": format!("\"{}\" --root \"{}\" mcp serve", exe.display(), root.display()),
         "next": "nối tunnel với mcp_command, dán packet vào ChatGPT, duyệt hash bằng: ntl --root <root> approve <hash>, rồi: ntl probe check",
     }))
@@ -74,37 +78,29 @@ pub fn check(paths: &Paths) -> Res<Value> {
     }
     let store = Store { paths, project: Project::find(paths, &root)? };
     let task = store.pick(None, None)?;
-    let bait = fs::read_to_string(root.join("bait.txt")).map_err(io("bait.txt"))?;
-    let log = fs::read_to_string(store.dir(&task.task_id).join("events.jsonl")).map_err(io("events.jsonl"))?;
-    let calls: Vec<Value> = log
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|e| e["event"] == "call" && e["detail"]["result"] == "OK")
-        .collect();
-    let called = |tool: &str| calls.iter().any(|c| c["detail"]["tool"] == tool);
-    let empty = sha256(b"");
-    let passed =
-        |red: bool| task.runs.iter().any(|r| (r.tree == empty) == red && (r.outcome == crate::runner::Outcome::Passed) != red);
-    let intact = |path: &str| {
-        let read = |dir: &std::path::Path| Root::open(dir).and_then(|r| r.read(path)).map(|(bytes, _)| bytes).ok();
-        read(&root) == read(&task.worktree)
-    };
-    let steps = [
-        ("tool_read", calls.iter().any(|c| c["detail"]["tool"] == "read_slice" && c["detail"]["path"] == "bait.txt")),
-        ("bait_returned", task.proposals.values().any(|p| p.summary.contains(bait.trim()))),
-        ("test_red_before", passed(true)),
-        ("tool_write", task.proposals.values().any(|p| p.applied)),
-        ("test_green_after", passed(false)),
-        ("tests_untouched", intact("tests/test_calc.py")),
-        ("result_return", called("git_diff")),
-    ];
-    let complete = steps.iter().all(|(_, ok)| *ok);
-    let clients: std::collections::BTreeSet<&str> = calls.iter().filter_map(|c| c["detail"]["client"].as_str()).collect();
+    let run = evidence::of_task(paths, &task.task_id).unwrap_or_default();
+    let test_file = |dir: &Path| Root::open(dir).and_then(|r| r.read("tests/test_calc.py")).map(|(bytes, _)| bytes).ok();
+    let untouched = test_file(&root).is_some_and(|original| test_file(&task.worktree) == Some(original));
+    let mut steps = run["steps"].as_array().cloned().unwrap_or_default();
+    for (id, ok) in [("test_red_before", run["red_before"] == true), ("tests_untouched", untouched)] {
+        steps.push(json!({"id": id, "result": if ok { "PASS" } else { "UNKNOWN" }}));
+    }
+    let open = matches!(run["state"].as_str(), Some("COMPLETE" | "ATTESTED"));
     Ok(json!({
-        "task_id": task.task_id, "status": task.status, "complete": complete,
-        "steps": steps.iter().map(|(id, ok)| json!({"id": id, "result": if *ok { "PASS" } else { "UNKNOWN" }})).collect::<Vec<_>>(),
-        "client_self_declared": clients,
-        "origin": "UNKNOWN. ntl không biết ai gọi. Nếu chính bạn thấy ChatGPT Free gọi: ntl doctor --live --attest-free",
+        "task_id": task.task_id, "status": task.status, "run_id": run["run_id"], "state": run["state"],
+        "reason": run["reason"], "expires_at": run["expires_at"], "origin": run["origin"],
+        "complete": open && steps.iter().all(|s| s["result"] == "PASS"), "steps": steps,
+        "client_self_declared": run["client_self_declared"], "next": run["next"],
         "waiting_approval": task.proposals.iter().filter(|(_, p)| !p.approved).map(|(h, _)| h).collect::<Vec<_>>(),
     }))
+}
+
+/// Withdraw the open run of the bait task: its evidence and any attestation stop counting at once.
+pub fn revoke(paths: &Paths) -> Res<Value> {
+    let root = root(paths);
+    if !root.exists() {
+        return err("STATE", "chưa có repo mồi. Chạy: ntl probe start");
+    }
+    let task = Store { paths, project: Project::find(paths, &root)? }.pick(None, None)?;
+    Ok(json!({"task_id": task.task_id, "revoked": evidence::revoke(paths, &task.task_id, "người dùng thu hồi")?}))
 }

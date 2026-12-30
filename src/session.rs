@@ -1,10 +1,12 @@
 //! Task state machine. A task is one request bound to one project, one base commit and one worktree.
 use crate::config::{Paths, Project, WebMode};
 use crate::context;
+use crate::evidence;
 use crate::guard;
 use crate::modes;
 use crate::patch::{self, Change, Planned, Root};
 use crate::policy;
+use crate::probe;
 use crate::runner::{self, Outcome, TestRun};
 use crate::util::{Res, atomic_write, clip, err, git, git_text, io, now, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
@@ -380,7 +382,13 @@ impl Store<'_> {
                 task.token_sha256 = Some(sha256(secret.as_bytes()));
                 task.token_deadline = Some(now() + TOKEN_TTL_S);
                 let _ = fs::remove_file(self.calls_path(&task.task_id));
-                context::mcp_prompt(self, task, &requests, &format!("{}.{secret}", task.task_id))?
+                let kind = if fs::canonicalize(probe::root(self.paths)).is_ok_and(|root| root == self.project.root) {
+                    evidence::Kind::Verification
+                } else {
+                    evidence::Kind::Product
+                };
+                let nonce = evidence::issue(self.paths, &self.project.workspace_id, &task.task_id, task.generation, kind)?;
+                context::mcp_prompt(self, task, &requests, &format!("{}.{secret}", task.task_id), &nonce)?
             }
         };
         // A new message proves nothing about the mode the previous one ran in.
@@ -688,7 +696,12 @@ impl Store<'_> {
     }
 
     pub fn diff(&self, task: &Task) -> Res<String> {
-        Ok(String::from_utf8_lossy(&self.raw_diff(task)?).into_owned())
+        Ok(self.diff_and_tree(task)?.0)
+    }
+
+    pub fn diff_and_tree(&self, task: &Task) -> Res<(String, String)> {
+        let raw = self.raw_diff(task)?;
+        Ok((String::from_utf8_lossy(&raw).into_owned(), sha256(&raw)))
     }
 
     /// Run one test, or every allowlisted test, on a disposable copy of the worktree. The cancel flag ends the task;
@@ -806,6 +819,7 @@ impl Store<'_> {
         task.token_sha256 = None;
         task.reason = "người dùng đã hủy".into();
         self.set(task, Status::Paused)?;
+        evidence::revoke(self.paths, &task.task_id, "task đã bị hủy")?;
         self.log(&task.task_id, "cancelled", json!({"generation": task.generation}))
     }
 
@@ -933,6 +947,7 @@ impl Store<'_> {
         task.proposals.get_mut(hash).expect("found above").approved = true;
         self.set(&mut task, Status::Running)?;
         self.log(&task.task_id, "approved", json!({"patch_sha256": hash}))?;
+        evidence::approved(self.paths, &task.task_id, hash);
         Ok(json!({"task_id": task.task_id, "approved": hash}))
     }
 
@@ -1026,6 +1041,8 @@ impl Store<'_> {
         let planned = patch::plan(&Root::open(&task.worktree)?, &self.project, &proposal.changes)?;
         self.commit(&mut task, &key, patch_sha, &planned)?;
         task.proposals.get_mut(patch_sha).expect("checked above").applied = true;
+        let tree = self.tree(&task)?;
+        task.receipts.get_mut(&key).expect("inserted by commit").result["tree"] = json!(tree);
         self.settle(&mut task)?;
         Ok(task.receipts[&key].result.clone())
     }

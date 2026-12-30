@@ -45,7 +45,17 @@ pub fn io(what: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> NtlErr
 }
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    now_ms() / 1000
+}
+
+pub fn now_ms() -> u64 {
+    let real = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    // Tests move the clock of running processes through a file of seconds. Release builds have no such switch.
+    let shift = std::env::var_os("NTL_CLOCK").filter(|_| cfg!(debug_assertions)).and_then(|f| fs::read_to_string(f).ok());
+    match shift.and_then(|s| s.trim().parse::<i64>().ok()) {
+        Some(seconds) => real.saturating_add_signed(seconds * 1000),
+        None => real,
+    }
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
