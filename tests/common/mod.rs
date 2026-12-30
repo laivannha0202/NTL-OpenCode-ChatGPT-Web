@@ -54,7 +54,9 @@ impl Env {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ntl"));
         c.arg("--json").args(args).current_dir(&self.repo).stdin(Stdio::null());
         c.env("HOME", self.dir.join("home")).env("NTL_CLOCK", self.dir.join("clock"));
-        for (k, d) in [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")] {
+        for (k, d) in
+            [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data")]
+        {
             c.env(k, self.dir.join(d));
         }
         c

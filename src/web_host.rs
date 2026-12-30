@@ -224,6 +224,9 @@ impl Host {
             return Err(refuse("400 Bad Request", "không có yêu cầu mới của người dùng"));
         };
         let text = text_of(&last["content"])?;
+        if is_summary(&text) {
+            return Err(refuse("400 Bad Request", "ntl không tóm tắt phiên: đoạn chat ChatGPT giữ toàn bộ nội dung trước đó"));
+        }
         check_attachments(&text)?;
         let project = Project::find(&self.paths, &self.root)?;
         let mut link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
@@ -343,6 +346,14 @@ fn starter(link: &Link, code: &str) -> String {
     )
 }
 
+/// `/compact` looks like a turn, tools and all, except for the prompt OpenCode writes itself. Automatic compaction is
+/// off, so in a version with another prompt this only costs the user who types `/compact` one message.
+fn is_summary(text: &str) -> bool {
+    ["You MUST use this format for your response", "did not fill in the required summary template"]
+        .iter()
+        .any(|p| text.contains(p))
+}
+
 /// Requests OpenCode makes for itself. Answered here, because each would cost the user a ChatGPT message.
 fn housekeeping(body: &Value) -> String {
     let last = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| text_of(&m["content"]).ok()).unwrap_or_default();
@@ -410,6 +421,60 @@ impl<'a> Reply<'a> {
 mod tests {
     use super::*;
 
+    /// Sends one raw request to a bridge that has no trusted project behind it.
+    fn ask(change: impl FnOnce(String) -> String, body: &Value) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = std::env::temp_dir().join(format!("ntl-host-{}-{port}", std::process::id()));
+        let at = |name: &str| dir.join(name).join("ntl");
+        let paths =
+            Paths { config: at("c"), state: at("s"), cache: at("h"), data: at("d"), opencode: dir.join("o"), home: dir.clone() };
+        paths.ensure().unwrap();
+        let host = Host { paths, root: dir.clone(), token: "right".into(), port, modes: vec![WebMode::Auto], batch: false };
+        let server = std::thread::spawn(move || host.serve(listener.accept().unwrap().0));
+        let body = body.to_string();
+        let head = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer right\r\n\
+             x-opencode-session: ses_a\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all((change(head) + &body).as_bytes()).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        answer
+    }
+
+    #[test]
+    fn only_opencode_itself_gets_an_answer_and_no_failure_invites_a_repeat() {
+        let title = json!({"model": "auto", "messages": [{"role": "user", "content": "<message>\nChào\n</message>"}]});
+        let turn = json!({"model": "auto", "tools": [{}], "messages": [{"role": "user", "content": "x"}]});
+        let swap = |from: &'static str, to: &'static str| move |head: String| head.replacen(from, to, 1);
+        let good = ask(|h| h, &title);
+        assert!(good.starts_with("HTTP/1.1 200") && good.contains("Chào") && good.ends_with("data: [DONE]\n\n"), "{good}");
+        for (change, status) in [
+            (swap("Bearer right", "Bearer wrong"), "401"),
+            (swap("Authorization: Bearer right\r\n", ""), "401"),
+            (swap("Host: 127.0.0.1", "Host: evil.example"), "403"),
+            (swap("Host: ", "Origin: https://chatgpt.com\r\nHost: "), "403"),
+            (swap("POST /v1/chat/completions", "GET /v1/models"), "404"),
+            (swap("Content-Length: ", "Content-Length: 99999999"), "413"),
+            (swap("x-opencode-session", "x-opencode-parent-session-id: ses_b\r\nx-opencode-session"), "400"),
+        ] {
+            let answer = ask(change, &title);
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{status}: {answer}");
+        }
+        // Refused before any stream begins. OpenCode shows a 400 and does not send the request again.
+        let mut other = turn.clone();
+        other["model"] = json!("think");
+        for body in [&turn, &other] {
+            let answer = ask(|h| h, body);
+            assert!(answer.starts_with("HTTP/1.1 400 ") && answer.contains("\"message\""), "{answer}");
+        }
+    }
+
     #[test]
     fn titles_are_made_here_and_attached_secrets_are_refused() {
         let ask = |text: &str| json!({"messages": [{"role": "user", "content": text}]});
@@ -417,6 +482,10 @@ mod tests {
             "Here is the first message of the conversation:\n\n<message>\nSửa lỗi cộng\n</message>\n\nReply with only the title.";
         assert_eq!(housekeeping(&ask(title)), "Sửa lỗi cộng");
         assert!(housekeeping(&ask("Summarize the conversation")).starts_with("ntl không tóm tắt"));
+        assert!(
+            is_summary("You MUST summarize.\n\nYou MUST use this format for your response (you may omit")
+                && !is_summary("Tóm tắt giúp tôi")
+        );
         assert!(check_attachments("xem <file name=\"src/a.rs\">\nx\n</file>").is_ok());
         for bad in [".env", "/home/x/.ssh/id_ed25519", "config/.env.local"] {
             let e = check_attachments(&format!("a <file name=\"a.rs\"></file> <file name=\"{bad}\">\nx\n</file>")).unwrap_err();

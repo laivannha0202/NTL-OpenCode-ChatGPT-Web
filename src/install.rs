@@ -100,6 +100,10 @@ pub fn install(paths: &Paths, dry_run: bool) -> Res<Value> {
 
 /// Removes only files whose bytes are still ours. `purge` also removes state, config and task worktrees.
 pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
+    if purge && !dry_run {
+        // Its key lives in the directory that is about to go, and it would keep serving a deleted state.
+        crate::tunnel::stop(paths)?;
+    }
     let mut manifest = load(paths);
     let mut actions = vec![];
     for (path, want) in manifest.files.clone() {
@@ -141,7 +145,11 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
             }
         }
     }
-    Ok(
-        json!({"dry_run": dry_run, "purge": purge, "files": actions, "kept": if purge { json!(null) } else { json!([paths.state, paths.config]) }}),
-    )
+    // A ChatGPT sign-in is never removed as a side effect; `ntl browser forget` does that.
+    let browser = crate::browser::profile(paths);
+    let mut kept = if purge { vec![] } else { vec![&paths.state, &paths.config] };
+    if browser.exists() {
+        kept.push(&browser);
+    }
+    Ok(json!({"dry_run": dry_run, "purge": purge, "files": actions, "kept": kept}))
 }
