@@ -25,6 +25,7 @@ HOME, REPO, OTHER = WORK / "home", WORK / "repo", WORK / "other"
 ENV = {"PATH": f"{pathlib.Path(OPENCODE).parent}:/usr/bin:/bin", "HOME": str(HOME), "LANG": "C.UTF-8", "TERM": "xterm-256color"}
 FIX = '@@ -5,2 +5,2 @@\n     """Trả về a + b."""\n-    return a + abs(b)\n+    return a + b\n'
 OPEN = [NTL, "open", "--web", "--no-browser", "--trial", "auto"]
+START = {}
 
 # Phía host của MCP Apps, chỉ đủ cho thẻ. Tin bị từ chối khi máy chủ thử trả 403.
 HOST = """<!doctype html><meta charset=utf-8><body><script>
@@ -199,9 +200,11 @@ def fix(mcp, repo, task, nonce):
 
 def tui(host):
     mcp = host.mcp
+    began = time.time()
     term = Terminal([*OPEN, "--yes"], REPO, ENV)
     try:
         ok(term.wait("Ask anything", 60), "TUI mở với --web", "\n" + term.screen())
+        START["OpenCode qua ntl open --web"] = round(time.time() - began, 2)
         term.pump(3)
         term.slash("/models", "GPT Web Free Auto [THỬ, MODE_UNVERIFIED]", "/models có đúng chế độ đang thử, ghi rõ chưa xác minh")
         ok(not re.search(r"Think|evil|Zen", term.screen()), "/models không có Think hay provider của dự án", term.screen())
@@ -212,8 +215,10 @@ def tui(host):
         ok(until(lambda: term.pump(0.2) or code_on(term.screen()), 40), "OpenCode chỉ cách nối đoạn chat", "\n" + term.screen())
         chat = Chat(host, code_on(term.screen())[1])
         ok(chat.opened["_meta"]["ntl/card"] not in json.dumps([chat.opened["structuredContent"], chat.opened["content"]]), "mã của thẻ chỉ nằm trong _meta", chat.opened)
+        began = time.time()
         chat.show()
         text, task, turn, nonce = chat.receive()
+        START["trình duyệt, tới khi thẻ gửi được"] = round(time.time() - began, 2)
         ok("Sửa lỗi hàm cộng" in text, "thẻ trong trình duyệt thật gửi đúng yêu cầu gõ ở OpenCode", text)
         ok("return a + b" in fix(mcp, REPO, task, nonce), "diff thật qua MCP")
         first = f"ket-qua-{secrets.token_hex(4)}"
@@ -245,6 +250,12 @@ def tui(host):
         mcp.call("submit_reply", turn_token=turn3, text="Sau-khi-bam")
         ok(term.wait("Sau-khi-bam", 30) and chat.messages.empty(), "bấm một lần gửi đúng một lần", "\n" + term.screen())
 
+        # Tóm tắt phiên là việc của OpenCode, không được tốn lượt ChatGPT.
+        term.slash("/compact", "ntl không tóm tắt", "/compact được trả lời tại chỗ")
+        ok(chat.messages.empty(), "/compact không gửi gì tới đoạn chat")
+        if os.environ.get("NTL_BENCH_OUT"):
+            measure()
+
         # Hủy giữa lúc test đang chạy.
         ntl("init", "--test", "slow=sleep 61235")
         ask(term, "Chạy test chậm")
@@ -271,6 +282,29 @@ def tui(host):
     finally:
         term.close()
     return chat
+
+
+def measure(seconds=15):
+    """RSS và CPU lúc rảnh, thẻ đang mở. Tính cả cây tiến trình của trình duyệt và OpenCode."""
+    groups = {"ntl web-host": b"\0web-host\0", "ntl mcp serve --web": b"\0mcp\0serve\0--web", "trình duyệt, một trang": str(WORK / "browser-").encode(), "OpenCode": OPENCODE.encode()}
+    found = {name: [] for name in groups}
+    for path in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            line = path.joinpath("cmdline").read_bytes()
+        except OSError:
+            continue
+        name = next((n for n, needle in groups.items() if needle in line and not line.startswith((b"/usr/bin/bwrap", b"bwrap"))), None)
+        if name:
+            found[name].append(path)
+    ticks = lambda p: sum(map(int, (p / "stat").read_text().rsplit(")", 1)[1].split()[11:13]))
+    pss = lambda p: next(int(l.split()[1]) for l in (p / "smaps_rollup").read_text().splitlines() if l.startswith("Pss:"))
+    before = {n: sum(map(ticks, ps)) for n, ps in found.items()}
+    time.sleep(seconds)
+    rows = {n: {"processes": len(ps), "pss_mib": round(sum(map(pss, ps)) / 1024, 1),
+                "cpu_percent": round((sum(map(ticks, ps)) - before[n]) / os.sysconf("SC_CLK_TCK") / seconds * 100, 2)} for n, ps in found.items()}
+    rows = {"idle": rows, "start_s": START}
+    pathlib.Path(os.environ["NTL_BENCH_OUT"]).write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n")
+    print(json.dumps(rows, ensure_ascii=False))
 
 
 def two_projects(host):

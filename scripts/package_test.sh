@@ -56,6 +56,11 @@ echo "// tôi sửa" >> "$plugin"
 [ -f "$plugin" ] && [ ! -e "$bin" ]; echo "PASS gỡ giữ lại tệp người dùng đã sửa"
 rm "$plugin"
 ./ntl install >/dev/null
-"$bin" uninstall --purge >/dev/null
+mkdir -p "$HOME/.local/share/ntl/browser/chatgpt"; touch "$HOME/.local/share/ntl/browser/chatgpt/đăng nhập"
+"$bin" uninstall --purge | grep -q 'browser/chatgpt'
+[ -f "$HOME/.local/share/ntl/browser/chatgpt/đăng nhập" ]; echo "PASS gỡ sạch vẫn giữ đăng nhập trình duyệt"
+./ntl browser forget --yes >/dev/null
+[ ! -e "$HOME/.local/share/ntl/browser/chatgpt" ]; echo "PASS browser forget xóa đăng nhập khi được yêu cầu"
+./ntl uninstall --purge >/dev/null
 find "$HOME" -depth -type d -empty -delete
 [ "$before" = "$(cd "$HOME" && find . -type f -exec sha256sum {} + | sort)" ]; echo "PASS gỡ sạch, cấu hình có sẵn còn nguyên"

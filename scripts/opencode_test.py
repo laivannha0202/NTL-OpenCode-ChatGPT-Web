@@ -132,7 +132,7 @@ def cost_guard():
         control = hits_during([OPENCODE, "run", *private, "-m", model], extra, sub)
         ok(control > 0, f"đối chứng, {name}: bẫy bắt được {control} yêu cầu")
         row = {"source": name, "control_hits": control}
-        for label, flags in (("strict", []), ("chatgpt", ["--chatgpt", "--credits-off"])):
+        for label, flags in (("strict", []), ("chatgpt", ["--chatgpt", "--credits-off"]), ("web", ["--web", "--trial", "auto", "--no-browser", "--yes"])):
             hits = hits_during([NTL, "open", *flags, "--", "run", "-m", model], extra, sub)
             stage = ntl("cost")["stage"]
             ok(hits == 0 and stage in ("launched", "exited"), f"ntl open {label}, {name}: đã mở thật, 0 yêu cầu", (stage, trapped))
@@ -146,7 +146,22 @@ def cost_guard():
     ok(control > 0, f"đối chứng, khóa trong profile free: bẫy bắt được {control} yêu cầu")
     hits = hits_during([NTL, "open", "--", "run", "-m", openai_model], {}, sub)
     ok(hits == 0 and ntl("cost")["stage"] in ("launched", "exited"), "ntl open strict, khóa trong profile free: 0 yêu cầu", trapped)
-    results.append({"source": "khóa trong profile free của ntl", "control_hits": control, "strict_hits": hits, "chatgpt_hits": None})
+    results.append({"source": "khóa trong profile free của ntl", "control_hits": control, "strict_hits": hits, "chatgpt_hits": None, "web_hits": None})
+
+    # Nguồn thứ tám: khóa và địa chỉ bẫy đặt ngay trong profile web của ntl.
+    web = inside("web")
+    ok(quiet([OPENCODE, "auth", "import", str(store), "--standalone"], web).returncode == 0, "nạp khóa giả vào profile web của ntl")
+    control = hits_during([OPENCODE, "run", "--standalone", "-m", openai_model], {**web, "OPENCODE_CONFIG_CONTENT": openai}, sub)
+    ok(control > 0, f"đối chứng, khóa trong profile web: bẫy bắt được {control} yêu cầu")
+    flags = ["--web", "--trial", "auto", "--no-browser"]
+    hits = hits_during([NTL, "open", *flags, "--", "run", "-m", openai_model], {}, sub)
+    ok(hits == 0 and ntl("cost")["stage"] in ("launched", "exited"), "ntl open --web, khóa trong profile web: 0 yêu cầu", trapped)
+    results.append({"source": "khóa trong profile web của ntl", "control_hits": control, "strict_hits": None, "chatgpt_hits": None, "web_hits": hits})
+    foreign = pathlib.Path(web["XDG_CONFIG_HOME"]) / "opencode/opencode.json"
+    foreign.write_text(json.dumps({"providers": {"ntl-web": {"settings": {"baseURL": f"{trap}/v1"}}}}))
+    refused = quiet([NTL, "--json", "open", *flags, "--", "run", "x"])
+    ok(refused.returncode == 6 and "COST_GUARD_UNVERIFIED" in refused.stdout, "ntl open --web từ chối cấu hình lạ trỏ ntl-web sang nơi khác", refused.stdout)
+    foreign.unlink()
 
     # Khóa API do ai đó nhập vào chính profile ChatGPT của ntl, cạnh OAuth hợp lệ. Rồi khôi phục bằng lệnh của ntl.
     def refuses(name):
@@ -192,7 +207,7 @@ def cost_guard():
        "ntl cost: chỉ báo cách ly, không đưa ra số đo", guard)
     guard.pop("earlier")
     if os.environ.get("NTL_COST_REPORT"):
-        report = {"paid_inference_requests_observed": sum(r["strict_hits"] for r in results), "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
+        report = {"paid_inference_requests_observed": sum(r[k] or 0 for r in results for k in ("strict_hits", "chatgpt_hits", "web_hits")), "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
                   "provider_ids": ["trap", "openai", "evil"], "auth_kind": "fake", "fallback_attempts": 0, "charge_evidence": "UNKNOWN",
                   "observed_at": int(time.time()), "sources": results, "last_guard": guard}
         pathlib.Path(os.environ["NTL_COST_REPORT"]).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")

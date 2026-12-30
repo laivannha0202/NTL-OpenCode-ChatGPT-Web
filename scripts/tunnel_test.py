@@ -209,10 +209,19 @@ def managed(plane):
     ok(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0 and KEY.encode() not in shown and "khớp bản phát hành" in shown.decode(), "ntl tunnel setup: khóa không hiện, checksum đúng", shown.decode())
     key = HOME / ".config/ntl/tunnel.key"
     ok(key.read_text() == KEY and key.stat().st_mode & 0o777 == 0o600, "khóa chỉ nằm trong một tệp 0600")
+    began = time.time()
     started = ntl("tunnel", "start", "--mock")
+    ready = time.time() - began
     ok(started.get("ready") is True, "ntl tunnel start: tunnel-client sẵn sàng", (started, (HOME / ".local/state/ntl/tunnel/client.log").read_text()))
     ok(ntl("tunnel", "start")["pid"] == started["pid"], "start lần hai không tạo tiến trình thứ hai")
     process = pathlib.Path(f"/proc/{started['pid']}")
+    if os.environ.get("NTL_BENCH_OUT"):
+        ticks = lambda: sum(map(int, (process / "stat").read_text().rsplit(")", 1)[1].split()[11:13]))
+        before = ticks()
+        time.sleep(15)
+        pss = next(int(l.split()[1]) for l in (process / "smaps_rollup").read_text().splitlines() if l.startswith("Pss:"))
+        row = {"start_s": round(ready, 2), "pss_mib": round(pss / 1024, 1), "cpu_percent": round((ticks() - before) / os.sysconf("SC_CLK_TCK") / 15 * 100, 2)}
+        pathlib.Path(os.environ["NTL_BENCH_OUT"]).write_text(json.dumps(row) + "\n")
     ok(KEY.encode() not in process.joinpath("cmdline").read_bytes() + process.joinpath("environ").read_bytes(), "khóa không nằm trong argv hay môi trường")
     try:
         plane.handshake()
