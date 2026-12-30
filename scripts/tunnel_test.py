@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""tunnel-client thật của OpenAI nối ntl với một control plane giả trên localhost. Không có OpenAI, không có mạng ngoài.
+
+Chứng minh đường stdio, đường dẫn có dấu cách, mất kết quả sau khi ghi và chết giữa lúc test. Không chứng minh tunnel thật.
+Dùng: TUNNEL_CLIENT=/đường/dẫn/tunnel-client scripts/tunnel_test.py [ntl]
+"""
+import http.server, json, os, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/release/ntl").resolve())
+CLIENT = os.environ.get("TUNNEL_CLIENT") or shutil.which("tunnel-client")
+if not CLIENT:
+    print("SKIPPED chưa có tunnel-client. Xem docs/tunnel.vi.md")
+    raise SystemExit(0)
+CLIENT = str(pathlib.Path(CLIENT).resolve())
+if os.environ.get("NTL_INNER") != "1":
+    os.environ["NTL_INNER"] = "1"
+    os.execvp("bwrap", ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
+                        "--proc", "/proc", "--", sys.executable, __file__, NTL])
+
+TUNNEL = "tunnel_0123456789abcdef0123456789abcdef"
+KEY = "sk-fake-runtime-key-0123456789"
+WORK = pathlib.Path(tempfile.mkdtemp(prefix="ntl tunnel "))  # dấu cách là cố ý
+HOME, REPO = WORK / "home", WORK / "repo có dấu cách"
+ENV = {"PATH": f"{pathlib.Path(CLIENT).parent}:/usr/bin:/bin", "HOME": str(HOME), "LANG": "C.UTF-8", "CONTROL_PLANE_API_KEY": KEY}
+
+
+def ok(condition, name, detail=""):
+    print(("PASS " if condition else "FAIL ") + name + ("" if condition else f": {detail}"), flush=True)
+    if not condition:
+        raise SystemExit(1)
+
+
+class Plane:
+    """Phần control plane mà docs/protocol.md của tunnel-client mô tả: poll và response."""
+
+    def __init__(self):
+        self.commands, self.answers = queue.Queue(), {}
+        self.arrived = threading.Condition()
+        self.refuse = False
+        self.lose = set()
+        self.polls = 0
+        plane = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def reply(self, code, body=None):
+                data = b"" if body is None else json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("X-Tunnel-Shard-Token", "shard")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if plane.refuse or self.headers.get("Authorization") != f"Bearer {KEY}":
+                    return self.reply(403, {"error": {"message": "Tunnels Use required"}})
+                if "/poll" not in self.path:
+                    return self.reply(200, {"id": TUNNEL, "name": "fake"})
+                plane.polls += 1
+                try:
+                    command = plane.commands.get(timeout=0.3)
+                except queue.Empty:
+                    return self.reply(204)
+                self.reply(200, {"commands": [command]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if body["request_id"] in plane.lose:
+                    plane.lose.discard(body["request_id"])
+                    with plane.arrived:
+                        plane.answers[body["request_id"]] = "LOST"
+                        plane.arrived.notify_all()
+                    return self.reply(404, {"error": {"message": "expired"}})
+                if body.get("resp_type") != "jsonrpc_notify":
+                    with plane.arrived:
+                        plane.answers[body["request_id"]] = body
+                        plane.arrived.notify_all()
+                self.reply(200, {})
+
+            def log_message(self, *_):
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, *_):
+                pass  # client bị kill giữa lúc poll là một phần của bài thử
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.count = 0
+
+    def send(self, method, params=None, notify=False):
+        self.count += 1
+        rid = f"req_{self.count}"
+        rpc = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {})}
+        if not notify:
+            rpc["id"] = rid
+        self.commands.put({"request_id": rid, "shard_token": "shard", "command_type": "jsonrpc", "channel": "main",
+                           "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "response_timeout": "120s",
+                           "headers": {"MCP-Protocol-Version": ["2025-06-18"]}, "jsonrpc": rpc})
+        return rid
+
+    def answer(self, rid, seconds=30):
+        with self.arrived:
+            self.arrived.wait_for(lambda: rid in self.answers, seconds)
+        return self.answers.get(rid)
+
+    def handshake(self):
+        """ChatGPT là bên khởi tạo phiên MCP, nên phía giả này cũng làm vậy."""
+        hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake-control-plane", "version": "1"}}
+        got = self.answer(self.send("initialize", hello))
+        self.answer(self.send("notifications/initialized", notify=True))
+        return got
+
+    def call(self, tool, **arguments):
+        got = self.answer(self.send("tools/call", {"name": tool, "arguments": arguments}))
+        return got["resp_json"]["result"]["structuredContent"]
+
+
+def ntl(*args):
+    out = subprocess.run([NTL, "--json", *args], cwd=REPO, env=ENV, capture_output=True, text=True)
+    return json.loads(out.stdout)
+
+
+def client(*args):
+    return subprocess.run([CLIENT, *args], env=ENV, capture_output=True, text=True, timeout=60)
+
+
+def start():
+    log = open(WORK / "client.log", "ab")
+    return subprocess.Popen([CLIENT, "run", "--profile", "ntl", "--health.listen-addr", "127.0.0.1:0"], env=ENV, stdout=log, stderr=log)
+
+
+def kill(process):
+    process.kill()
+    process.wait()
+    time.sleep(0.5)  # để poll dở dang của client đã chết hết hạn, không nuốt lệnh kế tiếp
+
+
+def processes(needle):
+    found = []
+    for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if needle in path.read_bytes():
+                found.append(path)
+        except OSError:
+            pass
+    return found
+
+
+def until(check, seconds=20):
+    end = time.time() + seconds
+    while not check() and time.time() < end:
+        time.sleep(0.05)
+    return check()
+
+
+def main():
+    HOME.mkdir()
+    subprocess.run([HERE / "scripts/fixture.sh", REPO], check=True)
+    ntl("init", "--test", "unit=python3 -m unittest discover -s tests -v", "--test", "slow=sleep 61234")
+    row = lambda: next(c for c in ntl("doctor", "--live")["checks"] if c["id"] == "C.tunnel")
+    ok(row()["result"] == "FAIL", "thiếu profile tunnel: doctor --live báo FAIL", row())
+    plane = Plane()
+    made = client("init", "--sample", "sample_mcp_stdio_local", "--profile", "ntl", "--tunnel-id", TUNNEL,
+                  "--control-plane-base-url", plane.url, "--mcp-command", f'"{NTL}" --root "{REPO}" mcp serve')
+    ok(made.returncode == 0, "tunnel-client init nhận lệnh có dấu cách", made.stderr)
+    profile = "".join(p.read_text() for p in HOME.rglob("*.yaml"))
+    ok(KEY not in profile and "env:CONTROL_PLANE_API_KEY" in profile, "profile chỉ giữ tham chiếu tới khóa", profile)
+    ok(row()["result"] == "PASS", "tunnel-client doctor --profile ntl đạt", client("doctor", "--profile", "ntl", "--explain").stdout)
+
+    plane.refuse = True
+    process = start()
+    time.sleep(3)
+    ok(plane.polls == 0, "control plane từ chối quyền: không nhận được lệnh nào")
+    kill(process)
+    plane.refuse = False
+
+    token = re.search(r"task_token: (\S+)", pathlib.Path(ntl("pack", "--yes", "--channel", "web-mcp", "sửa calc.py")["packet"]).read_text())[1]
+    process = start()
+    try:
+        hello = plane.handshake()
+        ok(hello and hello["resp_json"]["result"]["serverInfo"]["name"] == "ntl", "initialize đi qua tunnel-client", (WORK / "client.log").read_text()[-2000:])
+        tools = plane.answer(plane.send("tools/list"))["resp_json"]["result"]["tools"]
+        ok(len(tools) == 10, "tools/list trả 10 tool", tools)
+        ok(plane.call("run_named_test", task_token=token, request_id="1", test_id="unit")["outcome"] == "failed", "test đỏ thật qua tunnel-client")
+        old = plane.call("read_slice", task_token=token, path="calc.py")["sha256"]
+        diff = '@@ -5,2 +5,2 @@\n     """Trả về a + b."""\n-    return a + abs(b)\n+    return a + b\n'
+        patch = plane.call("propose_patch", task_token=token, request_id="2", summary="abs", changes=[{"path": "calc.py", "old_sha256": old, "diff": diff}])
+        ok(patch["approved"] is False, "bản vá chờ duyệt cục bộ")
+        ntl("approve", patch["patch_sha256"])
+
+        # Ghi xong, kết quả không về tới nơi, client chết. Gửi lại đúng request_id.
+        apply = {"name": "apply_approved_patch", "arguments": {"task_token": token, "request_id": "3", "patch_sha256": patch["patch_sha256"]}}
+        plane.lose.add(f"req_{plane.count + 1}")
+        ok(plane.answer(plane.send("tools/call", apply)) == "LOST", "control plane làm mất kết quả sau khi ghi")
+        kill(process)
+        ok(until(lambda: not processes(b"\0mcp\0serve")), "ntl thoát khi tunnel-client chết")
+        process = start()
+        plane.handshake()
+        again = plane.call("apply_approved_patch", **apply["arguments"])
+        ok(again["replayed"] is True and ntl("status")["round"] == 1, "gửi lại sau khi mất mạng: nhận receipt cũ, chỉ ghi một lần", again)
+        ok(plane.call("run_named_test", task_token=token, request_id="4", test_id="unit")["outcome"] == "passed", "test xanh thật qua tunnel-client")
+        ok("+    return a + b" in plane.call("git_diff", task_token=token)["diff"], "git_diff trả về qua tunnel-client")
+
+        plane.send("tools/call", {"name": "run_named_test", "arguments": {"task_token": token, "request_id": "5", "test_id": "slow"}})
+        running = until(lambda: processes(b"sleep\x0061234"))
+        kill(process)
+        ok(running and until(lambda: not processes(b"sleep\x0061234")), "tunnel-client bị kill giữa lúc test: test dừng theo")
+        ok(KEY not in (WORK / "client.log").read_text() and token not in (WORK / "client.log").read_text(), "log tunnel-client không chứa khóa hay token")
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+try:
+    main()
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)

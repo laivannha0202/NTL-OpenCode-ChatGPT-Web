@@ -2,7 +2,7 @@
 # Chu trình đầy đủ trên repo tạm, phản hồi là fixture cố định, không có AI. Không đụng dự án hay cấu hình thật.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-ntl=${1:-$here/target/release/ntl}
+ntl=$(realpath "${1:-$here/target/release/ntl}")
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export XDG_CONFIG_HOME="$tmp/c" XDG_STATE_HOME="$tmp/s" XDG_CACHE_HOME="$tmp/k"
 "$here/scripts/fixture.sh" "$tmp/repo"; cd "$tmp/repo"
