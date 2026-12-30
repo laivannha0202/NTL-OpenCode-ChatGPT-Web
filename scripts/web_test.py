@@ -4,7 +4,7 @@ và một host giả đóng vai ChatGPT. Mọi bằng chứng mang nhãn mock. K
 
 Dùng: scripts/web_test.py [ntl]        NTL_TEST_BROWSER=/đường/dẫn để chọn trình duyệt
 """
-import http.server, json, os, pathlib, queue, re, secrets, shutil, subprocess, sys, tempfile, threading, time
+import http.server, json, os, pathlib, queue, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time
 from terminal import SHOW, Terminal, ok
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -98,11 +98,13 @@ class Chat:
     def show(self):
         flags = ["--headless=new", f"--user-data-dir={WORK}/browser-{self.id}", "--no-first-run", "--disable-gpu", "--disable-background-networking"]
         self.page = subprocess.Popen([BROWSER, *flags, f"http://127.0.0.1:{self.host.port}/chat/{self.id}"], env={**ENV, "HOME": str(WORK)},
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def hide(self):
-        self.page.terminate()
+        # Trình duyệt thường được gọi qua một script bọc. Giết riêng script thì trình duyệt vẫn sống và thẻ vẫn chạy.
+        os.killpg(self.page.pid, signal.SIGTERM)
         self.page.wait()
+        ok(until(lambda: not alive(f"browser-{self.id}".encode())), "trình duyệt của đoạn chat đã đóng hẳn")
 
     def receive(self, seconds=60):
         text = self.messages.get(timeout=seconds)

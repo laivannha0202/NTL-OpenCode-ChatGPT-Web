@@ -48,7 +48,7 @@ Số lượt ChatGPT thật đã dùng: 0.
 | Bộ | Số kiểm tra | Phạm vi |
 | --- | --- | --- |
 | `cargo test` | 74 | 64 của V4 giữ nguyên, 10 mới cho trình duyệt, relay, cầu nối, tunnel |
-| `scripts/web_test.py` | 53 | OpenCode thật, thẻ trong trình duyệt thật, host giả: gửi, nhận, vá, hỏi tiếp, từ chối, hủy, hai dự án |
+| `scripts/web_test.py` | 57 | OpenCode thật, thẻ trong trình duyệt thật, host giả: gửi, nhận, vá, hỏi tiếp, từ chối, hủy, hai dự án |
 | `scripts/opencode_test.py` | 89 | TUI, dán tay, 8 nguồn khóa bẫy ở ba cách mở. Bẫy nhận 0 yêu cầu |
 | `scripts/tunnel_test.py` | 34 | tunnel-client thật, control plane giả, khóa giả |
 | `scripts/browser_test.py` | 11 | Trình duyệt thật không hiện cửa sổ, trang đăng nhập giả |
