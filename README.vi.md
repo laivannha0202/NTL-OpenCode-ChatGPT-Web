@@ -2,20 +2,33 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## Đọc trước: chưa có “GPT Web Free Auto” và “Think” trong `/models`
+## Đọc trước: “GPT Web Free Auto” và “Think” chỉ hiện sau khi bạn thử thật
 
-Bạn chưa thể chọn model ChatGPT Web Free trong OpenCode, gõ yêu cầu một lần rồi nhận câu trả lời. Chưa có đường chính thức nào đã được kiểm chứng cho việc đó. Tài liệu OpenAI có một hướng đáng thử, nhưng nó cần tài khoản có nút **Add custom MCP server** và không chọn được Auto hay Think. Sign in with ChatGPT là dịch vụ khác: nó dành cho Responses API. Các fork có hai model như vậy đều điều khiển trình duyệt, cách dự án này không dùng. Bằng chứng: [docs/v4-transport.md](docs/v4-transport.md).
+Bản 0.5 có đường gõ một lần trong OpenCode và nhận câu trả lời ngay tại đó: `ntl open --web`. Nó đã chạy trọn với một host giả, **chưa chạy với ChatGPT thật**. Vì vậy `/models` chưa có sẵn hai chế độ này. Mỗi chế độ chỉ được thêm khi một lượt thật của chính nó đã đi và về trên tài khoản của bạn.
+
+Đường này cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT và không chọn được chế độ thay bạn. Cách hoạt động và phần còn phải thử: [docs/v5-transport.md](docs/v5-transport.md).
 
 | | Auto | Think |
 | --- | --- | --- |
-| Có trong `/models` | Không | Không |
-| MANUAL: dán gói, chép câu trả lời | Chạy trong TUI OpenCode, thử với phản hồi mẫu | Chạy trong TUI OpenCode, thử với phản hồi mẫu |
-| WEB_MCP: ChatGPT gọi `ntl` qua tunnel | Thử với `tunnel-client` thật và control plane giả | Như Auto |
-| Đã thử bằng tài khoản ChatGPT Free thật | Chưa | Chưa |
-| ChatGPT xác nhận chế độ | Không bao giờ. `ntl` chỉ ghi điều bạn yêu cầu và điều bạn nói đã thấy | Như Auto |
-| Streaming | Không | Không |
+| `ntl open --web`: gõ một lần, không dán lại | Host giả: đạt. ChatGPT thật: chưa thử | Như Auto |
+| MANUAL: dán gói, chép câu trả lời | Chạy trong TUI OpenCode, thử với phản hồi mẫu | Như Auto |
+| WEB_MCP: ChatGPT gọi `ntl` qua tunnel | `tunnel-client` thật, control plane giả | Như Auto |
+| Xác nhận chế độ | Chỉ do bạn nhìn và báo | Như Auto |
+| Streaming | Không. Câu trả lời về một khối | Không |
 
-Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.6.7, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v4-matrix.md](docs/v4-matrix.md).
+Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.6.7, Brave 159, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v5-matrix.md](docs/v5-matrix.md).
+
+## Lần đầu với ChatGPT Web
+
+```sh
+ntl setup                            # mở cửa sổ riêng, bạn tự đăng nhập ChatGPT Free
+ntl tunnel setup tunnel_…            # sau khi tạo tunnel và khóa theo hướng dẫn
+cd dự-án
+ntl init --test 'unit=python3 -m unittest discover -s tests'
+ntl open --web --trial auto
+```
+
+Làm từng bước theo [docs/tunnel.vi.md](docs/tunnel.vi.md). Những lần sau chỉ cần `ntl open --web`: nó tự bật tunnel và mở cửa sổ đã đăng nhập. Mỗi phiên OpenCode mới cần dán một dòng vào đoạn chat mới, rồi mọi yêu cầu sau chỉ gõ ở OpenCode.
 
 ## Cài
 
@@ -35,7 +48,7 @@ ntl doctor
 
 Có gói dựng sẵn từ `scripts/package-linux.sh` thì giải nén rồi chạy `./ntl install`. Bản này cần glibc ghi trong `BUILD.json`. Chưa có bản nào được phát hành trên GitHub.
 
-## Dùng hằng ngày
+## Dùng không cần tunnel: dán tay
 
 ```sh
 cd dự-án
@@ -76,6 +89,7 @@ Test cần toolchain ngoài `/usr`: `ntl init --ro-bind /đường/dẫn/toolcha
 ## Chi phí
 
 - `ntl` không gọi API suy luận.
+- `ntl open --web` dùng hạn mức ChatGPT Free của bạn: mỗi yêu cầu là một tin nhắn. Đặt tên phiên, `/compact` và subagent của OpenCode không tốn tin nào vì `ntl` tự trả lời hoặc từ chối. Hết hạn mức thì lượt dừng, không tự gửi lại, không đổi chế độ. OpenCode vẫn không có mạng ngoài. Phí của tunnel: tài liệu không nêu, `ntl` ghi UNKNOWN.
 - `ntl open` mở OpenCode trong profile riêng. Mọi provider bị chặn, và cả nhóm tiến trình nằm trong không gian mạng chỉ có loopback. Không dựng được lớp cách ly này thì nó thoát với `COST_GUARD_UNVERIFIED` trước khi OpenCode nhận bất cứ gì. Cấu hình, đăng nhập và lịch sử OpenCode của bạn không bị dùng hay sửa, nên giao diện và lịch sử cũ cũng không hiện ở đó.
 - Lớp bảo vệ chỉ áp dụng cho những gì `ntl open` mở. Chạy `opencode` thường thì prompt thường vẫn đi tới model bạn đang chọn.
 - `ntl open --chatgpt` là đường riêng, có mạng, và không bao giờ tự bật khi ChatGPT Web lỗi. Nó dùng Responses API theo gói của bạn. OpenCode ghi cần Plus hoặc Pro, một người dùng Free báo lỗi 400. Đăng nhập bằng `ntl auth login`. Rồi vào ChatGPT → Settings → Usage, tắt mục cho ứng dụng dùng credit, và mở bằng `ntl open --chatgpt --credits-off`. Cờ này chỉ ghi lời của bạn, vì `ntl` không đọc được cài đặt đó.
@@ -93,7 +107,7 @@ Lệnh này chỉ đụng profile riêng của `ntl`. Đăng nhập của OpenCo
 
 ## WEB_MCP
 
-Cần tài khoản có nút **Add custom MCP server** và một tunnel của OpenAI. Help Center chỉ nêu Business, Enterprise và Edu, nên Free có thể không có. Cách cài, kiểm tra, thu hồi và gỡ: [docs/tunnel.vi.md](docs/tunnel.vi.md). `ntl probe start` tạo repo mồi để bạn thử mà không đụng dự án thật.
+Cần tài khoản có nút **Add custom MCP server** và một tunnel của OpenAI. Help Center chỉ nêu Business, Enterprise và Edu. Tài khoản Free của chủ repo có nút này vào ngày 2026-12-30, tài khoản khác có thể không. Cách cài, kiểm tra, thu hồi và gỡ: [docs/tunnel.vi.md](docs/tunnel.vi.md). `ntl probe start` tạo repo mồi để bạn thử mà không đụng dự án thật.
 
 Bạn dán prompt một lần. Sau đó `/ntl-status` hiện từng bước ChatGPT làm. Tiến độ đó do `ntl` ghi, còn câu trả lời của ChatGPT nằm ở ChatGPT.
 
@@ -103,6 +117,8 @@ Muốn thử Auto và Think trên tài khoản của bạn: `scripts/live_test.p
 
 - Gói chứa mã nguồn của bạn và chịu chính sách dữ liệu của OpenAI ngay khi bạn dán. Bí mật được lọc theo tên tệp và theo mẫu, định dạng lạ có thể lọt. Hãy xem danh sách tệp trước khi đồng ý.
 - Gói nằm trong clipboard cho đến khi bạn chép thứ khác.
+- Với `--web`, ChatGPT được đọc từng phần các tệp đã commit và không nhạy cảm của dự án đang mở. `ntl` liệt kê phạm vi và hỏi bạn trước lần đầu.
+- Khóa của tunnel nằm trong `~/.config/ntl/tunnel.key`. Khóa từng dán vào chat hay issue thì phải xóa và tạo lại.
 - Prompt MCP có token. Nó dùng được cho một task, trong một giờ và 300 lần gọi. `/ntl-cancel` thu hồi nó.
 - Bản vá chỉ vào worktree trong `~/.local/state/ntl`, không vào repo gốc.
 
@@ -117,6 +133,9 @@ Chi tiết: [docs/security.md](docs/security.md).
 | `NO_SANDBOX` | Test bị khóa cho đến khi bubblewrap chạy. Xem `ntl doctor` |
 | `STALE` | Phản hồi thuộc lượt cũ. Gửi gói mới nhất |
 | `RECOVERY` | Lần ghi bị ngắt. Chạy `ntl resume` hoặc `ntl resume --rollback` |
+| `MODE_UNVERIFIED` | Chưa có lượt thật cho chế độ đó. Chạy `ntl open --web --trial auto` |
+| `NEEDS_CONFIRM` khi mở `--web` | Xem phạm vi chia sẻ, rồi đồng ý hoặc thêm `--yes` |
+| `LOGIN_REQUIRED` | `ntl browser open` và đăng nhập lại |
 | `MODE_UNAVAILABLE` | Bạn đã báo thiếu chế độ đó. Chọn chế độ kia, hoặc `ntl modes --available think` |
 
 Nhật ký không chứa mã nguồn: `~/.local/state/ntl/tasks/<task>/events.jsonl`.
@@ -126,13 +145,14 @@ Nhật ký không chứa mã nguồn: `~/.local/state/ntl/tasks/<task>/events.js
 ```sh
 ntl clean                 # xóa worktree của task đã xong
 ntl uninstall --dry-run
-ntl uninstall             # giữ tệp bạn đã sửa. --purge xóa cả trạng thái, cấu hình và worktree
+ntl uninstall             # giữ tệp bạn đã sửa. --purge xóa cả trạng thái, cấu hình, khóa tunnel và worktree
+ntl browser forget        # đăng nhập ChatGPT chỉ bị xóa bằng lệnh này
 ```
 
-Quay lại 0.3.0: checkout `11499c0`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi.
+Quay lại 0.4.0: `ntl tunnel stop`, checkout `1c7e0b2`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi, và bỏ qua phần trình duyệt, tunnel.
 
 ## Tài liệu
 
-[Kiến trúc](docs/architecture.md) · [Bảo mật](docs/security.md) · [Khảo sát](docs/audit.md) · [Truy vết fork](docs/lineage.md) · [Nghiệm thu](docs/acceptance.md) · [Đóng góp](CONTRIBUTING.md) · [Thay đổi](CHANGELOG.md)
+[Trình duyệt](docs/browser.vi.md) · [Tunnel](docs/tunnel.vi.md) · [Kiến trúc](docs/architecture.md) · [Bảo mật](docs/security.md) · [Khảo sát](docs/audit.md) · [Truy vết fork](docs/v5-lineage.md) · [Nghiệm thu](docs/acceptance.md) · [Đóng góp](CONTRIBUTING.md) · [Thay đổi](CHANGELOG.md)
 
 Giấy phép MIT, xem [LICENSE](LICENSE). Thiết kế học từ miuuyy/codex-chatgpt-web, phishbacon/opencode-chatgpt-web và ristiisa/opencode-chatgpt-web, không chép mã: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

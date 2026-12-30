@@ -1,0 +1,416 @@
+{
+  "machine": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+  "seed": 7,
+  "binaries": {
+    "baseline": {
+      "mib": 5.34,
+      "results": [
+        {
+          "files": 10000,
+          "fixture_s": 2.97,
+          "pack_query": {
+            "runs": 20,
+            "median_ms": 1195.47,
+            "p95_ms": 1305.38,
+            "peak_rss_mib": 9.3
+          },
+          "pack_file": {
+            "runs": 20,
+            "median_ms": 1131.1,
+            "p95_ms": 1309.98,
+            "peak_rss_mib": 9.3
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "median_ms": 499.23,
+            "p95_ms": 572.29,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 8.37,
+          "status_hot": {
+            "runs": 100,
+            "median_ms": 7.74,
+            "p95_ms": 8.64,
+            "peak_rss_mib": 5.4
+          },
+          "validate_patch": {
+            "runs": 20,
+            "median_ms": 5.31,
+            "p95_ms": 9.68,
+            "peak_rss_mib": 6.3
+          },
+          "test_run": {
+            "runs": 5,
+            "median_ms": 736.86,
+            "p95_ms": 870.86,
+            "peak_rss_mib": 7.4
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "median_ms": 650.28,
+            "p95_ms": 650.28,
+            "peak_rss_mib": 7.5
+          },
+          "follow": {
+            "runs": 20,
+            "median_ms": 33.91,
+            "p95_ms": 65.1,
+            "peak_rss_mib": 7.6
+          },
+          "clean": {
+            "runs": 1,
+            "median_ms": 320.93,
+            "p95_ms": 320.93,
+            "peak_rss_mib": 7.4
+          },
+          "mcp_idle": {
+            "seconds": 20,
+            "rss_mib": 5.7,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "median_ms": 3.5,
+            "p95_ms": 16.52,
+            "peak_rss_mib": 7.3
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "median_ms": 9.19,
+            "p95_ms": 10.28,
+            "peak_rss_mib": 9.7
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "median_ms": 215.07,
+            "p95_ms": 277.02,
+            "peak_rss_mib": 9.8
+          },
+          "tracked": 10000,
+          "shareable": 9900,
+          "skipped_ratio": 0.022
+        },
+        {
+          "files": 50000,
+          "fixture_s": 12.11,
+          "pack_query": {
+            "runs": 20,
+            "median_ms": 4551.9,
+            "p95_ms": 5587.28,
+            "peak_rss_mib": 24.7
+          },
+          "pack_file": {
+            "runs": 20,
+            "median_ms": 4479.53,
+            "p95_ms": 5190.05,
+            "peak_rss_mib": 24.8
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "median_ms": 2610.28,
+            "p95_ms": 2741.11,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 4.57,
+          "status_hot": {
+            "runs": 100,
+            "median_ms": 4.13,
+            "p95_ms": 5.57,
+            "peak_rss_mib": 5.4
+          },
+          "validate_patch": {
+            "runs": 20,
+            "median_ms": 4.76,
+            "p95_ms": 5.27,
+            "peak_rss_mib": 6.4
+          },
+          "test_run": {
+            "runs": 5,
+            "median_ms": 2810.61,
+            "p95_ms": 3109.27,
+            "peak_rss_mib": 16.5
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "median_ms": 2684.05,
+            "p95_ms": 2684.05,
+            "peak_rss_mib": 16.5
+          },
+          "follow": {
+            "runs": 20,
+            "median_ms": 58.49,
+            "p95_ms": 95.75,
+            "peak_rss_mib": 16.5
+          },
+          "clean": {
+            "runs": 1,
+            "median_ms": 1598.09,
+            "p95_ms": 1598.09,
+            "peak_rss_mib": 16.4
+          },
+          "mcp_idle": {
+            "seconds": 20,
+            "rss_mib": 5.7,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "median_ms": 8.31,
+            "p95_ms": 10.01,
+            "peak_rss_mib": 7.3
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "median_ms": 37.16,
+            "p95_ms": 40.31,
+            "peak_rss_mib": 20.5
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "median_ms": 1078.71,
+            "p95_ms": 1165.71,
+            "peak_rss_mib": 21.1
+          },
+          "tracked": 50000,
+          "shareable": 49500,
+          "skipped_ratio": 0.022
+        }
+      ]
+    },
+    "current": {
+      "mib": 5.69,
+      "results": [
+        {
+          "files": 10000,
+          "fixture_s": 3.21,
+          "pack_query": {
+            "runs": 20,
+            "median_ms": 1204.17,
+            "p95_ms": 1347.16,
+            "peak_rss_mib": 9.3
+          },
+          "pack_file": {
+            "runs": 20,
+            "median_ms": 1219.41,
+            "p95_ms": 1308.04,
+            "peak_rss_mib": 9.3
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "median_ms": 487.1,
+            "p95_ms": 499.89,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 4.01,
+          "status_hot": {
+            "runs": 100,
+            "median_ms": 5.11,
+            "p95_ms": 6.14,
+            "peak_rss_mib": 6.0
+          },
+          "validate_patch": {
+            "runs": 20,
+            "median_ms": 4.86,
+            "p95_ms": 5.85,
+            "peak_rss_mib": 6.8
+          },
+          "test_run": {
+            "runs": 5,
+            "median_ms": 756.67,
+            "p95_ms": 780.24,
+            "peak_rss_mib": 7.5
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "median_ms": 606.44,
+            "p95_ms": 606.44,
+            "peak_rss_mib": 7.4
+          },
+          "follow": {
+            "runs": 20,
+            "median_ms": 25.72,
+            "p95_ms": 41.87,
+            "peak_rss_mib": 7.5
+          },
+          "clean": {
+            "runs": 1,
+            "median_ms": 373.71,
+            "p95_ms": 373.71,
+            "peak_rss_mib": 7.4
+          },
+          "mcp_idle": {
+            "seconds": 20,
+            "rss_mib": 6.4,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "median_ms": 3.33,
+            "p95_ms": 3.76,
+            "peak_rss_mib": 7.7
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "median_ms": 8.65,
+            "p95_ms": 9.51,
+            "peak_rss_mib": 10.4
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "median_ms": 212.66,
+            "p95_ms": 229.53,
+            "peak_rss_mib": 10.5
+          },
+          "tracked": 10000,
+          "shareable": 9900,
+          "skipped_ratio": 0.022
+        },
+        {
+          "files": 50000,
+          "fixture_s": 12.28,
+          "pack_query": {
+            "runs": 20,
+            "median_ms": 4824.26,
+            "p95_ms": 5321.0,
+            "peak_rss_mib": 24.7
+          },
+          "pack_file": {
+            "runs": 20,
+            "median_ms": 4757.63,
+            "p95_ms": 5355.2,
+            "peak_rss_mib": 24.7
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "median_ms": 2645.73,
+            "p95_ms": 2690.03,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 5.71,
+          "status_hot": {
+            "runs": 100,
+            "median_ms": 7.91,
+            "p95_ms": 9.27,
+            "peak_rss_mib": 6.0
+          },
+          "validate_patch": {
+            "runs": 20,
+            "median_ms": 4.89,
+            "p95_ms": 5.75,
+            "peak_rss_mib": 6.7
+          },
+          "test_run": {
+            "runs": 5,
+            "median_ms": 2863.96,
+            "p95_ms": 3238.61,
+            "peak_rss_mib": 16.6
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "median_ms": 2784.29,
+            "p95_ms": 2784.29,
+            "peak_rss_mib": 16.5
+          },
+          "follow": {
+            "runs": 20,
+            "median_ms": 102.19,
+            "p95_ms": 407.42,
+            "peak_rss_mib": 16.5
+          },
+          "clean": {
+            "runs": 1,
+            "median_ms": 1758.9,
+            "p95_ms": 1758.9,
+            "peak_rss_mib": 16.5
+          },
+          "mcp_idle": {
+            "seconds": 20,
+            "rss_mib": 6.4,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "median_ms": 8.13,
+            "p95_ms": 11.17,
+            "peak_rss_mib": 7.9
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "median_ms": 37.65,
+            "p95_ms": 40.04,
+            "peak_rss_mib": 20.6
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "median_ms": 1074.35,
+            "p95_ms": 1144.29,
+            "peak_rss_mib": 20.7
+          },
+          "tracked": 50000,
+          "shareable": 49500,
+          "skipped_ratio": 0.022
+        }
+      ]
+    }
+  }
+}

@@ -1,17 +1,20 @@
 # Nối ChatGPT với ntl qua Secure MCP Tunnel
 
-Lệnh dưới đây đã chạy với tunnel-client 0.0.23 và một control plane giả trên localhost. **Chưa chạy với tunnel thật của OpenAI hay với ChatGPT.**
+Các lệnh dưới đây đã chạy với tunnel-client 0.0.23 thật và một control plane giả trên localhost. **Chưa chạy với tunnel thật của OpenAI hay với ChatGPT.**
 
-## Trước khi bắt đầu
+## Kiểm tra quyền trước
 
-Bạn cần tự kiểm tra hai quyền. Thiếu một trong hai thì dừng và dùng MANUAL.
+1. `ntl setup`, đăng nhập, rồi `ntl browser open --plugins`. Bấm **+**. Phải có **Add custom MCP server**, và trong Connection có **Tunnel**. Ghi lại bằng `ntl setup --custom-mcp tunnel`. Thiếu thì dừng, dùng luồng dán tay.
+2. Trong cùng cửa sổ, mở <https://platform.openai.com/settings/organization/tunnels>. Nếu trang đòi thẻ hay thanh toán, dừng lại.
 
-1. Mở <https://chatgpt.com/plugins>, bấm **+**. Phải có **Add custom MCP server**.
-2. Mở <https://platform.openai.com/settings/organization/tunnels>. Tạo tunnel cần Tunnels **Read + Manage**. Nếu trang đòi thanh toán, dừng lại.
+## Tạo tunnel và khóa
 
-Tunnel phải gắn với đúng workspace ChatGPT bạn đang dùng, không chỉ với tổ chức trên Platform.
+Bạn tự làm trên Platform. `ntl` không tạo gì ở đó.
 
-Tạo một runtime key giới hạn Tunnels **Read + Use**. Không dùng admin key.
+1. Tạo tunnel tên `ntl`. Cần quyền Tunnels **Read + Manage**. Gắn nó với tổ chức cá nhân **và** workspace ChatGPT cá nhân.
+2. Tạo một [API key](https://platform.openai.com/settings/organization/api-keys) loại **Restricted**, chỉ Tunnels **Read + Use**. Mọi quyền khác để None. Không giới hạn được thì dừng lại.
+
+Khóa đã dán vào chat, email hay issue coi như lộ: xóa nó và tạo khóa mới.
 
 ## Cài tunnel-client
 
@@ -23,61 +26,77 @@ unzip tunnel-client-*.zip tunnel-client
 install -m 755 tunnel-client ~/.local/bin/
 ```
 
-## Thử trên repo mồi
+## Lưu và chạy
 
 ```sh
-ntl probe start      # in root, mcp_command và packet
+ntl tunnel setup tunnel_…     # hỏi khóa trên terminal, không hiện ra, không vào lịch sử shell
+ntl tunnel start
+ntl tunnel status             # cần ready: true
 ```
 
-Dùng `mcp_command` vừa in ra:
+Khóa nằm trong `~/.config/ntl/tunnel.key`, quyền 0600. Chỉ tunnel-client được cho biết đường dẫn. Nó không nằm trên dòng lệnh, trong biến môi trường hay trong nhật ký. Lần sau `ntl open --web` tự chạy tunnel.
+
+## Tạo plugin trong ChatGPT
+
+Làm khi `ntl tunnel status` báo `ready: true`.
+
+1. `ntl browser open --plugins`, bấm **+**, **Add custom MCP server**.
+2. Tên `ntl`. Connection: **Tunnel**, chọn tunnel vừa tạo. Authentication: không.
+3. Đọc cảnh báo, đồng ý, **Create as a plugin**. Danh sách tool phải có `ping`, `open_relay` và `submit_reply`.
+4. Cài plugin. **Đừng bật cho phép mọi thao tác.**
+
+Sau khi nâng cấp `ntl`, bấm **Refresh** ở plugin này để ChatGPT đọc lại danh sách tool.
+
+## Dùng
+
+```sh
+cd dự-án
+ntl init --test 'unit=python3 -m unittest discover -s tests'
+ntl open --web --trial auto
+```
+
+1. Chọn model trong `/models` rồi gõ yêu cầu. OpenCode hiện một dòng `@ntl Gọi open_relay với code …`.
+2. Trong cửa sổ ChatGPT, mở đoạn chat mới, chọn chế độ, dán dòng đó và gửi. Việc này làm một lần cho mỗi phiên OpenCode.
+3. Thẻ NTL hiện ra và gửi yêu cầu. Câu trả lời về OpenCode. Các yêu cầu sau chỉ cần gõ ở OpenCode. Giữ đoạn chat đó mở.
+4. Nhìn xem ChatGPT đã chạy chế độ nào, rồi `ntl modes --trial auto --saw auto`. Từ đó `ntl open --web` có chế độ này trong `/models`.
+
+Làm tương tự với `--trial think`, sau khi bật Think trong đoạn chat.
+
+Mặc định mỗi bản vá cần `/ntl-approve hash`, rồi bảo ChatGPT tiếp tục. Để tự áp dụng trong worktree riêng: `ntl init --write auto`, giới hạn thêm bằng `--auto-path docs`. Repo gốc không bao giờ bị ghi. `/ntl-report` in lệnh `git apply` để bạn tự đưa vào.
+
+## Chỉ dùng WEB_MCP, không qua OpenCode
+
+`ntl probe start` tạo repo mồi và in `mcp_command` cho một dự án:
 
 ```sh
 tunnel-client init --sample sample_mcp_stdio_local --profile ntl --tunnel-id tunnel_… \
   --mcp-command '"/home/TÊN/.local/bin/ntl" --root "/home/TÊN/.local/state/ntl/probe/repo" mcp serve'
-read -rs CONTROL_PLANE_API_KEY && export CONTROL_PLANE_API_KEY   # không hiện, không vào lịch sử shell
-tunnel-client doctor --profile ntl --explain
-tunnel-client run --profile ntl
+tunnel-client run --profile ntl --control-plane.api-key file:$HOME/.config/ntl/tunnel.key
 ```
 
-Giữ dấu nháy kép quanh đường dẫn có dấu cách. Profile chỉ lưu tên biến, không lưu khóa.
-
-1. Trong ChatGPT: Plugins → **+** → **Add custom MCP server** → Connection **Tunnel**, chọn tunnel, đặt tên `ntl`.
-2. Dán nội dung tệp `packet` vào một đoạn chat Free, gửi, và tự duyệt các xác nhận của ChatGPT.
-3. Khi ChatGPT báo chờ duyệt: `ntl --root ~/.local/state/ntl/probe/repo approve <hash>`, rồi bảo nó tiếp tục.
-4. `ntl probe check`. `bait_returned` là PASS nghĩa là bên gọi đã đọc tệp mồi, vì giá trị đó không nằm ở nơi khác. `complete: true` nghĩa là mọi bước xảy ra trong đúng lượt này, trên một kết nối.
-
-Prompt đã có sẵn mã `ping`. Mã dùng một lần, trong 30 phút, và chỉ cho lượt đó. Mất kết nối giữa chừng thì lượt mất giá trị xác minh: `ntl probe start` lại.
-
-`ntl` không biết ai đã gọi. Để ghi lời xác nhận của bạn, trong 30 phút đó:
-
-```sh
-ntl --root ~/.local/state/ntl/probe/repo doctor --live     # in ra lệnh --attest-free kèm mã bằng chứng
-```
-
-Chạy đúng lệnh được in. Kết quả ghi là `user_observed`, hết hạn cùng lượt, và mất hiệu lực khi có thêm bước mới, khi hủy, hay khi đăng xuất. `ntl probe revoke` thu hồi ngay.
-
-## Dùng với dự án thật
-
-Mỗi profile phục vụ một dự án. Chạy lại `init` với `--profile` khác và `--root` của dự án, rồi `/ntl-mcp yêu cầu`.
-
-Mặc định mỗi bản vá cần `/ntl-approve hash`. Để tự áp dụng trong worktree nhưng chỉ ở một thư mục: `ntl init --write auto --auto-path docs`.
+Dán tệp `packet` vào một đoạn chat, duyệt hash khi được hỏi, rồi `ntl probe check`. `bait_returned` là PASS nghĩa là bên gọi đã đọc tệp mồi. `ntl` không biết ai đã gọi. Để ghi lời xác nhận của bạn trong 30 phút đó, chạy lệnh do `ntl doctor --live` in ra. `ntl probe revoke` thu hồi ngay.
 
 ## Khi hỏng
 
 | Hiện tượng | Kiểm tra |
 | --- | --- |
-| `C.tunnel FAIL` trong `ntl doctor --live` | `tunnel-client doctor --profile ntl --explain` |
-| Tunnel không hiện trong ChatGPT | Tunnel chưa gắn workspace, hoặc thiếu Tunnels **Use** |
-| ChatGPT gọi mà không thấy gì | `tunnel-client run` phải đang chạy |
-| `UNAUTHORIZED` | Token hết hạn sau một giờ hoặc đã bị hủy. `ntl cancel`, `ntl resume`, dán prompt mới |
-| Mất mạng sau khi ghi | Bảo ChatGPT gọi lại cùng `request_id`. `ntl` trả kết quả cũ, không ghi lần hai |
+| `ntl tunnel start` báo không sẵn sàng | `~/.local/state/ntl/tunnel/client.log`. Thường là khóa thiếu Tunnels **Use** hoặc sai tunnel |
+| Tunnel không hiện trong ChatGPT | Tunnel chưa gắn workspace cá nhân |
+| Thẻ không hiện sau khi dán | Plugin chưa cài, hoặc cần Refresh. Gõ `@` và chọn `ntl` |
+| Thẻ báo mất kết nối | `ntl tunnel status` |
+| OpenCode nói cần bấm nút Gửi | ChatGPT không nhận tin tự động. Bấm nút trong thẻ |
+| OpenCode báo hết thời gian chờ | Xem cửa sổ ChatGPT. Hết hạn mức thì chờ, `ntl` không đổi chế độ hay gửi lại |
+| `UNAUTHORIZED`, `STALE` | Lượt cũ đã xong hoặc bị hủy. Gõ yêu cầu mới ở OpenCode |
 | Test dài hơn 100 giây | Tunnel giới hạn 120 giây mỗi yêu cầu. Chia nhỏ test |
 
-## Thu hồi và gỡ
+## Ngắt và gỡ
 
-1. `ntl cancel` thu hồi token và lượt xác minh của task.
-2. Ctrl+C `tunnel-client run`, rồi `unset CONTROL_PLANE_API_KEY`.
-3. Xóa runtime key và tunnel trên Platform. Xóa plugin `ntl` trong ChatGPT.
-4. `rm ~/.config/tunnel-client/ntl.yaml ~/.local/bin/tunnel-client`
+1. `ntl tunnel stop` ngắt ngay. ChatGPT không gọi được máy này nữa.
+2. `ntl tunnel forget` ngắt và xóa khóa trên máy.
+3. Tự xóa runtime key và tunnel trên Platform, và plugin `ntl` ở chatgpt.com/plugins.
 
-`ntl` không cài dịch vụ nền nào cho tunnel.
+`ntl` không cài dịch vụ nền. Tunnel dừng khi bạn dừng nó hoặc tắt máy.
+
+## Chi phí
+
+Không thấy tài liệu [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) nêu phí. `ntl` ghi UNKNOWN. Khóa chỉ có quyền Tunnels thì không gọi được API suy luận.

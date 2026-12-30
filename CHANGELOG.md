@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (chưa phát hành)
+
+Bản xem trước. `ntl open --web` chưa được thử với ChatGPT thật.
+
+### Thêm
+
+- `ntl setup` mở cửa sổ trình duyệt riêng để bạn tự đăng nhập ChatGPT. `ntl browser status`, `open`, `close`, `forget` quản lý nó.
+- `ntl open --web` gửi yêu cầu gõ ở OpenCode vào đoạn chat của bạn và đưa câu trả lời về đúng phiên. OpenCode vẫn không có mạng ngoài.
+- Một chế độ chỉ vào `/models` sau một lượt thật và sau khi bạn xác nhận bằng `ntl modes --trial … --saw …`. `--trial` cho phép thử trước.
+- `ntl tunnel setup`, `start`, `stop`, `status`, `forget`. Khóa nhập ẩn và chỉ nằm trong một tệp riêng.
+- `ntl mcp serve --web` phục vụ mọi dự án đang mở bằng `--web`, nên một tunnel là đủ.
+
+### Thay đổi
+
+- `/ntl-modes` và `ntl doctor` nêu riêng từng chế độ còn thiếu bằng chứng gì và cách thử.
+- `ntl uninstall --purge` dừng tunnel và xóa khóa của nó. Đăng nhập trình duyệt được giữ lại.
+
 ## 0.4.0 (chưa phát hành)
 
 Bản xem trước. Vẫn không có model ChatGPT Web trong `/models`.

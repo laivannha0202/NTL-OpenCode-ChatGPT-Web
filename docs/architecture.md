@@ -1,6 +1,6 @@
 # Kiến trúc
 
-Một binary Rust `ntl` và một plugin TUI mỏng. Không có daemon, cổng mạng hay trình duyệt.
+Một binary Rust `ntl` và một plugin TUI mỏng. Không có dịch vụ nền. `ntl open --web` mở một cổng loopback trong không gian mạng riêng của OpenCode, và đóng cùng nó. tunnel-client và cửa sổ trình duyệt chỉ chạy khi bạn dùng tới.
 
 | Tệp | Việc |
 | --- | --- |
@@ -10,7 +10,11 @@ Một binary Rust `ntl` và một plugin TUI mỏng. Không có daemon, cổng m
 | `runner.rs` | Test trong bubblewrap |
 | `context.rs` | Chọn tệp, dựng gói |
 | `session.rs` | Trạng thái, receipt, journal, phục hồi |
-| `mcp.rs` | 10 tool MCP qua stdio |
+| `mcp.rs` | 10 tool MCP qua stdio, thêm 4 tool và một thẻ khi chạy `--web` |
+| `browser.rs` | Cửa sổ trình duyệt riêng, điều người dùng xác nhận về tài khoản |
+| `tunnel.rs` | Khóa và tiến trình tunnel-client |
+| `relay.rs`, `relay.html` | Một phiên OpenCode ↔ một đoạn chat, lượt đang chạy, bằng chứng từng chế độ |
+| `web_host.rs` | Cầu nối Chat Completions trên loopback của OpenCode |
 | `select.rs` | Xếp hạng tệp theo yêu cầu, chọn đoạn của tệp dài |
 | `auth.rs` | Đọc danh sách đăng nhập của OpenCode, từ chối điều không nhận ra |
 | `guard.rs` | `ntl open`, `ntl auth`: profile riêng, network namespace, nhật ký từng lần mở |
@@ -37,7 +41,20 @@ sequenceDiagram
     O-->>U: kết quả
 ```
 
-OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền của OpenCode quyết định được ghi hay không. `ntl` chỉ khóa các provider khác qua `ntl open --chatgpt`, không nằm trên đường này. Chưa chạy với tài khoản thật. Với phiên chatgpt.com, chưa có sơ đồ nào được kiểm chứng: [v4-transport.md](v4-transport.md).
+OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền của OpenCode quyết định được ghi hay không. `ntl` chỉ khóa các provider khác qua `ntl open --chatgpt`, không nằm trên đường này. Chưa chạy với tài khoản thật. Đường qua chatgpt.com của `ntl open --web`: [v5-transport.md](v5-transport.md).
+
+## Lượt của `ntl open --web`
+
+`QUEUED → DELIVERED → SENT → ANSWERED`, cùng `NEEDS_CLICK` và `CANCELLED`.
+
+- Liên kết gắn với phiên OpenCode, workspace và chế độ. Nó chỉ có một lượt đang chạy.
+- Thẻ lấy yêu cầu thì yêu cầu biến khỏi tệp. Vì vậy sập, tải lại trang hay mở thẻ thứ hai không gửi lần hai. Mở thẻ mới làm thẻ cũ mất hiệu lực.
+- Mỗi lượt có token riêng. Câu trả lời được nhận một lần. Gửi lại y hệt thì nhận kết quả cũ, nội dung khác thì bị từ chối.
+- Hủy trong OpenCode đóng lượt trước, rồi hủy task: test dừng, token task mất hiệu lực, câu trả lời muộn bị từ chối.
+- ChatGPT trả lời xong thì task đóng với nó. Yêu cầu tiếp theo mở lại cùng task với token mới.
+- Hết 25 phút thì lượt bị hủy, không tự gửi lại.
+
+Tiến độ do Rust ghi hiện ở `/ntl-status`. Câu trả lời về OpenCode một khối, đúng như lúc nó tới. Lời của `ntl` trong đó được đánh dấu **ntl:**.
 
 ## ChatGPT → MCP → executor
 

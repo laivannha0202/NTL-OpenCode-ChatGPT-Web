@@ -35,10 +35,30 @@ Trong phiên đó `/connect` bị khóa, nên không thêm được API key sau 
 
 `ntl` không phân biệt được đăng nhập Codex kiểu cũ với Sign in with ChatGPT, vì `auth list` gọi cả hai là `oauth`. `ntl auth login` chỉ dùng cách mới.
 
+`ntl open --web` giữ cả hai lớp. Provider duy nhất được phép là `ntl web-host`, nằm trong cùng không gian mạng:
+
+- Chỉ nghe 127.0.0.1, với token ngẫu nhiên cho mỗi lần mở. Kiểm tra `Host`, từ chối mọi yêu cầu có `Origin`. Giới hạn header, thân 8 MiB và thời gian đọc. Không ghi prompt vào nhật ký.
+- Tệp đính kèm nhạy cảm như `.env` bị từ chối trước khi gửi. Yêu cầu có vẻ chứa bí mật cũng vậy.
+- Câu trả lời của ChatGPT bị gỡ ký tự điều khiển terminal và che chuỗi giống khóa trước khi OpenCode in ra.
+
 `tunnel-client`, trình duyệt và `opencode` mở ngoài `ntl` không được bảo vệ.
+
+## Trình duyệt và tunnel
+
+| Rủi ro | Cách chặn |
+| --- | --- |
+| Lộ đăng nhập ChatGPT | Profile 0700, không cổng điều khiển, `ntl` không đọc tệp nào trong đó. Từ chối symlink và thư mục của người khác |
+| Đóng nhầm trình duyệt của bạn | Chỉ gửi tín hiệu cho tiến trình có đúng `--user-data-dir` của `ntl` |
+| Lộ khóa tunnel | Nhập ẩn trên terminal, tệp 0600, chỉ truyền đường dẫn cho tunnel-client. Từ chối admin key |
+| tunnel-client bị thay | So SHA-256 mỗi lần chạy |
+| Bên gọi MCP vào dự án khác | `serve --web` chỉ phục vụ dự án đang có liên kết, và vẫn đòi token của task |
+| Client thử giả làm ChatGPT | `--mock` không bao giờ tạo bằng chứng cho `/models` |
 
 ## Giới hạn cần biết
 
+- Với `--web`, bằng chứng một lượt thật chỉ nói có client MCP không mang nhãn thử đã trả lời. Việc đó là ChatGPT, gói Free và đúng chế độ là do bạn xác nhận.
+- Mã mở thẻ và token của lượt nằm trong đoạn chat. Ai đọc được đoạn chat và gọi được tunnel của bạn thì dùng được chúng đến khi lượt kết thúc.
+- Tiến trình khác chạy dưới tài khoản Linux của bạn đọc được khóa tunnel và profile trình duyệt.
 - Nhận diện bí mật dựa trên mẫu. Khóa có định dạng lạ có thể lọt. Hãy xem danh sách tệp trước khi đồng ý.
 - Giữa lần so hash cuối và `rename` còn một khoảng rất ngắn. Tiến trình khác của chính bạn ghi đúng lúc đó có thể bị đè, chỉ trong worktree.
 - Sandbox dùng chung kernel. Khi không có cgroup của systemd, RAM chỉ giới hạn theo từng tiến trình.
