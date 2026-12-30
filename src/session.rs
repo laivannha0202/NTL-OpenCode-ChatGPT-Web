@@ -1,10 +1,12 @@
 //! Task state machine. A task is one request bound to one project, one base commit and one worktree.
-use crate::config::{Paths, Project, WebMode, WritePolicy};
+use crate::config::{Paths, Project, WebMode};
 use crate::context;
+use crate::guard;
+use crate::modes;
 use crate::patch::{self, Change, Planned, Root};
 use crate::policy;
 use crate::runner::{self, Outcome, TestRun};
-use crate::util::{Res, atomic_write, err, git, git_text, io, now, private_dir, random_hex, sha256};
+use crate::util::{Res, atomic_write, clip, err, git, git_text, io, now, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -13,6 +15,10 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// An MCP token sits in a chat transcript, so it lives shorter than its task and pays for a bounded number of calls.
+const TOKEN_TTL_S: u64 = 3600;
+const TOKEN_CALLS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -59,6 +65,16 @@ pub struct Proposal {
     pub applied: bool,
 }
 
+/// One message the user carried to ChatGPT. The mode is what they asked for; ntl cannot see what the site used.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Turn {
+    pub generation: u32,
+    pub requested_mode: WebMode,
+    pub confirmed_mode: String,
+    pub confirmed_by: String,
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub schema_version: u32,
@@ -85,6 +101,22 @@ pub struct Task {
     pub proposals: BTreeMap<String, Proposal>,
     pub runs: Vec<TestRun>,
     pub user_pastes: u32,
+    #[serde(default)]
+    pub turns: Vec<Turn>,
+    #[serde(default)]
+    pub token_deadline: Option<u64>,
+    /// Generations that began with a follow-up request, stored as `request-<generation>.txt`.
+    #[serde(default)]
+    pub follow_ups: Vec<u32>,
+    /// `round` when the current request began.
+    #[serde(default)]
+    pub round_base: u32,
+    /// Status to return to when a follow-up is only answered. Cleared by the first write.
+    #[serde(default)]
+    pub resting: Option<Status>,
+    /// path -> sha256 as last sent to this chat, so unchanged files are not sent again.
+    #[serde(default)]
+    pub sent: BTreeMap<String, String>,
 }
 
 /// Written before the first byte of a patch lands, removed after the last. Its presence means "outcome unknown".
@@ -134,6 +166,21 @@ fn schema<T>(message: impl Into<String>) -> Res<T> {
     err("SCHEMA", message)
 }
 
+fn never() -> bool {
+    false
+}
+
+fn check_request(request: &str) -> Res<&str> {
+    let request = request.trim();
+    if request.is_empty() || request.len() > 16 * 1024 {
+        return schema("yêu cầu rỗng hoặc dài hơn 16 KiB");
+    }
+    if policy::has_secret(request) {
+        return err("SECRET", "yêu cầu có vẻ chứa bí mật, đã chặn");
+    }
+    Ok(request)
+}
+
 impl Store<'_> {
     pub fn dir(&self, task_id: &str) -> PathBuf {
         self.paths.state.join("tasks").join(task_id)
@@ -177,8 +224,8 @@ impl Store<'_> {
         tasks
     }
 
-    /// The named task, else the active one, else the most recent.
-    pub fn pick(&self, task_id: Option<&str>) -> Res<Task> {
+    /// The named task, else this OpenCode session's own, else the active one, else the most recent.
+    pub fn pick(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Task> {
         if let Some(id) = task_id {
             return self.load(id);
         }
@@ -186,7 +233,11 @@ impl Store<'_> {
         if tasks.is_empty() {
             return err("STATE", "dự án chưa có task nào. Chạy: ntl pack \"yêu cầu\"");
         }
-        let at = tasks.iter().position(|t| t.status.active()).unwrap_or(0);
+        let mine = |t: &Task| session.is_some() && t.oc_session.as_deref() == session;
+        let at = (tasks.iter().position(|t| mine(t) && t.status.active()))
+            .or_else(|| tasks.iter().position(mine))
+            .or_else(|| tasks.iter().position(|t| t.status.active()))
+            .unwrap_or(0);
         Ok(tasks.swap_remove(at))
     }
 
@@ -199,10 +250,7 @@ impl Store<'_> {
 
     pub fn start(&mut self, options: StartOptions) -> Res<Value> {
         let _lock = self.lock()?;
-        let request = options.request.trim();
-        if request.is_empty() || request.len() > 16 * 1024 {
-            return schema("yêu cầu rỗng hoặc dài hơn 16 KiB");
-        }
+        let request = check_request(&options.request)?;
         let tasks = self.tasks();
         if let Some((id, hash)) = &options.rpc_request
             && let Some(task) = tasks.iter().find(|t| t.rpc_request.as_ref().is_some_and(|(i, _)| i == id))
@@ -215,15 +263,18 @@ impl Store<'_> {
         if let Some(task) = tasks.iter().find(|t| t.status.active()) {
             return err("BUSY", format!("task {} đang ở {:?}. Dùng ntl cancel hoặc hoàn tất trước", task.task_id, task.status));
         }
-        if policy::has_secret(request) {
-            return err("SECRET", "yêu cầu có vẻ chứa bí mật, đã chặn");
-        }
         let root = &self.project.root;
         let Ok(base_sha) = git_text(root, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
             return err("NO_GIT", "repo chưa có commit. Tạo bản thử: git add -A && git commit -m base");
         };
         let files = context::select(root, request, &options.files, options.channel)?;
-        let mode = options.mode.or(self.project.last_mode).unwrap_or(WebMode::Think);
+        // Sessions never inherit each other's choice; only the CLI, which has no session, reuses the last one.
+        let chosen = match options.oc_session.as_deref() {
+            Some(session) => modes::selected(self.paths, session),
+            None => self.project.last_mode,
+        };
+        let mode = options.mode.or(chosen).unwrap_or(WebMode::Think);
+        modes::check(self.paths, mode)?;
         if !options.confirmed && !self.project.share_acknowledged {
             let list = files.iter().map(|f| format!("  {f}")).collect::<Vec<_>>().join("\n");
             let scope = match options.channel {
@@ -269,6 +320,12 @@ impl Store<'_> {
             proposals: BTreeMap::new(),
             runs: vec![],
             user_pastes: 0,
+            turns: vec![],
+            token_deadline: None,
+            follow_ups: vec![],
+            round_base: 0,
+            resting: None,
+            sent: BTreeMap::new(),
         };
         atomic_write(&self.dir(&task.task_id).join("request.txt"), request.as_bytes(), 0o600)?;
         self.save(&task)?;
@@ -278,13 +335,13 @@ impl Store<'_> {
         self.project.save(self.paths)?;
         let ready = (|| {
             if task.channel == Channel::Manual {
-                self.run_tests(&mut task, None, None)?;
+                self.run_tests(&mut task, None, None, &never)?;
             }
             if task.status == Status::Paused {
                 return Ok(());
             }
             self.set(&mut task, Status::ContextReady)?;
-            self.issue_packet(&mut task)
+            self.issue_packet(&mut task, true)
         })();
         if let Err(e) = ready {
             // Do not leave a half-prepared task holding the project's only job slot.
@@ -300,16 +357,43 @@ impl Store<'_> {
         self.save(task)
     }
 
-    fn issue_packet(&self, task: &mut Task) -> Res<()> {
-        let request = fs::read_to_string(self.dir(&task.task_id).join("request.txt")).map_err(io("request.txt"))?;
+    /// Every request of the task, oldest first. The last one is current.
+    pub fn requests(&self, task: &Task) -> Res<Vec<String>> {
+        let files = std::iter::once("request.txt".to_string()).chain(task.follow_ups.iter().map(|g| format!("request-{g}.txt")));
+        files.map(|f| fs::read_to_string(self.dir(&task.task_id).join(&f)).map_err(io(f))).collect()
+    }
+
+    /// `full` repeats every file, for a chat that has not seen the earlier packets.
+    fn issue_packet(&self, task: &mut Task, full: bool) -> Res<()> {
+        let requests = self.requests(task)?;
         let packet = match task.channel {
-            Channel::Manual => context::packet(self, task, &request)?,
+            Channel::Manual => {
+                if full {
+                    task.sent.clear();
+                }
+                let (packet, sent) = context::packet(self, task, &requests)?;
+                task.sent.extend(sent);
+                packet
+            }
             Channel::WebMcp => {
                 let secret = random_hex(24)?;
                 task.token_sha256 = Some(sha256(secret.as_bytes()));
-                context::mcp_prompt(self, task, &request, &format!("{}.{secret}", task.task_id))
+                task.token_deadline = Some(now() + TOKEN_TTL_S);
+                let _ = fs::remove_file(self.calls_path(&task.task_id));
+                context::mcp_prompt(self, task, &requests, &format!("{}.{secret}", task.task_id))?
             }
         };
+        // A new message proves nothing about the mode the previous one ran in.
+        task.confirmed_mode = "unknown".into();
+        task.mode_source = "none".into();
+        task.turns.retain(|t| t.generation != task.generation);
+        task.turns.push(Turn {
+            generation: task.generation,
+            requested_mode: task.requested_mode,
+            confirmed_mode: task.confirmed_mode.clone(),
+            confirmed_by: task.mode_source.clone(),
+            at: now(),
+        });
         atomic_write(&self.packet_path(task), packet.as_bytes(), 0o600)?;
         self.log(
             &task.task_id,
@@ -317,6 +401,58 @@ impl Store<'_> {
             json!({"generation": task.generation, "bytes": packet.len(), "sha256": sha256(packet.as_bytes())}),
         )?;
         self.set(task, Status::WaitingUser)
+    }
+
+    /// Continue a finished task in the same worktree. The new packet carries a summary built from ntl's own records.
+    /// ntl cannot know whether the user pastes it into the same chat; `full` is for when they do not.
+    pub fn follow(
+        &self,
+        request: &str,
+        mode: Option<WebMode>,
+        full: bool,
+        task_id: Option<&str>,
+        session: Option<&str>,
+    ) -> Res<Value> {
+        let _lock = self.lock()?;
+        let request = check_request(request)?;
+        let mut task = self.pick(task_id, session)?;
+        self.same_session(&task, session)?;
+        if let Some(other) = self.tasks().iter().find(|t| t.status.active() && t.task_id != task.task_id) {
+            return err("BUSY", format!("task {} đang hoạt động", other.task_id));
+        }
+        let ended = matches!(task.status, Status::Done | Status::Failed)
+            || (task.status == Status::NeedsApproval && task.channel == Channel::Manual);
+        if !ended {
+            return err("STATE", format!("task đang ở {:?}, chỉ hỏi tiếp khi task đã xong", task.status));
+        }
+        if !task.worktree.is_dir() {
+            return err("NOT_FOUND", "worktree của task đã bị dọn, hãy tạo task mới");
+        }
+        let mode = mode.or_else(|| session.and_then(|s| modes::selected(self.paths, s))).unwrap_or(task.requested_mode);
+        modes::check(self.paths, mode)?;
+        let before = task.clone();
+        task.generation += 1;
+        task.follow_ups.push(task.generation);
+        task.requested_mode = mode;
+        task.round_base = task.round;
+        task.resting = Some(task.status);
+        task.deadline = now() + self.project.task_ttl_s;
+        task.reason = String::new();
+        let file = self.dir(&task.task_id).join(format!("request-{}.txt", task.generation));
+        atomic_write(&file, request.as_bytes(), 0o600)?;
+        if let Err(e) = self.issue_packet(&mut task, full) {
+            // For example a packet over the size limit: the finished task stays as it was.
+            self.save(&before)?;
+            return Err(e);
+        }
+        self.log(&task.task_id, "follow_up", json!({"generation": task.generation, "requested_mode": mode}))?;
+        let mut result = self.describe_start(&task, false);
+        result["history"] = json!("local");
+        Ok(result)
+    }
+
+    fn calls_path(&self, task_id: &str) -> PathBuf {
+        self.dir(task_id).join("calls")
     }
 
     pub fn packet_path(&self, task: &Task) -> PathBuf {
@@ -328,7 +464,7 @@ impl Store<'_> {
             "task_id": task.task_id, "status": task.status, "channel": task.channel, "generation": task.generation,
             "base_sha": task.base_sha, "requested_mode": task.requested_mode, "confirmed_mode": task.confirmed_mode,
             "files": task.files, "packet": self.packet_path(task), "note": task.reason, "replayed": replayed,
-            "baseline": task.runs.iter().map(brief).collect::<Vec<_>>(),
+            "baseline": task.runs.iter().filter(|r| r.tree == sha256(b"")).map(brief).collect::<Vec<_>>(),
         })
     }
 
@@ -394,7 +530,11 @@ impl Store<'_> {
             self.project.test(id)?;
         }
         self.writable(&task, session, &[Status::WaitingUser])?;
-        let planned = patch::plan(&Root::open(&task.worktree)?, &self.project, &response.changes)?;
+        let resting = task.resting.filter(|_| response.changes.is_empty());
+        let planned = match resting {
+            Some(_) => vec![],
+            None => patch::plan(&Root::open(&task.worktree)?, &self.project, &response.changes)?,
+        };
         if dry_run {
             return Ok(
                 json!({"dry_run": true, "task_id": task.task_id, "changes": describe(&planned), "summary": policy::redact(&response.summary)}),
@@ -403,14 +543,62 @@ impl Store<'_> {
         if let Some(mode) = attested {
             task.confirmed_mode = json!(mode).as_str().unwrap_or("unknown").into();
             task.mode_source = "user_attested".into();
+            if let Some(turn) = task.turns.last_mut() {
+                turn.confirmed_mode = task.confirmed_mode.clone();
+                turn.confirmed_by = task.mode_source.clone();
+            }
         }
         task.user_pastes += 1;
+        if let Some(status) = resting {
+            return self.answer(&mut task, key, hash, status, &response.summary);
+        }
         self.commit(&mut task, &key, &hash, &planned)?;
         self.finish_round(&mut task, &key)
     }
 
+    /// A follow-up reply without changes. The text is ChatGPT's; the evidence beside it is ntl's.
+    fn answer(&self, task: &mut Task, key: String, hash: String, status: Status, text: &str) -> Res<Value> {
+        task.generation += 1;
+        task.resting = None;
+        task.reason = "đã nhận câu trả lời, mã không đổi".into();
+        let tree = self.tree(task)?;
+        let result = json!({
+            "applied": false, "answered": true, "task_id": task.task_id, "generation": task.generation, "status": status,
+            "reason": task.reason, "answer": policy::redact(text), "changed_lines": self.changed_lines(task)?,
+            "tests": task.runs.iter().filter(|r| r.tree == tree).map(brief).collect::<Vec<_>>(),
+        });
+        task.receipts.insert(key, Receipt { content_sha256: hash, result: result.clone() });
+        self.set(task, status)?;
+        self.log(&task.task_id, "answered", json!({"generation": task.generation}))?;
+        Ok(result)
+    }
+
+    /// Line ranges of the current diff, numbered as in the new files.
+    pub fn changed_lines(&self, task: &Task) -> Res<Vec<Value>> {
+        let args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", &task.base_sha, "--"];
+        let diff = String::from_utf8_lossy(&git(&task.worktree, &args)?).into_owned();
+        let mut files: Vec<(&str, Vec<String>)> = vec![];
+        for line in diff.lines() {
+            if let Some(path) = line.strip_prefix("+++ b/") {
+                files.push((path.trim_end_matches('\t'), vec![]));
+            } else if let Some((_, rest)) = line.strip_prefix("@@ -").and_then(|l| l.split_once(" +"))
+                && let Some((_, ranges)) = files.last_mut()
+            {
+                let range = rest.split(' ').next().unwrap_or("");
+                let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+                let (start, count) = (start.parse::<usize>().unwrap_or(0), count.parse::<usize>().unwrap_or(1));
+                ranges.push(match count {
+                    0 => format!("xóa sau {start}"),
+                    1 => start.to_string(),
+                    n => format!("{start}-{}", start + n - 1),
+                });
+            }
+        }
+        Ok(files.into_iter().map(|(path, lines)| json!({"path": path, "lines": lines})).collect())
+    }
+
     fn check_round(&self, task: &Task) -> Res<()> {
-        if task.round >= self.project.max_rounds {
+        if task.round - task.round_base >= self.project.max_rounds {
             return err("LIMIT", format!("đã hết {} vòng sửa", self.project.max_rounds));
         }
         Ok(())
@@ -460,6 +648,7 @@ impl Store<'_> {
             .collect();
         task.generation += 1;
         task.round += 1;
+        task.resting = None;
         let result =
             json!({"applied": true, "task_id": task.task_id, "generation": task.generation, "round": task.round, "files": files});
         self.log(&task.task_id, "applied", result.clone())?;
@@ -471,10 +660,10 @@ impl Store<'_> {
     }
 
     fn finish_round(&self, task: &mut Task, key: &str) -> Res<Value> {
-        self.run_tests(task, None, None)?;
+        self.run_tests(task, None, None, &never)?;
         self.settle(task)?;
         if task.status == Status::WaitingUser {
-            self.issue_packet(task)?;
+            self.issue_packet(task, false)?;
         }
         let ran = task.runs.iter().rev().take_while(|r| Some(&r.tree) == task.runs.last().map(|l| &l.tree)).count();
         let runs: Vec<Value> = task.runs[task.runs.len() - ran..].iter().map(brief).collect();
@@ -502,8 +691,9 @@ impl Store<'_> {
         Ok(String::from_utf8_lossy(&self.raw_diff(task)?).into_owned())
     }
 
-    /// Run one test, or every allowlisted test, on a disposable copy of the worktree.
-    fn run_tests(&self, task: &mut Task, only: Option<&str>, limit: Option<Duration>) -> Res<()> {
+    /// Run one test, or every allowlisted test, on a disposable copy of the worktree. The cancel flag ends the task;
+    /// `abort` ends only this run.
+    fn run_tests(&self, task: &mut Task, only: Option<&str>, limit: Option<Duration>, abort: &dyn Fn() -> bool) -> Res<()> {
         let specs = match only {
             Some(id) => vec![self.project.test(id)?],
             None => self.project.tests.iter().collect(),
@@ -518,7 +708,8 @@ impl Store<'_> {
             private_dir(&scratch)?;
             context::export(&task.worktree, &scratch)?;
             let flag = self.cancel_flag(task);
-            let run = runner::run(self.paths, spec, &scratch, &tree, limit.unwrap_or(Duration::MAX), &|| flag.exists());
+            let stop = || flag.exists() || abort();
+            let run = runner::run(self.paths, spec, &scratch, &tree, limit.unwrap_or(Duration::MAX), &stop);
             let _ = fs::remove_dir_all(&scratch);
             let run = match run {
                 Ok(run) => run,
@@ -533,7 +724,7 @@ impl Store<'_> {
                 "test",
                 json!({"id": run.test_id, "outcome": run.outcome, "ms": run.duration_ms, "tree": tree}),
             )?;
-            let cancelled = run.outcome == Outcome::Cancelled;
+            let cancelled = run.outcome == Outcome::Cancelled && flag.exists();
             task.runs.push(run);
             if cancelled {
                 self.finish_cancel(task)?;
@@ -562,8 +753,8 @@ impl Store<'_> {
                 task.runs.iter().rev().find(|r| r.test_id == failed.test_id && r.tree != empty && r.tree != failed.tree);
             if previous.is_some_and(|r| r.fingerprint == failed.fingerprint) {
                 (Status::Failed, format!("test {} lặp cùng một lỗi hai lần", failed.test_id))
-            } else if task.round >= self.project.max_rounds {
-                (Status::Failed, format!("test {} còn đỏ sau {} vòng", failed.test_id, task.round))
+            } else if task.round - task.round_base >= self.project.max_rounds {
+                (Status::Failed, format!("test {} còn đỏ sau {} vòng", failed.test_id, task.round - task.round_base))
             } else {
                 let next = if task.channel == Channel::Manual { Status::WaitingUser } else { Status::Running };
                 (next, format!("test {} còn đỏ", failed.test_id))
@@ -577,7 +768,7 @@ impl Store<'_> {
 
     pub fn test(&self, task_id: Option<&str>, only: Option<&str>, session: Option<&str>) -> Res<Value> {
         let _lock = self.lock()?;
-        let mut task = self.pick(task_id)?;
+        let mut task = self.pick(task_id, session)?;
         self.same_session(&task, session)?;
         if self.dir(&task.task_id).join("journal.json").exists() {
             return err("RECOVERY", "lần ghi trước chưa rõ kết quả. Chạy: ntl resume");
@@ -586,13 +777,13 @@ impl Store<'_> {
             return err("CONFIG", "chưa có test trong allowlist. Chạy: ntl init --test 'id=lệnh'");
         }
         let from = task.runs.len();
-        self.run_tests(&mut task, only, None)?;
+        self.run_tests(&mut task, only, None, &never)?;
         let runs: Vec<Value> = task.runs[from..].iter().map(full).collect();
         Ok(json!({"task_id": task.task_id, "status": task.status, "tests": runs}))
     }
 
     pub fn cancel(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
-        let task = self.pick(task_id)?;
+        let task = self.pick(task_id, session)?;
         self.same_session(&task, session)?;
         // The flag first: if another process holds the lock, its test runner sees the flag and stops.
         atomic_write(&self.cancel_flag(&task), b"", 0o600)?;
@@ -621,7 +812,7 @@ impl Store<'_> {
     /// Never re-runs a write. It classifies an interrupted one by hash, then reopens the task.
     pub fn resume(&self, task_id: Option<&str>, rollback: bool, session: Option<&str>) -> Res<Value> {
         let _lock = self.lock()?;
-        let mut task = self.pick(task_id)?;
+        let mut task = self.pick(task_id, session)?;
         self.same_session(&task, session)?;
         if let Some(other) = self.tasks().iter().find(|t| t.status.active() && t.task_id != task.task_id) {
             return err("BUSY", format!("task {} đang hoạt động", other.task_id));
@@ -632,10 +823,14 @@ impl Store<'_> {
         }
         task.deadline = now() + self.project.task_ttl_s;
         task.reason = String::new();
-        self.run_tests(&mut task, None, None)?;
-        self.settle(&mut task)?;
+        self.run_tests(&mut task, None, None, &never)?;
+        // An unanswered follow-up is still open even though the code already passes.
+        if task.resting.is_none() {
+            self.settle(&mut task)?;
+        }
         if !matches!(task.status, Status::Done | Status::Failed | Status::NeedsApproval) {
-            self.issue_packet(&mut task)?;
+            // The user may be in a new chat by now.
+            self.issue_packet(&mut task, true)?;
         }
         self.log(&task.task_id, "resumed", json!({"recovery": recovery, "status": task.status}))?;
         let packet = (task.status == Status::WaitingUser).then(|| self.packet_path(&task));
@@ -692,21 +887,25 @@ impl Store<'_> {
         Ok(if count > 0 { "rolled_back" } else { "not_applied" })
     }
 
-    pub fn status(&self, task_id: Option<&str>) -> Res<Value> {
-        let task = self.pick(task_id)?;
+    pub fn status(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
+        let task = self.pick(task_id, session)?;
+        let calls = fs::metadata(self.calls_path(&task.task_id)).map_or(0, |m| m.len());
         Ok(json!({
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
-            "generation": task.generation, "round": task.round, "max_rounds": self.project.max_rounds,
+            "generation": task.generation, "round": task.round - task.round_base, "max_rounds": self.project.max_rounds,
             "requested_mode": task.requested_mode, "confirmed_mode": task.confirmed_mode, "mode_source": task.mode_source,
             "worktree": task.worktree, "base_sha": task.base_sha, "expires_in_s": task.deadline.saturating_sub(now()),
             "interrupted_write": self.dir(&task.task_id).join("journal.json").exists(),
             "waiting_approval": task.proposals.iter().filter(|(_, p)| !p.approved && !p.applied).map(|(h, _)| h).collect::<Vec<_>>(),
             "packet": self.packet_path(&task), "tests": task.runs.iter().map(brief).collect::<Vec<_>>(),
+            "mcp_token": task.token_sha256.as_ref().and(task.token_deadline).map(|end| {
+                json!({"expires_in_s": end.min(task.deadline).saturating_sub(now()), "calls_left": TOKEN_CALLS.saturating_sub(calls)})
+            }),
         }))
     }
 
-    pub fn report(&self, task_id: Option<&str>) -> Res<Value> {
-        let task = self.pick(task_id)?;
+    pub fn report(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
+        let task = self.pick(task_id, session)?;
         let diff = self.diff(&task)?;
         let path = self.dir(&task.task_id).join("final.patch");
         atomic_write(&path, diff.as_bytes(), 0o600)?;
@@ -715,7 +914,8 @@ impl Store<'_> {
         Ok(json!({
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
             "executor": "ntl (Rust), không phải tool native của OpenCode",
-            "inference_api_calls_by_ntl": 0, "cost": "UNKNOWN",
+            "inference_api_calls_by_ntl": 0, "cost": "UNKNOWN", "cost_guard": guard::last_report(self.paths), "streaming": false,
+            "turns": task.turns, "changed_lines": self.changed_lines(&task)?,
             "requested_mode": task.requested_mode, "confirmed_mode": task.confirmed_mode, "mode_source": task.mode_source,
             "rounds": task.round, "user_pastes": task.user_pastes, "changed_files": changed.lines().collect::<Vec<_>>(),
             "before": task.runs.iter().filter(|r| r.tree == empty).map(brief).collect::<Vec<_>>(),
@@ -736,13 +936,24 @@ impl Store<'_> {
         Ok(json!({"task_id": task.task_id, "approved": hash}))
     }
 
-    /// Resolve an MCP caller. The token is the only thing that links a ChatGPT conversation to a task.
+    /// Resolve an MCP caller and charge one call. The token is the only link between a ChatGPT conversation and a task.
     pub fn authorize(&self, token: &str) -> Res<Task> {
         let denied = || err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
         let Some((id, secret)) = token.split_once('.') else { return denied() };
         let Ok(task) = self.load(id) else { return denied() };
-        if task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str()) || now() > task.deadline {
+        let end = task.token_deadline.map_or(task.deadline, |t| t.min(task.deadline));
+        if task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str()) || now() > end {
             return denied();
+        }
+        // One appended byte per call: atomic without the project lock, which a running test may hold.
+        let path = self.calls_path(id);
+        let mut calls = OpenOptions::new().create(true).append(true).mode(0o600).open(&path).map_err(io(path.display()))?;
+        calls.write_all(b".").map_err(io(path.display()))?;
+        if calls.metadata().map_err(io(path.display()))?.len() > TOKEN_CALLS {
+            return err(
+                "LIMIT",
+                format!("token đã dùng hết {TOKEN_CALLS} lần gọi. Người dùng cần chạy ntl cancel rồi ntl resume"),
+            );
         }
         Ok(task)
     }
@@ -782,7 +993,7 @@ impl Store<'_> {
         self.mcp_gate(&mut task)?;
         self.check_round(&task)?;
         let planned = patch::plan(&Root::open(&task.worktree)?, &self.project, &changes)?;
-        let approved = self.project.write_policy == WritePolicy::Auto;
+        let approved = self.project.auto_approves(planned.iter().map(|p| p.path.as_str()));
         let result = json!({
             "patch_sha256": patch_sha, "approved": approved, "changes": describe(&planned),
             "next": if approved { "call apply_approved_patch" } else { "wait: the user must approve this hash locally; poll task_status" },
@@ -819,7 +1030,8 @@ impl Store<'_> {
         Ok(task.receipts[&key].result.clone())
     }
 
-    pub fn mcp_test(&self, token: &str, request_id: &str, test_id: &str) -> Res<Value> {
+    /// `abort` is the client cancelling this one request, or going away. The task itself stays open.
+    pub fn mcp_test(&self, token: &str, request_id: &str, test_id: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
         let _lock = self.lock()?;
         let mut task = self.authorize(token)?;
         let key = format!("test:{}", check_request_id(request_id)?);
@@ -828,7 +1040,7 @@ impl Store<'_> {
         }
         self.mcp_gate(&mut task)?;
         // The tunnel drops any request older than 120 s, so answer before that.
-        self.run_tests(&mut task, Some(test_id), Some(Duration::from_secs(100)))?;
+        self.run_tests(&mut task, Some(test_id), Some(Duration::from_secs(100)), abort)?;
         let mut result = task.runs.last().map(full).unwrap_or_default();
         if task.status != Status::Paused {
             self.settle(&mut task)?;
@@ -845,12 +1057,18 @@ impl Store<'_> {
         let _lock = self.lock()?;
         let mut removed = vec![];
         for task in self.tasks().iter().filter(|t| matches!(t.status, Status::Done | Status::Failed) && t.worktree.exists()) {
-            self.report(Some(&task.task_id))?;
+            self.report(Some(&task.task_id), None)?;
             git(&self.project.root, &["worktree", "remove", "--force", &task.worktree.to_string_lossy()])?;
             removed.push(task.task_id.clone());
         }
         Ok(json!({"removed_worktrees": removed}))
     }
+}
+
+/// Earlier requests of a task, shortened, for the deterministic summary in a follow-up packet.
+pub fn earlier(requests: &[String]) -> String {
+    let past = &requests[..requests.len().saturating_sub(1)];
+    past.iter().enumerate().map(|(i, r)| format!("- Yêu cầu {}: {}\n", i + 1, clip(r, 600).replace('\n', " "))).collect()
 }
 
 fn check_request_id(id: &str) -> Res<&str> {

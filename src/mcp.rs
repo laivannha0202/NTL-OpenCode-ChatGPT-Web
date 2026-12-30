@@ -14,6 +14,7 @@ use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_ARGS: usize = 768 * 1024;
 const MAX_LINES: usize = 400;
@@ -23,6 +24,8 @@ const MAX_BYTES: usize = 48 * 1024;
 struct Server {
     paths: Arc<Paths>,
     workspace_id: String,
+    /// A task was served here. A server that only answered a health check must not pause someone else's task.
+    used: Arc<AtomicBool>,
 }
 
 #[derive(Deserialize)]
@@ -183,10 +186,31 @@ pub fn tools() -> Vec<Tool> {
 }
 
 impl Server {
-    fn dispatch(&self, name: &str, value: Value, client: &str) -> Res<Value> {
+    /// Runs the call, then records which tool answered what, without arguments or file text.
+    fn dispatch(&self, name: &str, value: Value, client: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
         if value.to_string().len() > MAX_ARGS {
             return err("LIMIT", "tham số quá lớn");
         }
+        let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id.to_string());
+        let path = value["path"].as_str().map(|p| clip(p, 200));
+        let result = self.run(name, value, client, abort);
+        let denied = result.as_ref().is_err_and(|e| e.code == "UNAUTHORIZED");
+        if let Some(id) = task.filter(|_| !denied) {
+            let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &self.workspace_id)? };
+            if store.load(&id).is_ok() {
+                self.used.store(true, Ordering::Relaxed);
+                let code = result.as_ref().map_or_else(|e| e.code, |_| "OK");
+                store.log(
+                    &id,
+                    "call",
+                    json!({"tool": clip(name, 64), "path": path, "result": code, "client": policy::redact(client)}),
+                )?;
+            }
+        }
+        result
+    }
+
+    fn run(&self, name: &str, value: Value, client: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
         if name == "ping" {
             let ping: Ping = args(value)?;
             if ping.nonce.is_empty() || ping.nonce.len() > 128 || policy::has_hidden_chars(&ping.nonce) {
@@ -208,7 +232,7 @@ impl Server {
             }
             "run_named_test" => {
                 let a: RunTest = args(value)?;
-                store.mcp_test(&a.task_token, &a.request_id, &a.test_id)
+                store.mcp_test(&a.task_token, &a.request_id, &a.test_id, abort)
             }
             "project_summary" => {
                 let task = store.authorize(&args::<Token>(value)?.task_token)?;
@@ -246,7 +270,7 @@ impl Server {
             }
             "task_status" => {
                 let task = store.authorize(&args::<Token>(value)?.task_token)?;
-                let mut status = store.status(Some(&task.task_id))?;
+                let mut status = store.status(Some(&task.task_id), None)?;
                 if let Some(map) = status.as_object_mut() {
                     // Local absolute paths are of no use to the caller.
                     map.remove("worktree");
@@ -269,7 +293,8 @@ fn read_slice(task: &Task, a: &ReadSlice) -> Res<Value> {
     if policy::is_sensitive(&a.path) {
         return err("SECRET", format!("{}: tệp nhạy cảm, không chia sẻ", a.path));
     }
-    if !context::tracked(&task.worktree, &[])?.contains(&a.path) {
+    // One literal path, so a large repository is not listed again for every read.
+    if !context::tracked(&task.worktree, &[format!(":(literal){}", a.path)])?.contains(&a.path) {
         return err("NOT_FOUND", format!("{}: không phải tệp tracked được chia sẻ", a.path));
     }
     let (text, hash) = context::shareable(&Root::open(&task.worktree)?, &a.path)?;
@@ -335,8 +360,10 @@ impl ServerHandler for Server {
         let server = self.clone();
         let client = context.peer.peer_info().map_or_else(String::new, |i| clip(&i.client_info.name, 64));
         let value = Value::Object(request.arguments.unwrap_or_default());
-        // Tests block for minutes; keep the protocol loop free to answer pings meanwhile.
-        let result = tokio::task::spawn_blocking(move || server.dispatch(&request.name, value, &client))
+        // Tests block for minutes; keep the protocol loop free to answer pings and cancellations meanwhile.
+        // rmcp cancels `ct` on notifications/cancelled and after the client disconnects.
+        let ct = context.ct.clone();
+        let result = tokio::task::spawn_blocking(move || server.dispatch(&request.name, value, &client, &|| ct.is_cancelled()))
             .await
             .map_err(|e| ErrorData::internal_error(format!("tool task: {e}"), None))?;
         Ok(match result {
@@ -350,7 +377,8 @@ impl ServerHandler for Server {
 pub fn serve(paths: Paths, project: Project) -> Res<()> {
     let paths = Arc::new(paths);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io("tokio"))?;
-    let server = Server { paths: paths.clone(), workspace_id: project.workspace_id.clone() };
+    let used = Arc::new(AtomicBool::new(false));
+    let server = Server { paths: paths.clone(), workspace_id: project.workspace_id.clone(), used: used.clone() };
     eprintln!("ntl mcp: sẵn sàng, workspace {}", project.workspace_id);
     let outcome = runtime.block_on(async {
         let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
@@ -358,6 +386,8 @@ pub fn serve(paths: Paths, project: Project) -> Res<()> {
     });
     // Waits for a tool call already in progress, so its result is recorded before we mark the pause.
     drop(runtime);
-    Store { paths: &paths, project }.disconnected()?;
+    if used.load(Ordering::Relaxed) {
+        Store { paths: &paths, project }.disconnected()?;
+    }
     outcome.map(|_| ()).or_else(|e| err("MCP", policy::redact(&e)))
 }

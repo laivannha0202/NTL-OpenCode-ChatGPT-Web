@@ -13,12 +13,23 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// `ntl open` points XDG_* at a private OpenCode profile. These carry the real locations to the `ntl` it spawns.
+    pub fn inherited(&self) -> [(&'static str, &Path); 3] {
+        [
+            ("NTL_XDG_CONFIG_HOME", self.config.parent().expect("ends in ntl")),
+            ("NTL_XDG_STATE_HOME", self.state.parent().expect("ends in ntl")),
+            ("NTL_XDG_CACHE_HOME", self.cache.parent().expect("ends in ntl")),
+        ]
+    }
     pub fn load() -> Res<Self> {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) else {
             return err("IO", "HOME không hợp lệ");
         };
         let dir = |var: &str, fallback: &str| {
-            std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(fallback))
+            [format!("NTL_{var}"), var.to_string()]
+                .iter()
+                .find_map(|v| std::env::var_os(v).map(PathBuf::from).filter(|p| p.is_absolute()))
+                .unwrap_or_else(|| home.join(fallback))
         };
         let config = dir("XDG_CONFIG_HOME", ".config");
         Ok(Self {
@@ -50,7 +61,7 @@ pub enum WritePolicy {
     Auto,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum WebMode {
     Auto,
@@ -87,6 +98,9 @@ pub struct Project {
     pub task_ttl_s: u64,
     pub share_acknowledged: bool,
     pub last_mode: Option<WebMode>,
+    /// With `write_policy: auto`, only these files or directories skip local approval. Empty means the whole worktree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_paths: Vec<String>,
 }
 
 impl Project {
@@ -103,6 +117,7 @@ impl Project {
             task_ttl_s: 4 * 3600,
             share_acknowledged: false,
             last_mode: None,
+            auto_paths: vec![],
         }
     }
 
@@ -136,12 +151,23 @@ impl Project {
         Self::load_id(paths, &id)
     }
 
+    /// Whether the user has already authorized an MCP patch touching exactly these paths.
+    pub fn auto_approves<'a>(&self, mut paths: impl Iterator<Item = &'a str>) -> bool {
+        self.write_policy == WritePolicy::Auto
+            && (self.auto_paths.is_empty() || paths.all(|p| self.auto_paths.iter().any(|a| within(p, a))))
+    }
+
     pub fn test(&self, id: &str) -> Res<&TestSpec> {
         self.tests
             .iter()
             .find(|t| t.id == id)
             .map_or_else(|| err("POLICY", format!("test_id không có trong allowlist: {id}")), Ok)
     }
+}
+
+/// `path` is `dir` itself or lies below it.
+pub fn within(path: &str, dir: &str) -> bool {
+    path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
 pub fn workspace_id(root: &Path) -> String {

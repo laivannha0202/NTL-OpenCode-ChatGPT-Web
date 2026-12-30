@@ -19,6 +19,7 @@ interface Payload {
   yes?: boolean
   copy?: boolean
   flag?: boolean
+  full?: boolean
 }
 interface TestRow { id: string; outcome: string; ms: number }
 type Result = Record<string, unknown>
@@ -59,15 +60,16 @@ function call(operation: string, sessionID: string, directory: string, payload: 
   })
 }
 
-/** Leading `--file x --auto --think --yes` flags, then free text. */
+/** Leading `--file x --auto --think --yes --full` flags, then free text. */
 function parseRequest(input: string): Payload {
   const payload: Payload = { files: [] }
   let rest = input.trim()
   for (;;) {
-    const flag = /^--(file)\s+(?:"([^"]+)"|(\S+))\s*|^--(auto|think|yes)(?:\s+|$)/.exec(rest)
+    const flag = /^--(file)\s+(?:"([^"]+)"|(\S+))\s*|^--(auto|think|yes|full)(?:\s+|$)/.exec(rest)
     if (!flag) break
     if (flag[1]) payload.files!.push(flag[2] ?? flag[3]!)
     else if (flag[4] === "yes") payload.yes = true
+    else if (flag[4] === "full") payload.full = true
     else payload.mode = flag[4] as Mode
     rest = rest.slice(flag[0].length)
   }
@@ -78,9 +80,11 @@ function parseRequest(input: string): Payload {
 const tests = (label: string, rows: unknown) =>
   ((rows as TestRow[] | undefined) ?? []).map((t) => `${label}: test ${t.id} ${t.outcome} (${t.ms} ms)`)
 
-const pasteSteps = (r: Result, packet: unknown) => [
+const pasteSteps = (r: Result, packet: unknown, sameChat = false) => [
   r.copied ? "Gói đã nằm trong clipboard." : `Chưa chép được vào clipboard. Mở tệp: ${packet}`,
-  "1. Mở chatgpt.com, tự chọn chế độ, dán (Ctrl+V) và gửi.",
+  sameChat
+    ? "1. Dán tiếp vào đúng đoạn chat cũ và gửi. Tệp không đổi không được gửi lại."
+    : "1. Mở chatgpt.com, tự chọn chế độ, dán (Ctrl+V) và gửi.",
   "2. Bấm Copy ở khối JSON trong câu trả lời.",
   "3. Quay lại đây, gõ /ntl-apply. ntl đọc khối JSON từ clipboard.",
 ]
@@ -99,13 +103,47 @@ function showPack(r: Result): string {
   ].join("\n")
 }
 
+const changedLines = (r: Result) =>
+  ((r.changed_lines as { path: string; lines: string[] }[] | undefined) ?? []).map((c) => `Dòng đã đổi: ${c.path} ${c.lines.join(", ")}`)
+
+function showFollow(r: Result): string {
+  return [
+    `Task ${r.task_id}: ${r.status}, lượt ${r.generation}`,
+    `Chế độ yêu cầu: ${r.requested_mode}. Xác nhận: ${r.confirmed_mode}`,
+    ...(r.channel === "web_mcp"
+      ? [r.copied ? "Prompt MCP đã nằm trong clipboard." : `Mở tệp: ${r.packet}`]
+      : pasteSteps(r, r.packet, true)),
+    "Đã mở đoạn chat mới? Hủy bằng /ntl-cancel rồi /ntl-resume để có gói đầy đủ.",
+  ].join("\n")
+}
+
+function showModes(r: Result): string {
+  const rows = r.modes as { mode: string; selected: boolean; account_access: string; manual: string }[]
+  return [
+    ...rows.map((m) => `${m.selected ? "●" : "○"} ${m.mode}: /models KHÔNG, dán tay ${m.manual}, tài khoản ${m.account_access}, streaming không`),
+    "",
+    String(r.reason),
+    "Chọn cho phiên này: /ntl-modes auto hoặc /ntl-modes think",
+  ].join("\n")
+}
+
 function showApply(r: Result): string {
+  if (r.answered)
+    return [
+      `Task ${r.task_id}: ${r.status}`,
+      "ChatGPT trả lời (ntl không kiểm chứng):",
+      String(r.answer),
+      "",
+      "Bằng chứng từ máy này:",
+      ...changedLines(r),
+      ...tests("Test", r.tests),
+    ].join("\n")
   const files = ((r.files as { path: string }[] | undefined) ?? []).map((f) => f.path)
   return [
     `Task ${r.task_id}: ${r.status}. ${r.reason ?? ""}${r.replayed ? " (phản hồi đã nhận trước đó, không ghi lại)" : ""}`,
     `Đã sửa: ${files.join(", ")}`,
     ...tests("Sau khi sửa", r.tests),
-    ...(r.next_packet ? ["", "Gói tiếp theo có lỗi thật:", ...pasteSteps(r, r.next_packet)] : ["Xem diff: /ntl-report"]),
+    ...(r.next_packet ? ["", "Gói tiếp theo có lỗi thật:", ...pasteSteps(r, r.next_packet, true)] : ["Xem diff: /ntl-report. Hỏi tiếp: /ntl-follow câu hỏi"]),
   ].join("\n")
 }
 
@@ -115,6 +153,7 @@ function showReport(r: Result): string {
     ...tests("Trước", r.before),
     ...tests("Sau", r.after),
     `Người thực thi: ${r.executor}`,
+    ...changedLines(r),
     `Vòng sửa: ${r.rounds}. Số lần dán: ${r.user_pastes}. Phí: ${r.cost}`,
     `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}`,
     "",
@@ -124,11 +163,13 @@ function showReport(r: Result): string {
 
 function showStatus(r: Result): string {
   const waiting = r.waiting_approval as string[]
+  const token = r.mcp_token as { expires_in_s: number; calls_left: number } | null
   return [
     `Task ${r.task_id}: ${r.status}. ${r.reason}`,
     `Vòng ${r.round}/${r.max_rounds}, lượt ${r.generation}`,
     ...(r.interrupted_write ? ["Có lần ghi dở. Dùng /ntl-resume"] : []),
     ...waiting.map((hash) => `Chờ duyệt: /ntl-approve ${hash}`),
+    ...(token ? [`Token MCP: còn ${Math.floor(token.expires_in_s / 60)} phút, ${token.calls_left} lần gọi`] : []),
     ...tests("Test", r.tests),
   ].join("\n")
 }
@@ -188,6 +229,8 @@ const plugin: Plugin.Definition = {
     const commands = [
       add("ntl", "Tạo gói cho ChatGPT Web: [--think|--auto] [--file tệp] [--yes] yêu cầu", "pack", showPack, (t) => parseRequest(t)),
       add("ntl-mcp", "Như /ntl nhưng ChatGPT tự gọi tool qua MCP đã kết nối", "pack", showPack, (t) => ({ ...parseRequest(t), web_mcp: true })),
+      add("ntl-follow", "Hỏi hoặc yêu cầu tiếp trên task đã xong: [--think|--auto] [--full] câu hỏi", "follow", showFollow, (t) => parseRequest(t)),
+      add("ntl-modes", "Auto và Think: trạng thái, và chọn cho phiên này", "modes", showModes, (t) => (t === "auto" || t === "think" ? { mode: t } : {}), 30),
       add("ntl-apply", "Vá theo JSON trong clipboard, chạy test, báo kết quả", "apply", showApply),
       add("ntl-approve", "Duyệt bản vá MCP theo hash", "approve", plain, (text) => ({ text }), 30),
       add("ntl-status", "Trạng thái task ntl", "status", showStatus, undefined, 30),

@@ -23,7 +23,14 @@ impl NtlError {
             "POLICY" | "SECRET" | "PATH" | "PROTECTED" | "SCHEMA" | "PATCH" | "UNAUTHORIZED" | "NEEDS_CONFIRM" => 3,
             "STALE" | "ID_REUSE" | "BUSY" | "CONFLICT" | "RECOVERY" | "STATE" | "SESSION" => 4,
             "TEST_FAILED" => 5,
-            "BLOCKED" | "NO_SANDBOX" | "NO_GIT" | "EXPIRED" | "NOT_TRUSTED" | "LIMIT" => 6,
+            "BLOCKED"
+            | "NO_SANDBOX"
+            | "NO_GIT"
+            | "EXPIRED"
+            | "NOT_TRUSTED"
+            | "LIMIT"
+            | "COST_GUARD_UNVERIFIED"
+            | "MODE_UNAVAILABLE" => 6,
             _ => 1,
         }
     }

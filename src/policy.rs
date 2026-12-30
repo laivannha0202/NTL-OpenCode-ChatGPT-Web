@@ -1,8 +1,8 @@
 //! What may be read, shared or written. Every rule here is independent of anything a model says.
-use crate::config::Project;
+use crate::config::{Project, within};
 use crate::util::{Res, err};
 use regex::{Regex, RegexSet};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 /// Syntactic check on a repository-relative path. Symlinks are handled at open time by `patch`.
 pub fn check_path(rel: &str) -> Res<()> {
@@ -96,7 +96,7 @@ pub fn write_protection(rel: &str, project: &Project) -> Option<&'static str> {
         Some("cấu hình Git, CI, hook hoặc OpenCode")
     } else if project.protect_tests && is_test(rel) {
         Some("test chuẩn, không được sửa để làm xanh kết quả")
-    } else if project.protected.iter().any(|p| rel == p || rel.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('/'))) {
+    } else if project.protected.iter().any(|p| within(rel, p)) {
         Some("nằm trong danh sách protected của dự án")
     } else {
         None
@@ -117,18 +117,22 @@ const SECRETS: &[&str] = &[
     r#"(?i)\b[a-z_]*(?:password|passwd|secret|api_?key|access_?token|auth_?token)["']?\s*[:=]\s*["'][^"'\s]{8,}["']"#,
 ];
 
+/// ASCII word boundaries. The Unicode ones push the engine onto its slowest path as soon as a file holds one
+/// non-ASCII letter, which is every file written in Vietnamese.
+fn patterns() -> impl Iterator<Item = String> {
+    SECRETS.iter().map(|p| p.replace(r"\b", r"(?-u:\b)"))
+}
+
 pub fn has_secret(text: &str) -> bool {
-    static SET: OnceLock<RegexSet> = OnceLock::new();
-    SET.get_or_init(|| RegexSet::new(SECRETS).expect("static patterns")).is_match(text)
+    static SET: LazyLock<RegexSet> = LazyLock::new(|| RegexSet::new(patterns()).expect("static patterns"));
+    SET.is_match(text)
 }
 
 pub fn redact(text: &str) -> String {
-    static ALL: OnceLock<Regex> = OnceLock::new();
-    ALL.get_or_init(|| {
-        Regex::new(&SECRETS.iter().map(|p| format!("(?:{p})")).collect::<Vec<_>>().join("|")).expect("static patterns")
-    })
-    .replace_all(text, "[ĐÃ CHE]")
-    .into_owned()
+    static ALL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&patterns().map(|p| format!("(?:{p})")).collect::<Vec<_>>().join("|")).expect("static patterns")
+    });
+    ALL.replace_all(text, "[ĐÃ CHE]").into_owned()
 }
 
 /// Control and bidirectional characters can hide code from a reviewer.

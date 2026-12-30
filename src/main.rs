@@ -1,10 +1,13 @@
 mod capability;
 mod config;
 mod context;
+mod guard;
 mod install;
 mod mcp;
+mod modes;
 mod patch;
 mod policy;
+mod probe;
 mod runner;
 mod session;
 mod util;
@@ -42,6 +45,9 @@ enum Cmd {
         /// Thêm kiểm tra tunnel và nonce MCP
         #[arg(long)]
         live: bool,
+        /// Bạn xác nhận các lần gọi MCP vừa rồi đến từ phiên ChatGPT Free của chính bạn
+        #[arg(long, requires = "live")]
+        attest_free: bool,
     },
     /// Tin cậy dự án này và khai báo test được phép chạy
     Init {
@@ -60,6 +66,9 @@ enum Cmd {
         /// Bản vá qua MCP cần duyệt từng hash (ask) hay tự áp dụng trong worktree (auto)
         #[arg(long)]
         write: Option<WritePolicy>,
+        /// Với --write auto, chỉ tự áp dụng khi bản vá nằm gọn trong tệp hoặc thư mục này. Lặp được
+        #[arg(long = "auto-path", value_name = "PATH")]
+        auto_paths: Vec<String>,
         /// Cho phép bản vá sửa cả tệp test
         #[arg(long)]
         allow_test_edits: bool,
@@ -83,6 +92,30 @@ enum Cmd {
         /// Chép gói vào clipboard X11 bằng xclip
         #[arg(long)]
         copy: bool,
+    },
+    /// Hỏi hoặc yêu cầu tiếp trên task đã xong, kèm tóm tắt từ nhật ký của ntl
+    Follow {
+        /// Câu hỏi hoặc yêu cầu. Bỏ trống để đọc từ stdin
+        request: Vec<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        mode: Option<WebMode>,
+        /// Gửi lại đủ mọi tệp, dùng khi bạn mở đoạn chat mới
+        #[arg(long)]
+        full: bool,
+        /// Chép gói vào clipboard X11 bằng xclip
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Auto và Think: cái gì dùng được, vì sao không có trong /models
+    Modes {
+        /// Bạn thấy tài khoản có chế độ này trên chatgpt.com
+        #[arg(long, value_name = "MODE")]
+        available: Option<WebMode>,
+        /// Bạn thấy tài khoản không có chế độ này. ntl sẽ từ chối nó trong 24 giờ, không tự đổi
+        #[arg(long, value_name = "MODE")]
+        unavailable: Option<WebMode>,
     },
     /// Kiểm tra phản hồi, vá worktree, chạy test, tạo gói tiếp theo nếu còn đỏ
     Apply {
@@ -126,7 +159,7 @@ enum Cmd {
         #[arg(long)]
         task: Option<String>,
     },
-    /// Mở OpenCode với mọi provider model bị chặn, nên prompt gõ nhầm không đi tới Zen hay API nào
+    /// Mở OpenCode trong profile riêng, không provider, không mạng ngoài. Không cách ly được thì không mở
     Open {
         /// Chỉ cho provider openai, để thử "Sign in with ChatGPT" chính thức qua /connect
         #[arg(long)]
@@ -134,6 +167,13 @@ enum Cmd {
         /// Tham số chuyển cho opencode, đặt sau --
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Bằng chứng về chi phí của lần ntl open gần nhất
+    Cost,
+    /// Thử MCP từ chính ChatGPT trên repo mồi, không đụng dự án thật
+    Probe {
+        #[command(subcommand)]
+        command: ProbeCmd,
     },
     /// Xóa worktree của các task đã kết thúc
     Clean,
@@ -158,6 +198,14 @@ enum Cmd {
     /// Một yêu cầu JSON từ plugin OpenCode qua stdin
     #[command(hide = true)]
     Rpc,
+}
+
+#[derive(Subcommand)]
+enum ProbeCmd {
+    /// Tạo repo mồi, giá trị ngẫu nhiên và prompt để dán vào ChatGPT
+    Start,
+    /// Đọc nhật ký xem ChatGPT đã làm được bước nào
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -193,6 +241,7 @@ struct Payload {
     yes: bool,
     copy: bool,
     flag: bool,
+    full: bool,
 }
 
 fn read_limited(mut from: impl Read) -> Res<Vec<u8>> {
@@ -244,8 +293,18 @@ fn rpc(paths: &Paths) -> Value {
         // Empty on OpenCode's home screen, before any session exists.
         let session = Some(call.session_id.as_str()).filter(|s| !s.is_empty());
         let project = Project::find(paths, &p.directory);
-        if call.operation == "doctor" {
-            return capability::doctor(paths, project, p.flag);
+        match call.operation.as_str() {
+            "doctor" => return capability::doctor(paths, project, p.flag),
+            "modes" => {
+                if let Some(mode) = p.mode {
+                    let Some(session) = session else {
+                        return err("STATE", "chưa có phiên OpenCode. Mở một phiên rồi chọn lại, hoặc dùng /ntl --auto");
+                    };
+                    modes::select(paths, session, mode)?;
+                }
+                return Ok(modes::report(paths, session));
+            }
+            _ => {}
         }
         let project = project?;
         if call.workspace_id.is_some_and(|w| w != project.workspace_id) {
@@ -268,14 +327,15 @@ fn rpc(paths: &Paths) -> Value {
             "apply" if p.text.trim().is_empty() => store.apply(&from_clipboard()?, p.flag, session, p.mode),
             "apply" => store.apply(p.text.as_bytes(), p.flag, session, p.mode),
             "approve" => store.approve(p.text.trim(), session),
-            "status" => store.status(None),
-            "report" => store.report(None),
+            "follow" => store.follow(&p.text, p.mode, p.full, None, session),
+            "status" => store.status(None, session),
+            "report" => store.report(None, session),
             "test" => store.test(None, None, session),
             "cancel" => store.cancel(None, session),
             "resume" => store.resume(None, p.flag, session),
             other => err("SCHEMA", format!("không có thao tác {other}")),
         }?;
-        if p.copy && matches!(call.operation.as_str(), "pack" | "apply" | "resume") {
+        if p.copy && matches!(call.operation.as_str(), "pack" | "apply" | "resume" | "follow") {
             copy_to_clipboard(&mut result);
         }
         Ok(result)
@@ -288,44 +348,8 @@ fn rpc(paths: &Paths) -> Value {
     }
 }
 
-/// The lock travels in the environment of private OpenCode servers; no config file changes.
-/// OpenCode lets config loaded earlier overrule this policy, so repository config is switched off and the
-/// result is checked against the real model list before the interface opens.
-fn open(paths: &Paths, dir: &std::path::Path, chatgpt: bool, args: &[String]) -> Res<Value> {
-    use std::os::unix::process::CommandExt;
-    let Some(opencode) = capability::find_program(paths, "opencode") else {
-        return err("BLOCKED", "không tìm thấy opencode");
-    };
-    let mut policies = vec![json!({"action": "provider.use", "resource": "*", "effect": "deny"})];
-    if chatgpt {
-        policies.push(json!({"action": "provider.use", "resource": "openai", "effect": "allow"}));
-    }
-    let policy = json!({"policies": policies}).to_string();
-    let locked = || {
-        let mut c = std::process::Command::new(&opencode);
-        c.current_dir(dir).env("OPENCODE_CONFIG_CONTENT", &policy).env("OPENCODE_CONFIG_PROJECT_DISABLE", "1");
-        // A billed API key must never stand in for the ChatGPT plan.
-        c.env_remove("OPENAI_API_KEY");
-        c
-    };
-    let out = locked().args(["models", "--standalone"]).stdin(std::process::Stdio::null()).output().map_err(io("opencode"))?;
-    if !out.status.success() {
-        return err("BLOCKED", "không đọc được danh sách model để xác nhận khóa provider");
-    }
-    let listed = String::from_utf8_lossy(&out.stdout);
-    let leak = listed.lines().map(str::trim).find(|l| l.contains('/') && !(chatgpt && l.starts_with("openai/")));
-    if let Some(model) = leak {
-        return err(
-            "BLOCKED",
-            format!("cấu hình OpenCode của bạn vẫn cho phép {model}, ntl không mở. Kiểm tra \"policies\" trong opencode.json(c)"),
-        );
-    }
-    let e = locked().args(args).arg("--standalone").exec();
-    err("IO", format!("opencode: {e}"))
-}
-
 fn init(paths: &Paths, dir: &std::path::Path, cmd: Cmd) -> Res<Value> {
-    let Cmd::Init { tests, ro_binds, timeout, protect, write, allow_test_edits } = cmd else {
+    let Cmd::Init { tests, ro_binds, timeout, protect, write, auto_paths, allow_test_edits } = cmd else {
         unreachable!("caller matched Init")
     };
     let root = config::repo_root(dir)?;
@@ -356,11 +380,24 @@ fn init(paths: &Paths, dir: &std::path::Path, cmd: Cmd) -> Res<Value> {
             project.protected.push(path);
         }
     }
+    for path in auto_paths {
+        policy::check_path(&path)?;
+        if !project.auto_paths.contains(&path) {
+            project.auto_paths.push(path);
+        }
+    }
     project.write_policy = write.unwrap_or(project.write_policy);
     project.protect_tests &= !allow_test_edits;
     project.save(paths)?;
     let file = Project::file(paths, &project.workspace_id);
     Ok(json!({"config": file, "project": project}))
+}
+
+fn request_text(words: Vec<String>) -> Res<String> {
+    if !words.is_empty() {
+        return Ok(words.join(" "));
+    }
+    Ok(String::from_utf8_lossy(&read_limited(std::io::stdin().lock())?).into_owned())
 }
 
 fn run(paths: &Paths, cli: Cli) -> Res<Value> {
@@ -370,14 +407,15 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
     };
     let store = || Ok(Store { paths, project: Project::find(paths, &dir)? });
     match cli.command {
-        Cmd::Doctor { live, .. } => capability::doctor(paths, Project::find(paths, &dir), live),
+        Cmd::Doctor { live, attest_free, .. } => {
+            if attest_free {
+                capability::attest_free(paths)?;
+            }
+            capability::doctor(paths, Project::find(paths, &dir), live)
+        }
         cmd @ Cmd::Init { .. } => init(paths, &dir, cmd),
         Cmd::Pack { request, files, mode, channel, yes, copy } => {
-            let request = if request.is_empty() {
-                String::from_utf8_lossy(&read_limited(std::io::stdin().lock())?).into_owned()
-            } else {
-                request.join(" ")
-            };
+            let request = request_text(request)?;
             let start = |confirmed| StartOptions {
                 request: request.clone(),
                 channel,
@@ -408,6 +446,21 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             }
             Ok(result)
         }
+        Cmd::Follow { request, task, mode, full, copy } => {
+            let mut result = store()?.follow(&request_text(request)?, mode, full, task.as_deref(), None)?;
+            if copy {
+                copy_to_clipboard(&mut result);
+            }
+            Ok(result)
+        }
+        Cmd::Modes { available, unavailable } => {
+            for (mode, seen) in [(available, true), (unavailable, false)] {
+                if let Some(mode) = mode {
+                    modes::observe(paths, mode, seen)?;
+                }
+            }
+            Ok(modes::report(paths, None))
+        }
         Cmd::Apply { response, dry_run, saw_mode } => {
             let bytes = match response {
                 None => from_clipboard()?,
@@ -418,11 +471,14 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         }
         Cmd::Approve { patch_sha256 } => store()?.approve(&patch_sha256, None),
         Cmd::Test { test_id, task } => store()?.test(task.as_deref(), test_id.as_deref(), None),
-        Cmd::Status { task } => store()?.status(task.as_deref()),
+        Cmd::Status { task } => store()?.status(task.as_deref(), None),
         Cmd::Resume { task, rollback } => store()?.resume(task.as_deref(), rollback, None),
         Cmd::Cancel { task } => store()?.cancel(task.as_deref(), None),
-        Cmd::Report { task } => store()?.report(task.as_deref()),
-        Cmd::Open { chatgpt, args } => open(paths, &dir, chatgpt, &args),
+        Cmd::Report { task } => store()?.report(task.as_deref(), None),
+        Cmd::Open { chatgpt, args } => guard::open(paths, &dir, chatgpt, &args),
+        Cmd::Cost => Ok(guard::last_report(paths)),
+        Cmd::Probe { command: ProbeCmd::Start } => probe::start(paths),
+        Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
         Cmd::Clean => store()?.clean(),
         Cmd::Install { dry_run } => install::install(paths, dry_run),
         Cmd::Uninstall { dry_run, purge } => install::uninstall(paths, dry_run, purge),
@@ -488,7 +544,7 @@ fn render(command: &str, value: &Value) -> String {
                 map.remove(k);
             }
         }
-        if map.get("packet").is_some_and(|p| p.is_string()) && command == "pack" {
+        if map.get("packet").is_some_and(|p| p.is_string()) && matches!(command, "pack" | "follow") {
             map.insert("next".into(), json!("dán nội dung packet vào ChatGPT Web, bấm Copy ở khối JSON trả lời, rồi: ntl apply"));
         }
     }

@@ -1,8 +1,10 @@
 //! `ntl doctor`: each check reports PASS, FAIL, BLOCKED or UNKNOWN with a concrete reason.
 use crate::config::{Paths, Project, TestSpec};
+use crate::guard;
 use crate::install;
 use crate::runner::{self, Outcome};
-use crate::util::{Res, atomic_write, now, private_dir, random_hex, sha256};
+use crate::session::{Channel, Store};
+use crate::util::{Res, atomic_write, err, now, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -20,6 +22,9 @@ struct Nonces {
     confirmed_at: Option<u64>,
     /// As declared by the peer; not proof of who it is.
     client: String,
+    /// The user stated that the confirmed calls came from their own ChatGPT Free chat.
+    #[serde(default)]
+    attested_at: Option<u64>,
 }
 
 fn nonces(paths: &Paths) -> Nonces {
@@ -45,9 +50,62 @@ pub fn record_nonce(paths: &Paths, nonce: &str, client: &str) -> Res<()> {
     if all.issued.remove(&sha256(nonce.as_bytes())).is_some_and(|at| now() < at + NONCE_TTL) {
         all.confirmed_at = Some(now());
         all.client = client.to_string();
+        // A statement about an earlier connection says nothing about this one.
+        all.attested_at = None;
         save_nonces(paths, &all)?;
     }
     Ok(())
+}
+
+/// The user's own word is the only evidence of the account's plan. Without a returned nonce there is nothing to attest.
+pub fn attest_free(paths: &Paths) -> Res<()> {
+    let mut all = nonces(paths);
+    if all.confirmed_at.is_none() {
+        return err("STATE", "chưa có lần gọi nào mang nonce quay về, nên chưa có gì để xác nhận. Chạy: ntl doctor --live");
+    }
+    all.attested_at = Some(now());
+    save_nonces(paths, &all)
+}
+
+/// Start our own server the way tunnel-client does and speak the protocol to it.
+fn self_test(root: &Path) -> Result<usize, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .arg("--root")
+        .arg(root)
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let (mut stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+        "capabilities": {}, "clientInfo": {"name": "ntl-doctor", "version": env!("CARGO_PKG_VERSION")}}});
+    let sent = writeln!(stdin, "{hello}")
+        .and_then(|()| writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})))
+        .and_then(|()| writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})));
+    let mut lines = BufReader::new(stdout).lines();
+    let mut next = || lines.next().and_then(Result::ok).and_then(|l| serde_json::from_str::<Value>(&l).ok());
+    let (first, second) = if sent.is_ok() { (next(), next()) } else { (None, None) };
+    drop(stdin);
+    let _ = child.wait();
+    match (first, second.as_ref().and_then(|v| v["result"]["tools"].as_array())) {
+        (Some(hello), Some(tools)) if hello["result"]["serverInfo"]["name"] == "ntl" => Ok(tools.len()),
+        _ => Err("server không trả lời đúng giao thức".into()),
+    }
+}
+
+/// Tools that were called successfully through any MCP client, from the call log of this project's MCP tasks.
+fn called_tools(store: &Store) -> std::collections::BTreeSet<String> {
+    let logs =
+        store.tasks().into_iter().filter(|t| t.channel == Channel::WebMcp).map(|t| store.dir(&t.task_id).join("events.jsonl"));
+    logs.filter_map(|p| fs::read_to_string(p).ok())
+        .flat_map(|text| text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>())
+        .filter(|e| e["event"] == "call" && e["detail"]["result"] == "OK")
+        .filter_map(|e| e["detail"]["tool"].as_str().map(str::to_string))
+        .collect()
 }
 
 pub fn find_program(paths: &Paths, name: &str) -> Option<PathBuf> {
@@ -111,7 +169,7 @@ fn probe_sandbox(paths: &Paths) -> Res<String> {
     if run.outcome == Outcome::Passed {
         Ok(run.limits)
     } else {
-        crate::util::err("NO_SANDBOX", format!("phép thử cách ly thất bại: {:?}", run.outcome))
+        err("NO_SANDBOX", format!("phép thử cách ly thất bại: {:?}", run.outcome))
     }
 }
 
@@ -154,11 +212,23 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
     }
     let (result, detail) = install::plugin_state(paths);
     add("A.plugin", result, detail);
+    if let Ok(p) = &project {
+        match self_test(&p.root) {
+            Ok(n) => add("mcp.local_stdio", "PASS", format!("initialize và tools/list đạt, {n} tool. Chỉ là máy này tự gọi")),
+            Err(e) => add("mcp.local_stdio", "FAIL", e),
+        }
+    }
+    let guard = guard::last_report(paths);
+    add(
+        "cost_guard",
+        if guard["paid_inference_requests_observed"] == 0 { "PASS" } else { "UNKNOWN" },
+        format!("lần ntl open gần nhất: {}. {}", guard["mode"].as_str().unwrap_or(""), guard["coverage"].as_str().unwrap_or("")),
+    );
     add(
         "E.opencode_to_chatgpt",
-        "UNKNOWN",
-        "có hợp đồng chính thức: Sign in with ChatGPT, OpenCode 2.x hỗ trợ sẵn. Tài liệu mâu thuẫn về tài khoản Free và có người dùng Free \
-         báo lỗi 400. Tự thử: ntl open --chatgpt, rồi /connect, OpenAI, Sign in with ChatGPT. Đây không phải phiên chat web"
+        "BLOCKED",
+        "AUTH_PLAN_UNSUPPORTED: Sign in with ChatGPT của OpenCode ghi cần Plus hoặc Pro, người dùng Free báo lỗi 400. Help Center lại ghi \
+         công cụ mã nguồn mở dùng được với mọi tài khoản. ntl chưa thử. Đây là Responses API, không phải phiên chat web"
             .into(),
     );
     add(
@@ -168,6 +238,7 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
             .into(),
     );
 
+    let mut web_mcp = false;
     if live {
         let recorded = nonces(paths);
         add(
@@ -215,8 +286,36 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool) -> Res<Value> {
                 );
             }
         }
+        let attested = recorded.confirmed_at.is_some() && recorded.attested_at.is_some();
+        for id in ["mcp.chatgpt_origin", "mcp.free_plan"] {
+            match attested {
+                true => add(id, "PASS", "user_observed: bạn đã xác nhận bằng --attest-free. ntl không tự kiểm chứng được".into()),
+                false => add(
+                    id,
+                    "UNKNOWN",
+                    "giao thức không cho biết ai gọi. Khi chính bạn thấy ChatGPT Free gọi: ntl doctor --live --attest-free"
+                        .into(),
+                ),
+            }
+        }
+        let called = project.ok().map(|project| called_tools(&Store { paths, project })).unwrap_or_default();
+        web_mcp = attested;
+        for (id, tool) in [
+            ("mcp.tool_read", "read_slice"),
+            ("mcp.tool_write", "apply_approved_patch"),
+            ("mcp.named_test", "run_named_test"),
+            ("mcp.result_return", "git_diff"),
+        ] {
+            let seen = called.contains(tool);
+            web_mcp &= seen;
+            match (seen, attested) {
+                (true, true) => add(id, "PASS", format!("{tool} đã trả kết quả, nguồn gọi do bạn xác nhận")),
+                (true, false) => add(id, "UNKNOWN", format!("{tool} đã trả kết quả cho một client chưa rõ nguồn")),
+                (false, _) => add(id, "UNKNOWN", format!("chưa thấy lần gọi {tool} nào thành công trong dự án này")),
+            }
+        }
         add("cost", "UNKNOWN", "ntl không gọi API suy luận. Không kiểm tra được trang thanh toán của bạn".into());
     }
-    let mode = if checks.iter().any(|c| c["id"] == "D.mcp_roundtrip" && c["result"] == "PASS") { "WEB_MCP" } else { "MANUAL" };
+    let mode = if web_mcp { "WEB_MCP" } else { "MANUAL" };
     Ok(json!({"live": live, "highest_mode": mode, "checks": checks}))
 }

@@ -1,6 +1,6 @@
 //! Per-user install. Touches exactly three files, all recorded by hash; OpenCode's own config is never opened.
 use crate::config::Paths;
-use crate::util::{Res, atomic_write, err, io, sha256};
+use crate::util::{Res, atomic_write, err, io, private_dir, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -44,14 +44,26 @@ pub fn plugin_state(paths: &Paths) -> (&'static str, String) {
     }
 }
 
+fn tui_source(bin: &Path) -> Res<Vec<u8>> {
+    match bin.to_str().filter(|s| !s.contains(['"', '\\', '\n'])) {
+        Some(text) => Ok(TUI.replace(PLACEHOLDER, text).into_bytes()),
+        None => err("PATH", format!("đường dẫn có ký tự không hỗ trợ: {}", bin.display())),
+    }
+}
+
+/// The plugin for ntl's own OpenCode profile, tied to the binary that is running now.
+pub fn write_plugin(dir: &Path) -> Res<()> {
+    let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(io("current_exe"))?;
+    private_dir(dir)?;
+    atomic_write(&dir.join("tui.tsx"), &tui_source(&exe)?, 0o600)?;
+    atomic_write(&dir.join("server.ts"), SERVER.as_bytes(), 0o600)
+}
+
 pub fn install(paths: &Paths, dry_run: bool) -> Res<Value> {
     let bin = paths.home.join(".local/bin/ntl");
     let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(io("current_exe"))?;
     let exe_bytes = fs::read(&exe).map_err(io(exe.display()))?;
-    let Some(bin_text) = bin.to_str().filter(|s| !s.contains(['"', '\\', '\n'])) else {
-        return err("PATH", "đường dẫn HOME có ký tự không hỗ trợ");
-    };
-    let tui = TUI.replace(PLACEHOLDER, bin_text).into_bytes();
+    let tui = tui_source(&bin)?;
     let mut manifest = load(paths);
     let wanted = [
         (bin.clone(), exe_bytes, 0o755),
