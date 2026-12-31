@@ -11,6 +11,7 @@ python3 scripts/check_report.py
 python3 scripts/check_report_v4.py
 python3 scripts/check_report_v51.py
 python3 scripts/check_report_v52.py
+python3 scripts/check_report_v6.py
 python3 scripts/check_secrets.py
 python3 scripts/live_test_test.py
 python3 scripts/live_web_test.py target/release/ntl
@@ -21,13 +22,15 @@ else
   scripts/typecheck-plugin.sh
   echo "== opencode"
   python3 scripts/opencode_test.py target/release/ntl
-  # Ba bài này tự in SKIPPED khi máy không có trình duyệt họ Chromium.
+  # Bốn bài này tự in SKIPPED khi máy không có trình duyệt họ Chromium.
   for mode in auto think; do
     echo "== web_$mode"
     python3 scripts/web_test.py target/release/ntl "$mode"
   done
   echo "== browser"
   python3 scripts/browser_test.py target/debug/ntl
+  echo "== dashboard"
+  python3 scripts/dashboard_test.py target/debug/ntl
 fi
 # Tự in SKIPPED khi chưa có tunnel-client.
 echo "== tunnel"

@@ -397,7 +397,7 @@ fn login(state: &State) -> &'static str {
     }
 }
 
-fn next(state: &State) -> &'static str {
+fn next(state: &State, tunnel: bool) -> &'static str {
     match (state.account.as_ref().map(|s| s.value), state.custom_mcp.as_ref().map(|s| s.value)) {
         (None | Some(Account::SignedOut), _) => "đăng nhập ChatGPT Free trong cửa sổ vừa mở, rồi chạy: ntl setup --account free",
         (Some(Account::Other), _) => "đổi sang tài khoản Free cá nhân trong cửa sổ của ntl, rồi chạy: ntl setup --account free",
@@ -405,6 +405,7 @@ fn next(state: &State) -> &'static str {
             "mở trang Plugins bằng ntl browser open --plugins, bấm dấu +, xem có Add custom MCP server và Connection, Tunnel không, \
              rồi chạy: ntl setup --custom-mcp tunnel, no-tunnel hoặc missing"
         }
+        (_, Some(CustomMcp::Tunnel)) if tunnel => "đã sẵn sàng. Trong thư mục dự án: ntl go auto, hoặc ntl go think",
         (_, Some(CustomMcp::Tunnel)) => {
             "tài khoản có đủ mục để nối ntl. Làm theo docs/tunnel.vi.md, rồi: ntl tunnel setup <tunnel_id>, ntl open --web --trial auto"
         }
@@ -422,7 +423,7 @@ pub fn status(paths: &Paths) -> Value {
         "account": state.account.as_ref().map(|s| s.value), "account_at": state.account.as_ref().map(|s| s.at),
         "sign_in_survived_reopen": if state.kept_sign_in { "USER_CONFIRMED" } else { "UNKNOWN" },
         "custom_mcp": state.custom_mcp.as_ref().map(|s| s.value), "custom_mcp_at": state.custom_mcp.as_ref().map(|s| s.at),
-        "confirmed_by": if state.account.is_some() { "user_observed" } else { "none" }, "next": next(&state),
+        "confirmed_by": if state.account.is_some() { "user_observed" } else { "none" }, "next": next(&state, crate::tunnel::configured(paths)),
     })
 }
 

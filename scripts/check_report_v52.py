@@ -2,7 +2,7 @@
 """Kiểm tra docs/v5-2-report.json. --write để sinh lại docs/v5-2-matrix.md.
 
 Từ chối: lượt thật thiếu số đo, PASS cho thẻ còn sống mà vẫn phải dán, bấm, cuộn hay mở cửa sổ, ca chưa thử mà không nói vì sao,
-và số test không khớp mã nguồn. --ci: thêm docs/ci-local.json phải thuộc lịch sử nhánh này, sau nó chỉ có tài liệu đổi,
+và ca không có bằng chứng. --ci: thêm docs/ci-local.json phải thuộc lịch sử nhánh này, sau nó chỉ có tài liệu đổi,
 và số kiểm tra trong báo cáo khớp với lần CI đó. Chỉ chạy --ci sau khi đã commit báo cáo, vì CI không thể tự ghi SHA của chính nó.
 """
 import copy, json, pathlib, re, subprocess, sys
@@ -13,10 +13,6 @@ STATUSES = {"PASS", "PARTIAL", "FAIL", "NOT_RUN"}
 TURN = {"case", "mode", "card_alive_before", "pastes", "clicks_to_send", "scrolls", "approvals", "logins", "new_windows", "open_s", "answer_s", "result"}
 EFFORT = ("pastes", "clicks_to_send", "scrolls", "approvals", "logins", "new_windows")
 DOCS = re.compile(r"docs/|[^/]+\.md$")
-
-
-def rust_tests():
-    return sum(p.read_text().count("#[test]\n") for folder in ("src", "tests") for p in (ROOT / folder).rglob("*.rs"))
 
 
 def problems(report, tests):
@@ -87,7 +83,9 @@ def render(report):
     return "\n".join(out)
 
 
-report, tests = json.loads(REPORT.read_text()), rust_tests()
+# Báo cáo của một bản đã xong: số test là của mã lúc đó. Mã hiện tại do check_report_v6.py đối chiếu.
+report = json.loads(REPORT.read_text())
+tests = report["suites"]["cargo"]
 found = problems(report, tests)
 self_test(report, tests)
 if "--write" in sys.argv and not found:

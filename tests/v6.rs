@@ -156,6 +156,9 @@ fn a_finished_patch_is_taken_only_as_seen_and_never_over_other_changes() {
         .clone();
     mcp.call("apply_approved_patch", json!({"task_token": t, "request_id": "a9", "patch_sha256": hash})).unwrap();
     mcp.call("run_named_test", json!({"task_token": t, "request_id": "t9", "test_id": "unit"})).unwrap();
+    // A question that is called off undoes nothing.
+    env.ntl(&["follow", "vì sao?"]);
+    assert_eq!(env.ntl(&["cancel"]).json["status"], "DONE");
     let again = env.ntl(&["take", "--yes"]).json;
     assert_eq!(again["taken"], true, "{again}");
     mcp.close();

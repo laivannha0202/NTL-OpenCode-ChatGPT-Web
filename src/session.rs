@@ -572,7 +572,11 @@ impl Store<'_> {
         let mut status = task.status;
         if status.active() && status != Status::NeedsApproval {
             status = task.resting.unwrap_or(Status::Paused);
-            task.reason = "ChatGPT đã trả lời, chưa có bản vá nào đạt test ở lượt này".into();
+            task.reason = if status == Status::Done {
+                "lượt này chỉ trả lời. Bản vá trước đó vẫn đạt mọi test".into()
+            } else {
+                "ChatGPT đã trả lời, chưa có bản vá nào đạt test ở lượt này".into()
+            };
         }
         task.resting = None;
         attach::clear(&self.dir(task_id).join("attach"));
@@ -958,7 +962,10 @@ impl Store<'_> {
         task.token_sha256 = None;
         if !matches!(task.status, Status::Done | Status::Failed) {
             task.reason = "người dùng đã hủy".into();
-            task.status = Status::Paused;
+            // Cleared by the first write, so a request that changed nothing leaves the work before it as it was.
+            // By hand the user may want the same question again, with `ntl resume`.
+            let rested = task.resting.filter(|s| task.channel == Channel::WebMcp && matches!(s, Status::Done | Status::Failed));
+            task.status = rested.unwrap_or(Status::Paused);
         }
         self.save(task)?;
         let _ = fs::remove_file(self.cancel_flag(task));
