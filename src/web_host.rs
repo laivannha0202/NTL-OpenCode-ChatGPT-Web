@@ -373,6 +373,7 @@ impl Host {
         // such a card was heard, it went with the browser.
         let closed = windows() && !browser::is_running(&self.paths);
         let mut carrying = !link.has_card() && !closed && relay::carry(&self.paths, &link.link_id)?;
+        let mut coded = false;
         let mut reopening = !link.has_card()
             && !carrying
             && link.mode == WebMode::Auto
@@ -512,7 +513,12 @@ impl Host {
                         reopening = !carrying && now() < lost.asked + REOPEN_S;
                         nobody = !carrying && !reopening;
                     }
-                    if nobody {
+                    // Later a card may be there after all, for example once the screen is unlocked. Not after one was refused.
+                    let again = coded && !carrying && !link.has_card() && link.turn.as_ref().is_some_and(relay::Turn::untouched);
+                    if again && !(windows() && !browser::is_running(&self.paths)) {
+                        carrying = relay::carry(&self.paths, &link.link_id)?;
+                    }
+                    if nobody && !std::mem::replace(&mut coded, true) {
                         let code = relay::new_code(&self.paths, &link.link_id, windows())?;
                         reply.note(
                             "Không thẻ nào gửi được yêu cầu vào đoạn chat mới. Chưa có gì được gửi, bạn không phải gõ lại.",
@@ -801,6 +807,7 @@ impl Lost {
                 "wake" => {
                     "ĐANG NỐI LẠI: cửa sổ ChatGPT bị thu nhỏ nên thẻ ngừng chạy. ntl đã đưa nó xuống dưới các cửa sổ khác.".into()
                 }
+                resume::LOCKED => "MÀN HÌNH ĐANG KHÓA nên cửa sổ ChatGPT không chạy được. Yêu cầu còn trên máy, chưa gửi. Mở khóa thì ntl tự mở lại và gửi.".into(),
                 "window" => "ĐANG NỐI LẠI: đã mở lại cửa sổ ChatGPT của NTL với các thẻ lần trước.".into(),
                 other => format!("CHƯA MỞ ĐƯỢC cửa sổ ChatGPT: {}", other.strip_prefix(resume::FAILED).unwrap_or(other)),
             });

@@ -206,6 +206,11 @@ pub fn is_running(paths: &Paths) -> bool {
     running(&profile(paths)).is_some()
 }
 
+/// It runs and has no window, for example because it was started while the screen was locked.
+pub fn is_blank(paths: &Paths) -> bool {
+    running(&profile(paths)).and_then(|p| windows::of(p.as_raw_nonzero().get())).is_some_and(|all| all.is_empty())
+}
+
 fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + limit;
     while !done() {
@@ -368,6 +373,18 @@ pub fn close(paths: &Paths) -> Res<Value> {
         return err("BUSY", "trình duyệt chưa đóng, có thể nó đang hỏi bạn. Hãy tự đóng cửa sổ của ntl");
     }
     Ok(json!({"running": false, "closed": true}))
+}
+
+/// Ends a browser that runs without a window. One that hangs does not listen to a request to quit, and has nothing open
+/// that could be lost.
+pub fn end_blank(paths: &Paths) {
+    if close(paths).is_err()
+        && let Ok(_lock) = lock(paths)
+        && is_blank(paths)
+        && let Some(pid) = running(&profile(paths))
+    {
+        let _ = kill_process(pid, Signal::KILL);
+    }
 }
 
 /// Deletes the sign-in and everything else the window stored.

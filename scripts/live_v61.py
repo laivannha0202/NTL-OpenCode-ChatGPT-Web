@@ -332,6 +332,10 @@ def main():
     if args.dry_run or not all(ready.values()):
         raise SystemExit(0 if all(ready.values()) else 6)
     for case in args.cases:
+        vt = pathlib.Path("/sys/class/tty/tty0/active").read_text().strip()
+        if os.environ.get("XDG_VTNR") and vt != f"tty{os.environ['XDG_VTNR']}" and case != "status":
+            # Không ghi FAIL cho một ca chưa hề bắt đầu.
+            raise SystemExit("DỪNG: màn hình đang khóa, trình duyệt không chạy được. Mở khóa rồi chạy lại")
         live = v6.Live(args.ntl, args.mode)
         results = Results(live, manifest)
         if case == "status":

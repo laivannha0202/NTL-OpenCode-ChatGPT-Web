@@ -7,6 +7,7 @@
 | `CHƯA MỞ ĐƯỢC cửa sổ ChatGPT` | Có lý do kèm theo, ví dụ không có màn hình | Theo lý do đó |
 | `ĐANG MỞ ĐOẠN CHAT MỚI` | Phiên này chưa có đoạn chat, một thẻ khác gửi hộ | Chờ |
 | `ĐANG MỞ LẠI cửa sổ` | Brave của NTL đã đóng | Chờ. Quá 45 giây thì `ntl` đưa dòng ghép |
+| `MÀN HÌNH ĐANG KHÓA` | Khóa màn hình làm trình duyệt mất card đồ họa, cửa sổ ChatGPT ngừng chạy | Mở khóa. `ntl` tự mở lại rồi gửi |
 | `CẦN GHÉP LẠI` | Đoạn chat cũ không trở lại sau 2 phút | Dán dòng mã, hoặc `/ntl-pair` để mở cửa sổ ghép mới |
 | `XẾP HÀNG` | Đủ số yêu cầu đang chạy | Chờ, hoặc `ntl settings parallel 3` |
 | `USER_ACTION_REQUIRED` | ChatGPT không nhận tin tự động | Bấm nút Gửi trong thẻ |

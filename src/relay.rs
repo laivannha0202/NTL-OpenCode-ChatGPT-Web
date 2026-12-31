@@ -165,6 +165,11 @@ impl Turn {
         self.state.open() && now() < self.deadline
     }
 
+    /// No card has had it yet, not even one that could not post it.
+    pub fn untouched(&self) -> bool {
+        self.trail.len() == 1
+    }
+
     /// When it entered its present state, in seconds.
     pub fn changed_at(&self) -> u64 {
         self.trail.last().map_or(0, |(_, at)| at / 1000)

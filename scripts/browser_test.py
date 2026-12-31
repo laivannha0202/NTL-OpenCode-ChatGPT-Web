@@ -106,9 +106,16 @@ esac
         ok(out.returncode == 0, f"ntl go mở và đóng bình thường sau {seconds} giây", out)
         return argv()[before:]
 
+    ntl("browser", "open")
+    card(0)
+    ok(go(3) == [], "thẻ còn sống: ntl go không mở cửa sổ hay thẻ nào")
     ntl("browser", "close")
     card(0)
-    ok(go(3) == [] and ntl("browser", "status")["running"] is False, "thẻ còn sống: ntl go không mở cửa sổ hay thẻ nào")
+    began = time.time()
+    lines = go(5)
+    ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}") and time.time() - began < 20, "trình duyệt vừa đóng: mở lại đoạn chat ngay, không chờ thẻ hết hạn", lines)
+    ntl("browser", "close")
+    (state / "relay" / link / "link.json").unlink()
     card(500)
     lines = go(26)
     ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}") and "--restore-last-session" not in lines[0], "thẻ vắng, đã lưu đoạn chat: mở đúng đoạn đó trong cửa sổ riêng, một lần", lines)
@@ -118,6 +125,15 @@ esac
     ntl("browser", "close")
     lines = go(24)
     ok(len(lines) == 1 and "--restore-last-session" in lines[0] and chat not in lines[0], "thẻ đã sang đoạn chat khác: liên kết cũ không được dùng, chỉ mở lại cửa sổ với các thẻ lần trước", lines)
+    # Màn hình khóa nằm ở terminal khác: trình duyệt mở lúc đó sẽ treo, nên phải chờ người dùng quay lại.
+    screen = WORK / "tty"
+    screen.write_text("tty8\n")
+    env |= {"NTL_TTY": str(screen), "XDG_VTNR": "7"}
+    card(500, "khoa")
+    ntl("browser", "close")
+    ok(go(6) == [], "màn hình đang khóa: ntl không mở trình duyệt")
+    screen.write_text("tty7\n")
+    ok(len(go(6)) == 1, "mở khóa: ntl mở lại cửa sổ")
     run("settings", "recover_windows", "off")
     card(500, "ba")
     ntl("browser", "close")

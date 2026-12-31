@@ -12,6 +12,7 @@ use crate::relay::{self, Link};
 use crate::settings;
 use crate::tunnel;
 use crate::util::{Res, atomic_write, err, io, now};
+use crate::windows;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -308,6 +309,8 @@ pub struct Recovery {
     /// The link this OpenCode was opened for, until its card is heard.
     first: Option<String>,
     lost: Option<Lost>,
+    /// Since when the browser has run without a window.
+    blank: Option<u64>,
 }
 
 struct Lost {
@@ -328,7 +331,7 @@ enum Step {
 
 impl Recovery {
     pub fn new(workspace_id: String, first: Option<String>) -> Self {
-        Self { workspace_id, first, lost: None }
+        Self { workspace_id, first, lost: None, blank: None }
     }
 
     fn target(&mut self, paths: &Paths) -> Option<Link> {
@@ -364,7 +367,30 @@ impl Recovery {
         }
     }
 
+    /// A browser without a window has no card either, and would swallow every address it is asked to open.
+    fn clear_blank(&mut self, paths: &Paths) {
+        if !browser::is_blank(paths) {
+            self.blank = None;
+        } else if now() >= *self.blank.get_or_insert(now()) + BLANK_S {
+            browser::end_blank(paths);
+            self.blank = None;
+        }
+    }
+
     pub fn tick(&mut self, paths: &Paths) {
+        if windows::locked() {
+            // Every step waits for the user to come back, and is then taken from the start.
+            (self.lost, self.blank) = (None, None);
+            for link in relay::waiting(paths, &self.workspace_id) {
+                if !link.card_alive() && link.recovery().is_none_or(|(how, _)| how != LOCKED) {
+                    let _ = relay::recovering(paths, &link.link_id, LOCKED);
+                }
+            }
+            return;
+        }
+        if settings::load(paths).recover_windows && !relay::waiting(paths, &self.workspace_id).is_empty() {
+            self.clear_blank(paths);
+        }
         self.invite(paths);
         if settings::load(paths).recover_windows {
             self.reopen(paths);
@@ -412,6 +438,11 @@ impl Recovery {
         let _ = relay::recovering(paths, &link.link_id, &how);
     }
 }
+
+/// What `Link::recovery` says while the screen is locked.
+pub const LOCKED: &str = "locked";
+/// A browser that starts shows its window within a second or two.
+const BLANK_S: u64 = 10;
 
 /// Starts what `Link::recovery` says when a step could not be done, followed by the reason.
 pub const FAILED: &str = "failed: ";

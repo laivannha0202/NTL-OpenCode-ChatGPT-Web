@@ -40,6 +40,15 @@ impl Display {
     }
 }
 
+/// Whether the user's desktop is not on the screen, as behind the lock screen of LightDM, which runs on a terminal of its
+/// own. There a browser loses the graphics card: one that runs quits, and a new one hangs without a window.
+pub fn locked() -> bool {
+    let file =
+        std::env::var_os("NTL_TTY").filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| "/sys/class/tty/tty0/active".into());
+    let mine = std::env::var("XDG_VTNR").ok().filter(|n| !n.is_empty() && *n != "0");
+    mine.is_some_and(|n| std::fs::read_to_string(file).is_ok_and(|shown| shown.trim() != format!("tty{n}")))
+}
+
 /// Windows of this browser process, or `None` when there is no X server to ask.
 pub fn of(pid: i32) -> Option<Vec<u32>> {
     Some(Display::open()?.ours(pid.try_into().ok()?))
