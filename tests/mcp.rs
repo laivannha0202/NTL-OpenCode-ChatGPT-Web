@@ -38,6 +38,7 @@ fn full_cycle_with_automatic_write_policy() {
             ("list_files", true),
             ("read_slice", true),
             ("search_text", true),
+            ("find_symbol", true),
             ("propose_patch", false),
             ("apply_approved_patch", false),
             ("run_named_test", false),

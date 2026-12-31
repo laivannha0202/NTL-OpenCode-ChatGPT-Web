@@ -7,6 +7,7 @@ mod dashboard;
 mod evidence;
 mod guard;
 mod improve;
+mod index;
 mod install;
 mod mcp;
 mod modes;

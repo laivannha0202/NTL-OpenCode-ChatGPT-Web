@@ -330,7 +330,7 @@ def main():
         hello = plane.handshake()
         ok(hello and hello["resp_json"]["result"]["serverInfo"]["name"] == "ntl", "initialize đi qua tunnel-client", (WORK / "client.log").read_text()[-2000:])
         tools = plane.answer(plane.send("tools/list"))["resp_json"]["result"]["tools"]
-        ok(len(tools) == 10, "tools/list trả 10 tool", tools)
+        ok(len(tools) == 11, "tools/list trả 11 tool", tools)
         ok(plane.call("run_named_test", task_token=token, request_id="1", test_id="unit")["outcome"] == "failed", "test đỏ thật qua tunnel-client")
         old = plane.call("read_slice", task_token=token, path="calc.py")["sha256"]
         diff = '@@ -5,2 +5,2 @@\n     """Trả về a + b."""\n-    return a + abs(b)\n+    return a + b\n'
