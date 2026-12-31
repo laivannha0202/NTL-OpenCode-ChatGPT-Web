@@ -1,8 +1,10 @@
 //! A local admin page: its own process, loopback only, so nothing here can disturb an OpenCode session.
 //!
 //! A page in another tab can reach 127.0.0.1, so every request has to name the exact host, come from this origin and
-//! carry a cookie that only a one-time link hands out. A session starts read-only. Changes are a fixed table of commands
-//! of this same binary, and every answer is built from a list of allowed fields, never by removing known secrets.
+//! carry a cookie. A browser gets one by showing a number that the user then types into a terminal: what lets it in never
+//! leaves its own cookie, so there is no secret in an address, a command line or a log. A session starts read-only.
+//! Changes are a fixed table of commands of this same binary, and every answer is built from a list of allowed fields,
+//! never by removing known secrets.
 use crate::config::{Paths, Project, valid_profile};
 use crate::modes;
 use crate::policy;
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -26,7 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PORTS: std::ops::RangeInclusive<u16> = 8787..=8799;
-const CODE_TTL_S: u64 = 60;
+const ASK_TTL_S: u64 = 180;
+/// Browsers waiting to be let in at once. One more takes the place of the oldest.
+const MAX_ASKING: usize = 5;
 const SESSION_TTL_S: u64 = 8 * 3600;
 const IDLE_TTL_S: u64 = 3600;
 const UNLOCK_S: u64 = 900;
@@ -57,12 +61,14 @@ pub enum Cmd {
     Status,
     /// Tắt trang quản trị, mọi phiên đăng nhập mất theo
     Stop,
-    /// Liên kết đăng nhập dùng một lần, có hiệu lực 60 giây
+    /// Mở trang, rồi hỏi con số trang đang hiện để cho đúng trình duyệt đó vào
     Open {
-        /// Chỉ in liên kết, không mở trình duyệt
+        /// Không mở trình duyệt, tự mở địa chỉ được in ra
         #[arg(long)]
         no_open: bool,
     },
+    /// Cho trình duyệt đang hiện con số này vào. Chỉ gõ số bạn tự thấy trên trang
+    Allow { number: String },
     #[command(hide = true)]
     Serve {
         #[arg(long)]
@@ -80,9 +86,18 @@ struct Running {
     started_at: u64,
 }
 
+/// The user's yes to one number, on its way from a terminal to the server.
 #[derive(Serialize, Deserialize)]
-struct Code {
-    sha256: String,
+struct Allowed {
+    number: String,
+    expires_at: u64,
+}
+
+/// A browser that shows its number and waits.
+struct Asking {
+    /// Hash of a cookie only that browser has.
+    cookie_sha256: String,
+    number: String,
     expires_at: u64,
 }
 
@@ -95,8 +110,8 @@ fn record_path(paths: &Paths) -> PathBuf {
     state_dir(paths).join("dashboard.json")
 }
 
-fn code_path(paths: &Paths) -> PathBuf {
-    state_dir(paths).join("dashboard.code")
+fn allowed_path(paths: &Paths) -> PathBuf {
+    state_dir(paths).join("dashboard.allow")
 }
 
 fn log_path(paths: &Paths) -> PathBuf {
@@ -192,18 +207,34 @@ fn stop(paths: &Paths) -> Res<Value> {
             std::thread::sleep(Duration::from_millis(30));
         }
     }
-    for path in [record_path(paths), code_path(paths)] {
+    for path in [record_path(paths), allowed_path(paths)] {
         let _ = fs::remove_file(path);
     }
     Ok(json!({"running": false, "stopped": found.is_some()}))
 }
 
-/// A link that works once. The code sits in the fragment, which a browser never sends and no log records.
-fn login_link(paths: &Paths, port: u16) -> Res<String> {
-    let code = random_hex(32)?;
-    let record = Code { sha256: sha256(code.as_bytes()), expires_at: now() + CODE_TTL_S };
-    atomic_write(&code_path(paths), &serde_json::to_vec(&record).expect("serializable"), 0o600)?;
-    Ok(format!("{}login#{code}", address(port)))
+/// The number alone lets nobody in: it only names which waiting browser the user means.
+fn allow(paths: &Paths, number: &str) -> Res<Value> {
+    if running(paths).is_none() {
+        return err("STATE", "trang quản trị chưa chạy. Chạy: ntl dashboard start");
+    }
+    let number: String = number.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+    if number.len() != 6 || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return err("SCHEMA", "cần đúng 6 chữ số đang hiện trên trang");
+    }
+    let path = allowed_path(paths);
+    let record = Allowed { number, expires_at: now() + 20 };
+    atomic_write(&path, &serde_json::to_vec(&record).expect("serializable"), 0o600)?;
+    // The page asks every second; taking the file is its answer.
+    let end = Instant::now() + Duration::from_secs(8);
+    while path.exists() {
+        if Instant::now() >= end {
+            let _ = fs::remove_file(&path);
+            return err("NOT_FOUND", "không trình duyệt nào đang hiện số này. Tải lại trang rồi gõ số mới");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(json!({"allowed": true}))
 }
 
 /// Whether a browser was asked to show it. Never waits for the browser itself.
@@ -226,9 +257,21 @@ fn launch(link: &str) -> bool {
 }
 
 fn open(paths: &Paths, port: u16, show: bool) -> Res<Value> {
-    let link = login_link(paths, port)?;
+    let link = address(port);
     let opened = show && launch(&link);
-    Ok(json!({"address": address(port), "opened": opened, "link": (!opened).then_some(link), "expires_in_s": CODE_TTL_S}))
+    let mut result = json!({"address": link, "opened": opened});
+    if show && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+        let what = if opened { "Trang đang mở" } else { "Mở địa chỉ này trong trình duyệt" };
+        eprint!("{what}: {link}\nTrình duyệt đã đăng nhập thì chỉ cần Enter. Chưa thì gõ 6 chữ số trang đang hiện: ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(io("stdin"))?;
+        if !line.trim().is_empty() {
+            result["allowed"] = allow(paths, line.trim())?["allowed"].clone();
+        }
+    } else {
+        result["next"] = json!("mở địa chỉ này, rồi: ntl dashboard allow <6 chữ số trang đang hiện>");
+    }
+    Ok(result)
 }
 
 pub fn run(paths: &Paths, _project: Res<Project>, command: Cmd) -> Res<Value> {
@@ -237,12 +280,9 @@ pub fn run(paths: &Paths, _project: Res<Project>, command: Cmd) -> Res<Value> {
             let (record, started) = start(paths, port)?;
             let mut result = status(paths);
             result["started"] = json!(started);
-            if no_open {
-                result["next"] = json!("lấy liên kết đăng nhập: ntl dashboard open");
-            } else {
-                let shown = open(paths, record.port, true)?;
-                result["opened"] = shown["opened"].clone();
-                result["link"] = shown["link"].clone();
+            let shown = open(paths, record.port, !no_open)?;
+            for key in ["opened", "allowed", "next"] {
+                result[key] = shown[key].clone();
             }
             Ok(result)
         }
@@ -254,6 +294,7 @@ pub fn run(paths: &Paths, _project: Res<Project>, command: Cmd) -> Res<Value> {
             };
             open(paths, record.port, !no_open)
         }
+        Cmd::Allow { number } => allow(paths, &number),
         Cmd::Serve { port, .. } => serve(paths.shared(), port),
     }
 }
@@ -283,6 +324,8 @@ struct Server {
     port: u16,
     /// Keyed by the hash of the cookie.
     sessions: Mutex<HashMap<String, Session>>,
+    /// Oldest first.
+    asking: Mutex<Vec<Asking>>,
     clients: AtomicUsize,
 }
 
@@ -294,7 +337,8 @@ fn serve(paths: Paths, port: Option<u16>) -> Res<Value> {
     };
     let record = Running { pid: std::process::id(), port, started_at: now() };
     atomic_write(&record_path(&paths), &serde_json::to_vec(&record).expect("serializable"), 0o600)?;
-    let server = Arc::new(Server { paths, port, sessions: Mutex::default(), clients: AtomicUsize::new(0) });
+    let server =
+        Arc::new(Server { paths, port, sessions: Mutex::default(), asking: Mutex::default(), clients: AtomicUsize::new(0) });
     for mut stream in listener.incoming().flatten() {
         let _ = stream.set_write_timeout(Some(REQUEST_LIMIT));
         if server.clients.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
@@ -494,14 +538,14 @@ impl Server {
         }
         let api = request.path.starts_with("/api/");
         let site = request.header("sec-fetch-site");
-        // `none` is a page the user opened themselves, such as the login link.
+        // `none` is a page the user opened themselves.
         let foreign = request.header("origin").is_some_and(|o| o != origin)
             || site.is_some_and(|s| s != "same-origin" && (api || s != "none"));
         if foreign {
             return Reply::error(403, "UNAUTHORIZED", "chỉ chính trang này được gọi");
         }
         match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/" | "/login") => Reply::file("text/html", PAGE),
+            ("GET", "/") => Reply::file("text/html", PAGE),
             ("GET", "/app.js") => Reply::file("text/javascript", SCRIPT),
             ("GET", "/style.css") => Reply::file("text/css", STYLE),
             ("POST", "/api/login") => self.login(request),
@@ -518,28 +562,56 @@ impl Server {
         serde_json::from_slice(&request.body).map_err(|_| Reply::error(400, "SCHEMA", "thân không phải JSON"))
     }
 
+    fn cookie<'r>(request: &'r Request, name: &str) -> Option<&'r str> {
+        let mut all = request.header("cookie")?.split(';').filter_map(|c| c.trim().split_once('='));
+        all.find(|(k, _)| *k == name).map(|(_, v)| v)
+    }
+
+    /// The first call of a browser gives it a cookie and a number to show. Later ones say whether the user has typed that
+    /// number into a terminal, and then turn into a session.
     fn login(&self, request: &Request) -> Reply {
-        let body = match Self::body(request) {
-            Ok(body) => body,
-            Err(reply) => return reply,
-        };
-        let refused = || Reply::error(401, "UNAUTHORIZED", "liên kết đã dùng hoặc hết hạn. Tạo liên kết mới: ntl dashboard open");
-        let path = code_path(&self.paths);
-        let Some(code) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Code>(&b).ok()) else {
-            return refused();
-        };
-        if now() >= code.expires_at {
-            let _ = fs::remove_file(&path);
-            return refused();
+        if let Err(reply) = Self::body(request) {
+            return reply;
         }
-        // Removing the file is the claim: of two requests with the same code only one can succeed at it.
-        let given = sha256(body["code"].as_str().unwrap_or("").as_bytes());
-        if given != code.sha256 || fs::remove_file(&path).is_err() {
-            return refused();
+        let session = sha256(Self::cookie(request, &self.cookie_name()).unwrap_or("").as_bytes());
+        if self.sessions.lock().expect("no panic while held").get(&session).is_some_and(Session::alive) {
+            return Reply::ok(json!({"ok": true}));
         }
+        let name = format!("{}_ask", self.cookie_name());
+        let mine = sha256(Self::cookie(request, &name).unwrap_or("").as_bytes());
         let (Ok(cookie), Ok(csrf)) = (random_hex(32), random_hex(32)) else {
             return Reply::error(500, "IO", "không lấy được số ngẫu nhiên");
         };
+        let mut asking = self.asking.lock().expect("no panic while held");
+        asking.retain(|a| now() < a.expires_at);
+        let Some(at) = asking.iter().position(|a| a.cookie_sha256 == mine) else {
+            // Two browsers never show the same number, so a yes means exactly one of them.
+            let number = std::iter::from_fn(|| u32::from_str_radix(&random_hex(4).ok()?, 16).ok())
+                .map(|n| format!("{:06}", n % 1_000_000))
+                .find(|n| asking.iter().all(|a| a.number != *n));
+            let Some(number) = number else { return Reply::error(500, "IO", "không lấy được số ngẫu nhiên") };
+            if asking.len() >= MAX_ASKING {
+                asking.remove(0);
+            }
+            asking.push(Asking {
+                cookie_sha256: sha256(cookie.as_bytes()),
+                number: number.clone(),
+                expires_at: now() + ASK_TTL_S,
+            });
+            let mut reply = Reply::ok(json!({"waiting": true, "number": number, "expires_in_s": ASK_TTL_S}));
+            reply.cookie = Some(format!("{name}={cookie}; HttpOnly; SameSite=Strict; Path=/api/login; Max-Age={ASK_TTL_S}"));
+            return reply;
+        };
+        let path = allowed_path(&self.paths);
+        let allowed = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Allowed>(&b).ok());
+        let yes = allowed.is_some_and(|a| a.number == asking[at].number && now() < a.expires_at);
+        // Removing the file is the claim: one yes lets one browser in, once.
+        if !yes || fs::remove_file(&path).is_err() {
+            let left = asking[at].expires_at.saturating_sub(now());
+            return Reply::ok(json!({"waiting": true, "number": asking[at].number, "expires_in_s": left}));
+        }
+        asking.remove(at);
+        drop(asking);
         let session = Session { created_at: now(), seen_at: now(), csrf, unlocked_until: 0 };
         let mut sessions = self.sessions.lock().expect("no panic while held");
         sessions.retain(|_, s| s.alive());
@@ -551,15 +623,12 @@ impl Server {
 
     fn signed_in(&self, request: &Request) -> Reply {
         let name = self.cookie_name();
-        let cookie = request
-            .header("cookie")
-            .and_then(|all| all.split(';').filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v));
-        let key = sha256(cookie.unwrap_or("").as_bytes());
+        let key = sha256(Self::cookie(request, &name).unwrap_or("").as_bytes());
         let ping = request.path == "/api/ping";
         let (csrf, unlocked) = {
             let mut sessions = self.sessions.lock().expect("no panic while held");
             let Some(session) = sessions.get_mut(&key).filter(|s| s.alive()) else {
-                return Reply::error(401, "UNAUTHORIZED", "chưa đăng nhập hoặc phiên đã hết. Chạy: ntl dashboard open");
+                return Reply::error(401, "UNAUTHORIZED", "chưa đăng nhập hoặc phiên đã hết. Tải lại trang để đăng nhập");
             };
             // The page asks every few seconds by itself. That is not the user being here.
             if !ping {

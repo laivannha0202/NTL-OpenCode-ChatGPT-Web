@@ -96,7 +96,7 @@ def main():
     done, waiting = setup()
     started = ntl("dashboard", "start", "--no-open")
     ok(started.get("running"), "trang quản trị chạy ở nền", started)
-    link = ntl("dashboard", "open", "--no-open")["link"]
+    link = ntl("dashboard", "open", "--no-open")["address"]
     browser, address = launch(BROWSER, WORK / "browser", {**ENV, "HOME": str(WORK)})
     try:
         page = Page(address)
@@ -104,8 +104,12 @@ def main():
             page.send(f"{domain}.enable")
         page.view(1366, "light")
         page.send("Page.navigate", url=link)
-        page.wait("!document.getElementById('top')?.hidden && !!document.querySelector('.tiles')", "đăng nhập bằng liên kết một lần")
-        ok(page.js("location.pathname + location.hash") == "/", "mã đăng nhập không còn trên thanh địa chỉ", page.js("location.href"))
+        page.wait("!!document.getElementById('number')", "trang hiện số để ghép với terminal")
+        ok(page.js("location.pathname + location.search + location.hash") == "/", "địa chỉ không mang bí mật nào", page.js("location.href"))
+        ok(page.js("document.getElementById('top').hidden && !document.querySelector('.tiles')"), "chưa gõ số thì chưa thấy gì")
+        ok(ntl("dashboard", "allow", page.js("document.getElementById('number').textContent")).get("allowed") is True, "gõ số ở terminal cho đúng trình duyệt vào")
+        page.wait("!document.getElementById('top')?.hidden && !!document.querySelector('.tiles')", "đăng nhập xong không cần tải lại trang")
+        ok(page.js("localStorage.length + sessionStorage.length") == 0, "trình duyệt không lưu gì ngoài cookie")
         ok(page.js("document.cookie") == "", "cookie phiên không đọc được từ script")
 
         for width, scheme in ((1366, "light"), (1366, "dark"), (390, "light"), (390, "dark")):

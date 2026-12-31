@@ -114,3 +114,4 @@ dialog .actions { justify-content: flex-end; }
   td::before { content: attr(data-label); flex: 0 0 35%; color: var(--muted); }
   td > div { flex: 1; min-width: 0; }
 }
+.number { font-size: 40px; font-weight: 700; letter-spacing: 4px; margin: 8px 0 }

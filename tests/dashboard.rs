@@ -77,19 +77,35 @@ impl Dash {
         raw(self.port, text.as_bytes())
     }
 
-    fn code(&self) -> String {
-        let out = self.env.ntl(&["dashboard", "open", "--no-open"]);
-        assert_eq!(out.code, 0, "{}", out.json);
-        out.json["link"].as_str().unwrap().split_once("/login#").unwrap().1.to_string()
+    /// What a page does while it waits. The first call has no cookie yet.
+    fn ask(&self, cookie: &str) -> Answer {
+        self.send("POST", "/api/login", &[("Content-Type", "application/json"), ("Cookie", cookie)], "{}")
     }
 
-    fn login_with(&self, code: &str) -> Answer {
-        self.send("POST", "/api/login", &[("Content-Type", "application/json")], &json!({"code": code}).to_string())
+    /// A browser that shows its number: its waiting cookie and the number.
+    fn asking(&self) -> (String, String) {
+        let answer = self.ask("x=y");
+        (answer.cookie(), answer.json()["number"].as_str().unwrap().to_string())
+    }
+
+    /// Types a number into a terminal while the page with `cookie` goes on asking.
+    fn allow(&self, number: &str, cookie: &str) -> (Value, Answer) {
+        let typed = self.env.command(&["dashboard", "allow", number]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut last = self.ask(cookie);
+        for _ in 0..40 {
+            if last.json()["ok"] == true {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            last = self.ask(cookie);
+        }
+        (common::parse(typed.wait_with_output().unwrap()).json, last)
     }
 
     fn sign_in(&self) -> Signed {
-        let login = self.login_with(&self.code());
-        assert_eq!(login.status, 200, "{}", login.body);
+        let (waiting, number) = self.asking();
+        let (typed, login) = self.allow(&number, &waiting);
+        assert_eq!((typed["allowed"].as_bool(), login.json()["ok"].as_bool()), (Some(true), Some(true)), "{typed}");
         let cookie = login.cookie();
         let session = self.send("GET", "/api/session", &[("Cookie", &cookie)], "");
         Signed { csrf: session.json()["csrf"].as_str().unwrap().to_string(), cookie }
@@ -201,18 +217,28 @@ fn a_session_starts_read_only_and_changes_only_after_unlocking() {
 }
 
 #[test]
-fn a_login_link_works_once_and_not_for_long() {
+fn only_the_browser_whose_number_was_typed_gets_in_once_and_not_for_long() {
     let dash = Dash::start(Env::new());
-    let code = dash.code();
-    assert_eq!(dash.login_with("wrong").status, 401);
-    let first = dash.login_with(&code);
-    assert_eq!(first.status, 200);
-    assert!(first.head.contains("HttpOnly; SameSite=Strict; Path=/"), "{}", first.head);
-    assert_eq!(dash.login_with(&code).status, 401, "a code is good once");
+    let opened = dash.env.ntl(&["dashboard", "open", "--no-open"]).json;
+    assert_eq!(opened["address"], format!("http://127.0.0.1:{}/", dash.port), "an address with nothing in it");
+    let (mine, number) = dash.asking();
+    // Another program on this machine asks as well. It has a number of its own, and seeing mine does not help it.
+    let (theirs, other) = dash.asking();
+    assert_ne!(number, other);
+    let answer = dash.ask(&mine);
+    assert!(!answer.body.contains(mine.split_once('=').unwrap().1), "the cookie is never said aloud");
+    let (_, login) = dash.allow(&number, &mine);
+    assert!(login.json()["ok"] == true && login.head.contains("HttpOnly; SameSite=Strict; Path=/"), "{}", login.head);
+    assert_eq!(dash.ask(&theirs).json()["waiting"], true);
+    assert!(dash.ask(&mine).json()["ok"].is_null(), "a yes is good once");
+    assert_eq!(dash.env.ntl(&["dashboard", "allow", "12ab56"]).json["error"], "SCHEMA");
+    let nobody = if other == "000000" { "000001" } else { "000000" };
+    assert_eq!(dash.env.ntl(&["dashboard", "allow", nobody]).json["error"], "NOT_FOUND");
+    assert!(!dash.env.dir.join("state/ntl/dashboard.allow").exists());
 
-    let late = dash.code();
-    dash.clock(61);
-    assert_eq!(dash.login_with(&late).status, 401, "a code lives 60 seconds");
+    let (late, number) = dash.asking();
+    dash.clock(181);
+    assert_ne!(dash.ask(&late).json()["number"], number, "a number lives three minutes");
 
     // The page's own polling does not count as the user being there.
     dash.clock(0);

@@ -24,7 +24,7 @@ async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-NTL-CSRF": csrf }, body: JSON.stringify(body) }
   const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(200000), ...options })
   const data = await response.json()
-  if (response.status === 401 && path !== "/api/login") expired()
+  if (response.status === 401 && csrf) expired()
   return { status: response.status, data }
 }
 
@@ -398,7 +398,7 @@ function banner(text) {
 
 function expired() {
   csrf = ""
-  banner("Phiên đã hết hạn hoặc đã đăng xuất. Mở liên kết mới bằng lệnh: ntl dashboard open")
+  banner("Phiên đã hết hạn hoặc đã đăng xuất. Tải lại trang để đăng nhập.")
   $("top").hidden = $("nav").hidden = true
   $("page").replaceChildren()
   $("result").replaceChildren()
@@ -425,14 +425,35 @@ async function poll() {
     lockState(data.unlocked_s)
     if (data.profile !== profile) await start()
   } catch {
-    banner("Mất kết nối: máy chủ trang quản trị không còn trả lời. Chạy ntl dashboard start rồi mở liên kết mới. Dữ liệu trên trang có thể đã cũ.")
+    banner("Mất kết nối: máy chủ trang quản trị không còn trả lời. Chạy ntl dashboard start rồi tải lại trang. Dữ liệu trên trang có thể đã cũ.")
     wait = Math.min(wait * 2, 60000)
   }
   clearTimeout(timer)
   timer = setTimeout(poll, wait)
 }
 
+/** Shows this browser's number until the user has typed it into a terminal. The number names the browser and lets nobody in. */
+async function signIn() {
+  let shownNumber = ""
+  for (;;) {
+    if (document.visibilityState === "visible") {
+      const { status, data } = await api("/api/login", {})
+      if (status !== 200) return banner(data.message)
+      if (data.ok) return banner("")
+      if (data.number !== shownNumber) {
+        shownNumber = data.number
+        $("page").replaceChildren(h("h1", {}, "Đăng nhập trang quản trị"),
+          card("Gõ số này vào terminal đang chạy ntl dashboard", h("p", { class: "number", id: "number" }, `${data.number.slice(0, 3)} ${data.number.slice(3)}`),
+            h("p", {}, "Terminal không hỏi? Chạy: ", code(`ntl dashboard allow ${data.number}`)),
+            h("p", { class: "muted" }, "Số có hiệu lực 3 phút và chỉ dùng cho đúng trình duyệt này. Không gõ số do người khác hay trang khác đưa cho bạn.")))
+      }
+    }
+    await new Promise((done) => setTimeout(done, 1000))
+  }
+}
+
 async function start() {
+  if (!csrf) await signIn()
   const { status, data } = await api("/api/session")
   if (status !== 200) return
   csrf = data.csrf
@@ -461,16 +482,6 @@ async function boot() {
   addEventListener("hashchange", () => { $("result").replaceChildren(); render() })
   document.addEventListener("visibilitychange", poll)
   try {
-    if (location.pathname === "/login") {
-      const code = location.hash.slice(1)
-      history.replaceState(null, "", "/")
-      const { status, data } = await api("/api/login", { code })
-      if (status !== 200) {
-        banner(data.message)
-        $("page").replaceChildren()
-        return
-      }
-    }
     await start()
     if (!csrf) return
     timer = setTimeout(poll, wait)
