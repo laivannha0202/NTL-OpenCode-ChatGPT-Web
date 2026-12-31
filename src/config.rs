@@ -141,6 +141,9 @@ pub struct TestSpec {
     /// Extra read-only directories the sandbox may see, for example a toolchain outside /usr.
     #[serde(default)]
     pub ro_binds: Vec<PathBuf>,
+    /// A build cache outside the repository. Each run gets its own copy at /cache, so a test cannot poison the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm: Option<PathBuf>,
 }
 
 fn default_timeout() -> u64 {
@@ -268,5 +271,5 @@ pub fn parse_test(spec: &str) -> Res<TestSpec> {
     if argv.is_empty() {
         return err("CONFIG", "argv rỗng");
     }
-    Ok(TestSpec { id: id.to_string(), argv, timeout_s: 120, ro_binds: vec![] })
+    Ok(TestSpec { id: id.to_string(), argv, timeout_s: 120, ro_binds: vec![], warm: None })
 }

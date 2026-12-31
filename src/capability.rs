@@ -98,6 +98,7 @@ fn probe_sandbox(paths: &Paths) -> Res<String> {
             .to_vec(),
         timeout_s: 10,
         ro_binds: vec![],
+        warm: None,
     };
     let run = runner::run(paths, &spec, &work, "", Duration::from_secs(10), &|| false);
     let _ = fs::remove_dir_all(&base);
