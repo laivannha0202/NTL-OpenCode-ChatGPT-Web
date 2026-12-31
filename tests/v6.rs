@@ -64,7 +64,7 @@ fn web_task(env: &Env) -> Value {
 }
 
 #[test]
-fn the_card_of_the_last_answer_takes_over_and_the_one_before_it_works_until_then() {
+fn cards_of_one_chat_stand_in_for_each_other_and_a_request_leaves_once() {
     let env = Env::ready(&[]);
     let link = Link::new(&env, 'a', &web_task(&env)["task_id"], 0);
     let mut mcp = Mcp::with(&env, MOCK, "it");
@@ -81,9 +81,22 @@ fn the_card_of_the_last_answer_takes_over_and_the_one_before_it_works_until_then
     let again = link.answer(&mut mcp, "xong");
     assert_eq!(again["result"]["structuredContent"]["replayed"], true);
     let third = card(&again);
-    assert_eq!(next(&mut mcp, &second), Err("CLOSED".into()));
-    assert!(next(&mut mcp, &third).is_ok());
-    assert_eq!(next(&mut mcp, &first), Err("CLOSED".into()), "one card at a time");
+    assert_eq!(next(&mut mcp, &second), Err("CLOSED".into()), "a card nobody can have seen");
+    assert!(next(&mut mcp, &third).unwrap()["standby"].is_null(), "the newest is in charge");
+    // The host drops cards that are out of view, so the first one stays ready.
+    assert_eq!(next(&mut mcp, &first).unwrap()["standby"], true);
+    let mut waiting = link.read();
+    waiting["turn"] = json!({"id": "turn-b", "key": "k2", "state": "QUEUED", "text": "tiếp", "token_sha256": sha(b"b"),
+        "task_id": "x", "deadline": now() + 600, "answer": null, "answer_sha256": null});
+    fs::write(&link.0, waiting.to_string()).unwrap();
+    assert_eq!(next(&mut mcp, &first).unwrap()["turn_id"], Value::Null, "one card posts, not two");
+    fs::write(env.dir.join("clock"), "11").unwrap();
+    assert_eq!(next(&mut mcp, &first).unwrap()["text"], "tiếp", "the newest has gone quiet");
+    // It is back, and must neither get the request again nor take the other's silence for a lost message.
+    fs::write(env.dir.join("clock"), "30").unwrap();
+    assert_eq!(next(&mut mcp, &third).unwrap(), json!({"turn_id": null, "busy": true}));
+    assert_eq!(link.read()["turn"]["state"], "DELIVERED");
+    assert_eq!(mcp.call("relay_sent", json!({"card": first, "turn_id": "turn-b", "outcome": "accepted"})).unwrap()["open"], true);
     mcp.close();
 }
 

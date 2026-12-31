@@ -4,9 +4,6 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, StackMode, Window};
 use x11rb::rust_connection::RustConnection;
 
-/// The class a Chromium app window gets from the address it was opened with. Ordinary browser windows have another one.
-const APP: &[u8] = b"chatgpt.com";
-
 struct Display {
     c: RustConnection,
     root: Window,
@@ -31,14 +28,9 @@ impl Display {
         read().unwrap_or_default()
     }
 
-    fn is_app(&self, window: Window) -> bool {
-        let class = self.c.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256).ok();
-        class.and_then(|c| c.reply().ok()).is_some_and(|c| c.value.split(|b| *b == 0).next().is_some_and(|i| i.starts_with(APP)))
-    }
-
     fn ours(&self, pid: u32) -> Vec<Window> {
         let all = self.numbers(self.root, "_NET_CLIENT_LIST");
-        all.into_iter().filter(|w| self.numbers(*w, "_NET_WM_PID").first() == Some(&pid) && self.is_app(*w)).collect()
+        all.into_iter().filter(|w| self.numbers(*w, "_NET_WM_PID").first() == Some(&pid)).collect()
     }
 
     fn ask(&self, window: Window, name: &str, data: [u32; 5]) -> Option<()> {
@@ -48,7 +40,7 @@ impl Display {
     }
 }
 
-/// App windows of this browser process, or `None` when there is no X server to ask.
+/// Windows of this browser process, or `None` when there is no X server to ask.
 pub fn of(pid: i32) -> Option<Vec<u32>> {
     Some(Display::open()?.ours(pid.try_into().ok()?))
 }

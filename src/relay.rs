@@ -27,6 +27,9 @@ const CARD_SILENT_S: u64 = 90;
 /// With Think on, ChatGPT goes on writing for some seconds after it opened the card, and refuses a message meanwhile.
 /// Waiting here saves the user the click that a refusal costs.
 const THINK_SETTLES_S: u64 = 12;
+/// A card in charge asks every few seconds. After this long another one of the same chat steps in.
+const QUIET_S: u64 = 10;
+const SPARE_CARDS: usize = 8;
 pub const TURN_TTL_S: u64 = 1500;
 const MAX_ANSWER: usize = 256 * 1024;
 const KEPT_LINKS: usize = 100;
@@ -86,6 +89,9 @@ pub struct Turn {
     /// The load of the card's page this turn was handed to.
     #[serde(default)]
     view: Option<String>,
+    /// The card it was handed to, by the hash of its secret.
+    #[serde(default)]
+    card: Option<String>,
 }
 
 impl Turn {
@@ -144,10 +150,14 @@ pub struct Link {
     #[serde(default)]
     invite_window: bool,
     card: Option<Card>,
-    /// Shown with the last answer, at the end of the chat, where a page that is loaded again opens. Takes over with its
-    /// first question; until then the card before it goes on, because a host may show no new one.
+    /// Shown with the last answer, at the end of the chat, where a page that is loaded again opens. Joins the others
+    /// with its first question, because a host may never show it.
     #[serde(default)]
     next_card: Option<Card>,
+    /// Earlier cards of the same chat. The host drops a card that is out of view for some minutes, so whichever is still
+    /// in view goes on in place of `card`.
+    #[serde(default)]
+    spare_cards: Vec<Card>,
     pub turn: Option<Turn>,
     /// While set, the chat may be busy and gets nothing new.
     #[serde(default)]
@@ -213,12 +223,26 @@ impl Link {
         self.stopping.is_some()
     }
 
-    /// The card this secret belongs to. The first question of the newest card retires the one before it.
-    fn card_of(&mut self, secret_sha256: &str) -> Option<&mut Card> {
-        if self.next_card.as_ref().is_some_and(|c| c.secret_sha256 == secret_sha256) {
-            self.card = self.next_card.take();
+    /// Whether this secret belongs to a card of this chat, and makes that card the one in charge if the one before it
+    /// has gone quiet or is older. Every card posts to the same chat, so it does not matter which one does.
+    fn admit(&mut self, secret_sha256: &str) -> Option<bool> {
+        let is = |c: &Card| c.secret_sha256 == secret_sha256;
+        let turn_over = |link: &mut Self, new: Card| {
+            link.spare_cards.extend(link.card.replace(new));
+            let many = link.spare_cards.len().saturating_sub(SPARE_CARDS);
+            link.spare_cards.drain(..many);
+        };
+        if self.next_card.as_ref().is_some_and(is) {
+            let next = self.next_card.take().expect("checked above");
+            turn_over(self, next);
+        } else if let Some(at) = self.spare_cards.iter().position(is) {
+            if self.card.as_ref().is_some_and(|c| now() < c.seen_at + QUIET_S) {
+                return Some(false);
+            }
+            let spare = self.spare_cards.remove(at);
+            turn_over(self, spare);
         }
-        self.card.as_mut().filter(|c| c.secret_sha256 == secret_sha256)
+        self.card.as_ref().is_some_and(is).then_some(true)
     }
 }
 
@@ -407,6 +431,7 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         invite_window: false,
         card: None,
         next_card: None,
+        spare_cards: vec![],
         turn: None,
         stopping: None,
         recovery: None,
@@ -503,6 +528,7 @@ pub fn queue(paths: &Paths, link_id: &str, key: &str, task_id: &str, text: impl 
         answer_sha256: None,
         trail: vec![],
         view: None,
+        card: None,
     };
     turn.enter(TurnState::Queued);
     update(paths, link_id, |link| {
@@ -559,6 +585,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         link.code_sha256.clear();
         link.invite = None;
         link.next_card = None;
+        link.spare_cards.clear();
         link.card = Some(Card {
             secret_sha256: sha256(secret.as_bytes()),
             mock: caller.mock,
@@ -604,7 +631,15 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
             let gate = if waiting { Some(gate(paths)?) } else { None };
             let comes = gate.is_none() || place(paths, id).is_none();
             let found = update(paths, id, |link| {
-                let Some(card) = link.card_of(&hash) else { return closed() };
+                let in_charge = match link.admit(&hash) {
+                    None => return closed(),
+                    Some(in_charge) => in_charge,
+                };
+                if !in_charge {
+                    // Not even noted: that would write the file for a card that has nothing to do.
+                    return Ok((false, Some(json!({"turn_id": null, "busy": false, "standby": true}))));
+                }
+                let card = link.card.as_mut().expect("in charge");
                 card.seen_at = now();
                 card.hidden = asker.hidden;
                 let settles = !card.mock && now() < card.opened_at + THINK_SETTLES_S;
@@ -618,7 +653,12 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
                     TurnState::Queued => {
                         turn.enter(TurnState::Delivered);
                         turn.view = asker.view.clone();
+                        turn.card = Some(hash.clone());
                         json!({"turn_id": turn.id, "text": turn.text})
+                    }
+                    // With another card, which may still be posting it.
+                    TurnState::Delivered if turn.card.as_ref().is_some_and(|c| *c != hash) => {
+                        json!({"turn_id": null, "busy": true})
                     }
                     TurnState::Delivered if asker.missed(turn) => {
                         json!({"turn_id": turn.id, "text": turn.text})
@@ -686,7 +726,9 @@ pub enum Outcome {
 pub fn sent(paths: &Paths, card: &str, turn_id: &str, outcome: Outcome) -> Res<Value> {
     let (id, hash) = split(card)?;
     update(paths, id, |link| {
-        if link.card_of(&hash).is_none() {
+        // Any card of this chat may speak: the one that posted could have been replaced meanwhile.
+        let known = [&link.card, &link.next_card].into_iter().flatten().chain(&link.spare_cards).any(|c| c.secret_sha256 == hash);
+        if !known {
             return closed();
         }
         if outcome == Outcome::Stopped {
@@ -704,6 +746,9 @@ pub fn sent(paths: &Paths, card: &str, turn_id: &str, outcome: Outcome) -> Res<V
             // Answered or cancelled meanwhile, or ChatGPT is on it already. The card must not post it any more.
             _ => return Ok((false, json!({"open": false}))),
         };
+        if outcome == Outcome::Clicked {
+            turn.card = Some(hash.clone());
+        }
         turn.enter(state);
         Ok((true, json!({"open": true})))
     })

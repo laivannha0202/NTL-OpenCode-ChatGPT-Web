@@ -265,11 +265,13 @@ def tui(host):
         ok("return a + b" in fix(mcp, REPO, task, nonce), "diff thật qua MCP")
         ok(term.wait("ĐANG SỬA", 10) and "testunitĐỎ" in flat(term.screen()), "tiến độ hiện trong OpenCode trước khi có câu trả lời", "\n" + term.screen())
         first = f"ket-qua-{secrets.token_hex(4)}"
-        ok(mcp.call("submit_reply", turn_token=turn, text=f"Đã sửa **abs**. {first}\x1b]0;x\x07")["accepted"] is True, "submit_reply được nhận")
+        answered = mcp.raw("submit_reply", turn_token=turn, text=f"Đã sửa **abs**. {first}\x1b]0;x\x07")
+        ok(answered["structuredContent"]["accepted"] is True and answered["_meta"]["ntl/card"] not in json.dumps([answered["structuredContent"], answered["content"]]), "submit_reply được nhận, thẻ kế tiếp chỉ nằm trong _meta")
         ok(term.wait(first, 30), "câu trả lời hiện đúng phiên OpenCode", "\n" + term.screen())
         ok("]0;x" in term.screen() and ntl("status")["status"] == "DONE", "ký tự điều khiển terminal bị gỡ, task DONE", term.screen())
         ok(term.wait("CÒN Ở WORKTREE", 10) and all(w in flat(term.screen()) for w in ("XONG:", "testunitĐẠT", "Tệpđãđổi:calc.py", "final.patch")), "dưới câu trả lời có tệp, test, đường dẫn diff và nơi bản vá đang nằm", "\n" + term.screen())
-        again = mcp.call("submit_reply", turn_token=turn, text=f"Đã sửa **abs**. {first}\x1b]0;x\x07")
+        answered = mcp.raw("submit_reply", turn_token=turn, text=f"Đã sửa **abs**. {first}\x1b]0;x\x07")
+        again = answered["structuredContent"]
         ok(again["replayed"] is True and mcp.call("submit_reply", turn_token=turn, text="khác")["error"] == "ID_REUSE", "gọi lại không tạo câu trả lời thứ hai")
         ok(mcp.call("read_slice", task_token=task, path="calc.py")["error"] == "UNAUTHORIZED", "token của lượt đã xong bị thu hồi")
         ok(chat.messages.empty(), "đặt tên phiên không tốn lượt ChatGPT nào")
@@ -277,7 +279,8 @@ def tui(host):
         # Hỏi tiếp trong cùng đoạn chat, sau khi trình duyệt mở lại. ChatGPT để mã của thẻ trong kết quả đã lưu.
         ok(chat.saved["privateContent"]["ntl/card"] == chat.opened["_meta"]["ntl/card"] and chat.saved["modelContent"] is None, "thẻ tự lưu mã vào phần model không thấy", chat.saved)
         chat.hide()
-        chat.reopened = "result"
+        # Trang mở lại ở cuối đoạn chat, nơi câu trả lời mang theo thẻ của nó. Thẻ đầu ở phía trên không chạy nữa.
+        chat.reopened, chat.opened = "result", answered
         chat.show()
         term.keys("\x1b", 0.5)
         ask(term, "Vừa sửa dòng nào")

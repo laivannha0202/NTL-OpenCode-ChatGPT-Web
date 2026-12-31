@@ -123,13 +123,16 @@ async function run() {
         const still = async () => (await next()).stopped === turn.stopped
         if (await click("ChatGPT đã dừng, nhận yêu cầu mới", still)) await report(turn.stopped, "stopped")
       } else if (turn.turn_id) await deliver(turn)
-      else {
+      else if (turn.standby) {
+        say("Thẻ khác của đoạn chat này đang nhận yêu cầu. Thẻ này trực thay khi cần.")
+        await pause(8000)
+      } else {
         say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")
         if (turn.busy) await pause(2000) // the tunnel carries one call at a time; leave it to ChatGPT's tools
       }
       failures = 0
     } catch (error) {
-      if (lost(error)) return say(error.code === "CLOSED" ? "Đã trả lời. Thẻ đang dùng nằm ở cuối đoạn chat." : `Thẻ này đã đóng. ${error.message}`)
+      if (lost(error)) return say(`Thẻ này đã đóng. ${error.message}`)
       failures++
       say("Mất kết nối tới máy của bạn. Mở OpenCode bằng ntl go để tunnel tự nối lại. Đang thử lại…")
       await pause(backoff(failures, 15000))

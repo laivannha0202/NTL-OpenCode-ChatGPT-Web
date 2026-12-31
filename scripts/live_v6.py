@@ -4,6 +4,7 @@
   live_v6.py --ntl NTL --mode auto|think code     L4: một yêu cầu, sửa nhiều tệp, test đỏ rồi xanh, bài thử độc lập
   live_v6.py --ntl NTL --mode auto|think ask      L2, L3: một câu ngắn rồi một câu hỏi tiếp
   live_v6.py --ntl NTL --mode auto|think image    L10: hai ảnh sinh ngẫu nhiên và một PDF, đáp án không nằm trong repo hay yêu cầu
+  live_v6.py --ntl NTL --mode auto|think pdf      L10: PDF một trang chỉ có hình, không trích được chữ nào
   live_v6.py --ntl NTL status                     các ca đã có kết quả với đúng binary này
 
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Ca đã PASS với cùng binary thì được bỏ qua, thêm --again để chạy lại.
@@ -255,17 +256,22 @@ def paste(term, path):
     term.keys(f"\x1b[200~{path}\x1b[201~", 2.5)
 
 
-def image(live, results):
-    rng = random.SystemRandom()
+def image(live, results, pdf=False):
+    from PIL import Image
+    rng, case = random.SystemRandom(), "L10-pdf" if pdf else "L10-anh"
     with tempfile.TemporaryDirectory(prefix="ntl-anh-") as tmp:
         names = [f"{secrets.token_hex(3)}.png" for _ in range(2)]
         facts = [picture(f"{tmp}/{n}", rng) for n in names]
+        if pdf:
+            Image.open(f"{tmp}/{names[0]}").save(f"{tmp}/{names[0]}.pdf")
+            names, facts = [f"{names[0]}.pdf"], facts[:1]
         tui = Tui(live)
         try:
             for name in names:
                 paste(tui.term, f"{tmp}/{name}")
-            attached = "Image" in tui.term.screen() or "[Image" in flat(tui.term.screen())
-            asked = "Xem hai ảnh gửi kèm theo đúng thứ tự. Với từng ảnh, viết một dòng: ẢNH <1 hoặc 2>: số trong ảnh; rồi từng hình theo dạng vị trí=hình màu. Vị trí là trên trái, trên phải, dưới trái, dưới phải. Màu là đỏ, xanh lá, xanh dương, vàng. Không đọc mã."
+            shown = tui.term.screen()
+            attached = "Image" in shown or "PDF" in shown
+            asked = ("Xem trang PDF gửi kèm, coi nó là ảnh 1." if pdf else "Xem hai ảnh gửi kèm theo đúng thứ tự.") + " Với từng ảnh, viết một dòng: ẢNH <1 hoặc 2>: số trong ảnh; rồi từng hình theo dạng vị trí=hình màu. Vị trí là trên trái, trên phải, dưới trái, dưới phải. Màu là đỏ, xanh lá, xanh dương, vàng. Không đọc mã."
             turn, screen, seen = tui.ask(asked, 900)
             answer = flat(screen).lower()
             missing = []
@@ -274,8 +280,10 @@ def image(live, results):
                 if str(number) not in part:
                     missing.append(f"ảnh {i + 1}: số")
                 missing += [f"ảnh {i + 1}: {where}" for where, shape, color in shapes if flat(f"{where}={shape} {color}").lower() not in part and flat(f"{where}={shape}màu{color}").lower() not in part]
-            tools = [json.loads(l)["detail"].get("tool") for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines() if '"call"' in l]
-            results.add("L10-anh", not missing, "; ".join(missing), attached_in_tui=attached, viewed=tools.count("view_attachment"), unsupported="image_unsupported" in answer, **seen)
+            # Các lượt của một phiên dùng chung task, nên chỉ đếm từ lúc lượt này bắt đầu.
+            events = [json.loads(l) for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines()]
+            tools = [e["detail"]["tool"] for e in events if e["event"] == "call" and e["at"] >= turn["trail"][0][1] // 1000]
+            results.add(case, not missing, "; ".join(missing), attached_in_tui=attached, viewed=tools.count("view_attachment"), unsupported="image_unsupported" in answer, **seen)
         finally:
             tui.close()
 
@@ -285,7 +293,7 @@ def main():
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
     parser.add_argument("--again", action="store_true")
-    parser.add_argument("command", choices=["code", "ask", "image", "status"])
+    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "status"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
@@ -295,12 +303,12 @@ def main():
         for row in results.all:
             print(row["result"], row["case"], row["mode"], row["version"], "bản này" if row["binary_sha256"] == live.sha else "bản khác", row["why"])
         return
-    case = {"code": "L4", "ask": "L3", "image": "L10-anh"}[args.command]
+    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf"}[args.command]
     if results.done(case) and not args.again:
         print("BỎ QUA", case, args.mode, "đã PASS với đúng binary này")
         return
     try:
-        {"code": code, "ask": ask, "image": image}[args.command](live, results)
+        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True)}[args.command](live, results)
     except Stop as why:
         results.add(case, False, f"DỪNG: {why}")
         raise SystemExit(6)

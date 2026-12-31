@@ -312,6 +312,8 @@ pub fn restore(paths: &Paths, home: bool) -> Res<bool> {
 pub struct ChatWindow {
     pid: i32,
     id: u32,
+    /// Holds this chat and nothing else. A window with tabs may hold something of the user's by now.
+    alone: bool,
 }
 
 impl ChatWindow {
@@ -329,15 +331,16 @@ impl ChatWindow {
     }
 
     pub fn close(self, paths: &Paths) -> bool {
-        self.pid(paths).is_some_and(|pid| windows::close(pid, self.id))
+        self.alone && self.pid(paths).is_some_and(|pid| windows::close(pid, self.id))
     }
 }
 
-/// Opens one address in a window of its own. The window is returned when it can be told from the others.
-pub fn chat(paths: &Paths, url: &str) -> Res<Option<ChatWindow>> {
+/// Opens one address in a new window, `alone` without tabs and address bar. The window is returned when it can be told
+/// from the others.
+pub fn chat(paths: &Paths, url: &str, alone: bool) -> Res<Option<ChatWindow>> {
     let now = || running(&profile(paths)).map(|p| p.as_raw_nonzero().get());
     let before = now().and_then(windows::of).unwrap_or_default();
-    show(paths, &mut load(paths), None, Show::App(url))?;
+    show(paths, &mut load(paths), None, if alone { Show::App(url) } else { Show::Page(url) })?;
     let Some(pid) = now() else { return Ok(None) };
     let mut found = None;
     wait(Duration::from_secs(10), || match windows::of(pid) {
@@ -347,7 +350,7 @@ pub fn chat(paths: &Paths, url: &str) -> Res<Option<ChatWindow>> {
         }
         None => true,
     });
-    Ok(found.map(|id| ChatWindow { pid, id }))
+    Ok(found.map(|id| ChatWindow { pid, id, alone }))
 }
 
 /// Asks the browser to quit, so it saves its session. Never touches a browser that ntl's profile does not name.

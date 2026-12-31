@@ -264,10 +264,11 @@ fn window(paths: &Paths, link_id: &str) -> Option<(ChatWindow, bool)> {
     Some((window, window.hidden(paths)?))
 }
 
-/// Opens an address in the one window of this link. A window it had before is closed, so chats never pile up.
-fn open_chat(paths: &Paths, link_id: &str, url: &str) -> Res<()> {
+/// Opens an address in a window for this link. One that ntl opened for the same chat before is closed, so they do not
+/// pile up.
+fn open_chat(paths: &Paths, link_id: &str, url: &str, alone: bool) -> Res<()> {
     let old = window(paths, link_id);
-    if let Some(new) = browser::chat(paths, url)? {
+    if let Some(new) = browser::chat(paths, url, alone)? {
         atomic_write(&window_path(paths, link_id), &serde_json::to_vec(&new).expect("serializable"), 0o600)?;
     }
     // After the new one: a browser whose last window closes quits.
@@ -349,7 +350,8 @@ impl Recovery {
             return;
         }
         self.invited = Some(code.clone());
-        let how = match open_chat(paths, &link_id, &invitation(&code)) {
+        // With an address bar, because the user is to copy the chat's address from it.
+        let how = match open_chat(paths, &link_id, &invitation(&code), false) {
             Ok(()) => "invite".into(),
             Err(e) => format!("{FAILED}{}", e.message),
         };
@@ -388,7 +390,7 @@ impl Recovery {
             Step::Window => browser::restore(paths, false),
             // Another OpenCode may have opened it a moment ago.
             Step::Chat => match (saved_chat(paths, &link), relay::recovering(paths, &link.link_id, "chat")) {
-                (Some(url), Ok(true)) => open_chat(paths, &link.link_id, &url).map(|()| false),
+                (Some(url), Ok(true)) => open_chat(paths, &link.link_id, &url, true).map(|()| false),
                 _ => Ok(false),
             },
         };

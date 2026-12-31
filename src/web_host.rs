@@ -376,7 +376,7 @@ impl Host {
                     if first && !resume::chat_saved(&self.paths, &link) {
                         reply.text("\n\n");
                         reply.note(
-                            "ĐÃ GHÉP. Một lần cho phiên này: chép địa chỉ đoạn chat trong cửa sổ ChatGPT rồi gõ /ntl-chat. Lần sau thẻ vắng, \
+                            "ĐÃ GHÉP. Một lần cho phiên này: trong cửa sổ ChatGPT bấm Ctrl+L, Ctrl+C rồi gõ /ntl-chat ở đây. Lần sau thẻ vắng, \
                              ntl tự mở đúng đoạn chat đó.",
                         );
                     }
@@ -516,9 +516,14 @@ fn starter(link: &Link, code: &str, others: usize, opens: bool) -> String {
         ),
     };
     if opens {
-        let think = if link.mode == WebMode::Think { "bật Think rồi " } else { "" };
+        // After a click on Think the button keeps the keyboard, and Enter would turn it off again.
+        let act = if link.mode == WebMode::Think {
+            "bấm Think cho nó sáng lên, rồi bấm nút mũi tên để gửi"
+        } else {
+            "bấm Enter ở đó"
+        };
         return format!(
-            "{intro}ntl đang mở một cửa sổ ChatGPT mới với dòng ghép đã điền sẵn. Việc của bạn, một lần: {think}bấm Enter ở đó.\n\n\
+            "{intro}ntl đang mở một cửa sổ ChatGPT mới với dòng ghép đã điền sẵn. Việc của bạn, một lần: {act}.\n\n\
              Ô nhập phải có đúng dòng dưới đây. ChatGPT hiện bản nháp cũ hoặc để trống thì xóa nó đi, {mode}, dán rồi gửi:\n\n\
              `@ntl Gọi open_relay với code {code}`\n\n\
              Mã dùng một lần, trong 25 phút. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
