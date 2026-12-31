@@ -325,7 +325,7 @@ fn update<T>(paths: &Paths, id: &str, change: impl FnOnce(&mut Link) -> Res<(boo
     Ok(out)
 }
 
-fn all(paths: &Paths) -> Vec<Link> {
+pub fn all(paths: &Paths) -> Vec<Link> {
     let entries = fs::read_dir(links_dir(paths)).into_iter().flatten().flatten();
     entries.filter_map(|e| load(paths, e.file_name().to_str()?)).collect()
 }

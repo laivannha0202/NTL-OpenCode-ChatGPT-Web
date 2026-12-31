@@ -381,6 +381,9 @@ enum TunnelCmd {
         /// tunnel-client cần dùng. Bỏ trống để tìm trong PATH
         #[arg(long, value_name = "FILE")]
         client: Option<PathBuf>,
+        /// Nơi giữ khóa: file (mặc định) hoặc keyring. Bỏ trống khi cài lại thì giữ nơi đang dùng
+        #[arg(long)]
+        store: Option<tunnel::KeyStore>,
         #[arg(long, hide = true)]
         control_plane: Option<String>,
     },
@@ -802,8 +805,8 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             })
         }
         Cmd::Setup { browser, account, custom_mcp } => browser::setup(paths, browser.as_deref(), account, custom_mcp),
-        Cmd::Tunnel { command: TunnelCmd::Setup { tunnel_id, client, control_plane } } => {
-            tunnel::setup(paths, &tunnel_id, client.as_deref(), control_plane)
+        Cmd::Tunnel { command: TunnelCmd::Setup { tunnel_id, client, store, control_plane } } => {
+            tunnel::setup(paths, &tunnel_id, client.as_deref(), control_plane, store)
         }
         Cmd::Tunnel { command: TunnelCmd::Start { mock } } => tunnel::start(paths, mock),
         Cmd::Tunnel { command: TunnelCmd::Stop } => tunnel::stop(paths),

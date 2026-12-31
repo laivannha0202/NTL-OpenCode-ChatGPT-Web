@@ -16,8 +16,9 @@ struct Manifest {
     files: BTreeMap<PathBuf, String>,
 }
 
+/// One install serves every account profile, so its record lives with the default one.
 fn manifest_path(paths: &Paths) -> PathBuf {
-    paths.state.join("install.json")
+    paths.shared().state.join("install.json")
 }
 
 fn load(paths: &Paths) -> Manifest {
@@ -83,6 +84,7 @@ pub fn install(paths: &Paths, dry_run: bool) -> Res<Value> {
         });
     }
     if !dry_run {
+        private_dir(&paths.shared().state)?;
         for ((path, bytes, mode), action) in wanted.iter().zip(&actions) {
             if action["action"] != "unchanged" {
                 let dir = path.parent().expect("absolute path");
@@ -100,9 +102,23 @@ pub fn install(paths: &Paths, dry_run: bool) -> Res<Value> {
 
 /// Removes only files whose bytes are still ours. `purge` also removes state, config and task worktrees.
 pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
-    if purge && !dry_run {
-        // Its key lives in the directory that is about to go, and it would keep serving a deleted state.
-        crate::tunnel::stop(paths)?;
+    let paths = &paths.shared();
+    let profiles = crate::profile::every(paths);
+    let mut listed = vec![];
+    for (own, label) in &profiles {
+        let running = crate::tunnel::status(own)["running"] == true;
+        listed.push(json!({"id": own.profile, "label": label, "tunnel_running": running}));
+    }
+    if !dry_run {
+        // Before anything goes: a tunnel would keep serving an ntl that is being removed.
+        for (own, _) in &profiles {
+            if purge {
+                // Takes a key out of the keyring while the configuration that says it is there still exists.
+                crate::tunnel::forget(own)?;
+            } else if crate::tunnel::configured(own) {
+                crate::tunnel::stop(own)?;
+            }
+        }
     }
     let mut manifest = load(paths);
     let mut actions = vec![];
@@ -127,11 +143,12 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
         }
     }
     if !dry_run {
+        private_dir(&paths.state)?;
         atomic_write(&manifest_path(paths), &serde_json::to_vec_pretty(&manifest).expect("serializable"), 0o600)?;
     }
     if purge {
-        let worktrees = paths.state.join("worktrees");
-        for entry in fs::read_dir(&worktrees).into_iter().flatten().flatten() {
+        let worktrees = profiles.iter().flat_map(|(own, _)| fs::read_dir(own.state.join("worktrees")).into_iter().flatten());
+        for entry in worktrees.flatten() {
             actions.push(json!({"path": entry.path(), "action": "remove_worktree"}));
             if !dry_run {
                 // Any worktree can remove itself through its own .git link; the user's repository keeps no stale entry.
@@ -146,10 +163,7 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
         }
     }
     // A ChatGPT sign-in is never removed as a side effect; `ntl browser forget` does that.
-    let browser = crate::browser::profile(paths);
-    let mut kept = if purge { vec![] } else { vec![&paths.state, &paths.config] };
-    if browser.exists() {
-        kept.push(&browser);
-    }
-    Ok(json!({"dry_run": dry_run, "purge": purge, "files": actions, "kept": kept}))
+    let mut kept = if purge { vec![] } else { vec![paths.state.clone(), paths.config.clone()] };
+    kept.extend(profiles.iter().map(|(own, _)| crate::browser::profile(own)).filter(|p| p.exists()));
+    Ok(json!({"dry_run": dry_run, "purge": purge, "profiles": listed, "files": actions, "kept": kept}))
 }
