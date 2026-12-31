@@ -1,4 +1,5 @@
 //! Task state machine. A task is one request bound to one project, one base commit and one worktree.
+use crate::attach;
 use crate::config::{Paths, Project, WebMode};
 use crate::context;
 use crate::evidence;
@@ -26,6 +27,7 @@ const CANCEL_WAIT: Duration = Duration::from_secs(15);
 /// An MCP token sits in a chat transcript, so it lives shorter than its task and pays for a bounded number of calls.
 const TOKEN_TTL_S: u64 = 3600;
 const TOKEN_CALLS: u64 = 300;
+const MAIN_CHANGED: &str = "repo gốc đã đổi sau commit gốc của task";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -127,6 +129,12 @@ pub struct Task {
     /// Why each of `files` was chosen, and which part of it is sent.
     #[serde(default)]
     pub picks: Vec<Pick>,
+    /// The steps ChatGPT said it would take, for the user to read. Decides nothing.
+    #[serde(default)]
+    pub plan: Vec<String>,
+    /// The skill whose text went with the current request.
+    #[serde(default)]
+    pub skill: Option<String>,
 }
 
 /// Written before the first byte of a patch lands, removed after the last. Its presence means "outcome unknown".
@@ -364,6 +372,8 @@ impl Store<'_> {
             resting: None,
             sent: BTreeMap::new(),
             picks: selection.picks,
+            plan: vec![],
+            skill: None,
         };
         atomic_write(&self.dir(&task.task_id).join("request.txt"), request.as_bytes(), 0o600)?;
         let _lock = self.lock_task(&task.task_id, Duration::ZERO)?;
@@ -474,7 +484,7 @@ impl Store<'_> {
                     evidence::Kind::Product
                 };
                 let nonce = evidence::issue(self.paths, &self.project.workspace_id, &task.task_id, task.generation, kind)?;
-                context::mcp_prompt(self, task, &requests, &format!("{}.{secret}", task.task_id), &nonce)?
+                context::mcp_prompt(self, task, &requests, &format!("{}.{secret}", task.task_id), &nonce, full)?
             }
         };
         // A new message proves nothing about the mode the previous one ran in.
@@ -530,6 +540,7 @@ impl Store<'_> {
         task.follow_ups.push(task.generation);
         task.requested_mode = mode;
         task.round_base = task.round;
+        task.plan.clear();
         task.resting = Some(task.status);
         task.deadline = now() + self.project.task_ttl_s;
         task.reason = String::new();
@@ -556,6 +567,7 @@ impl Store<'_> {
             task.reason = "ChatGPT đã trả lời, chưa có bản vá nào đạt test ở lượt này".into();
         }
         task.resting = None;
+        attach::clear(&self.dir(task_id).join("attach"));
         self.set(&mut task, status)?;
         self.log(&task.task_id, "answered", json!({"generation": task.generation}))?;
         Ok(status)
@@ -942,6 +954,7 @@ impl Store<'_> {
         }
         self.save(task)?;
         let _ = fs::remove_file(self.cancel_flag(task));
+        attach::clear(&self.dir(&task.task_id).join("attach"));
         evidence::revoke(self.paths, &task.task_id, "task đã bị hủy")?;
         self.log(&task.task_id, "cancelled", json!({"generation": task.generation}))
     }
@@ -1042,6 +1055,7 @@ impl Store<'_> {
             "worktree": task.worktree, "base_sha": task.base_sha, "expires_in_s": task.deadline.saturating_sub(now()),
             "interrupted_write": self.dir(&task.task_id).join("journal.json").exists(),
             "waiting_approval": task.proposals.iter().filter(|(_, p)| !p.approved && !p.applied).map(|(h, _)| h).collect::<Vec<_>>(),
+            "plan": task.plan, "skill": task.skill, "session": task.oc_session,
             "packet": self.packet_path(&task), "tests": task.runs.iter().map(brief).collect::<Vec<_>>(),
             "mcp_token": task.token_sha256.as_ref().and(task.token_deadline).map(|end| {
                 json!({"expires_in_s": end.min(task.deadline).saturating_sub(now()), "calls_left": TOKEN_CALLS.saturating_sub(calls)})
@@ -1068,7 +1082,7 @@ impl Store<'_> {
             }
             let touched = Self::touched(&other);
             let both = changed.iter().filter(|p| touched.contains(**p));
-            found.extend(both.map(|p| json!({"path": p, "with": format!("task {}", other.task_id)})));
+            found.extend(both.map(|p| json!({"path": p, "with": format!("task {}", other.task_id), "task_id": other.task_id})));
         }
         let read = |dir: &Path, path: &str| match Root::open(dir)?.read(path) {
             Ok((bytes, _)) => Ok(Some(bytes)),
@@ -1081,7 +1095,7 @@ impl Store<'_> {
             // Unreadable, for example replaced by a symlink, is as good as changed.
             let theirs = read(&self.project.root, path);
             if !theirs.is_ok_and(|t| t == base || t == mine) {
-                found.push(json!({"path": path, "with": "repo gốc đã đổi sau commit gốc của task"}));
+                found.push(json!({"path": path, "with": MAIN_CHANGED}));
             }
         }
         Ok(found)
@@ -1105,6 +1119,7 @@ impl Store<'_> {
         let changed = git_text(&task.worktree, &["diff", "--name-only", &task.base_sha, "--"])?;
         let empty = sha256(b"");
         let conflicts = self.conflicts(&task, &changed.lines().collect::<Vec<_>>())?;
+        let tested = matches!(task.status, Status::Done) || self.project.tests.is_empty();
         let applied = !changed.is_empty() && self.in_main_tree(&task, &changed);
         let merge = (conflicts.is_empty() && !applied)
             .then(|| format!("git -C {} apply {}", self.project.root.display(), path.display()));
@@ -1118,8 +1133,92 @@ impl Store<'_> {
             "rounds": task.round, "user_pastes": task.user_pastes, "changed_files": changed.lines().collect::<Vec<_>>(),
             "before": task.runs.iter().filter(|r| r.tree == empty).map(brief).collect::<Vec<_>>(),
             "after": task.runs.iter().filter(|r| r.tree != empty).map(brief).collect::<Vec<_>>(),
+            "diff_sha256": sha256(diff.as_bytes()), "can_take": merge.is_some() && tested && !changed.is_empty() && !task.status.active(),
             "diff": diff, "patch_file": path, "merge": merge,
         }))
+    }
+
+    /// Puts a finished task's files into the user's own tree, on their word for exactly this diff. Every file there must
+    /// still be what the task started from; one that is not stops all of them. Commits nothing.
+    /// `prefer`: the user has seen that another task changed the same file, and wants this one.
+    pub fn take(
+        &self,
+        task_id: Option<&str>,
+        session: Option<&str>,
+        seen: Option<&str>,
+        prefer: bool,
+        dry_run: bool,
+    ) -> Res<Value> {
+        let _project = self.lock_project()?;
+        let (_lock, task) = self.locked(task_id, session)?;
+        let report = self.report(Some(&task.task_id), session)?;
+        let sha = report["diff_sha256"].as_str().unwrap_or("");
+        let files: Vec<&str> = report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let answer = |taken: bool| json!({"task_id": task.task_id, "diff_sha256": sha, "files": files, "taken": taken, "dry_run": dry_run, "status": task.status, "diff": report["diff"]});
+        if report["patch_in"] == "MAIN_TREE" {
+            return Ok(answer(true));
+        }
+        if files.is_empty() {
+            return err("STATE", "task này không đổi tệp nào");
+        }
+        let rows = || report["conflicts"].as_array().into_iter().flatten();
+        let blocking: Vec<&Value> = rows().filter(|c| !prefer || c["with"] == MAIN_CHANGED).collect();
+        if !blocking.is_empty() {
+            let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+            let what: Vec<String> = blocking.iter().map(|c| format!("{} ({})", text(&c["path"]), text(&c["with"]))).collect();
+            let choose = if blocking.iter().any(|c| c["with"] == MAIN_CHANGED) {
+                ""
+            } else {
+                ". Đã xem cả hai và chọn bản này: thêm --prefer"
+            };
+            return err(
+                "CONFLICT",
+                format!("chưa ghi gì, các bản còn nguyên: {}. Xem diff bằng ntl report{choose}", what.join(", ")),
+            );
+        }
+        if !matches!(task.status, Status::Done) && !(self.project.tests.is_empty() && !task.status.active()) {
+            return err(
+                "STATE",
+                format!("task đang ở {:?}: {}. Chỉ đưa vào khi mọi test đã đạt trên diff cuối", task.status, task.reason),
+            );
+        }
+        if dry_run {
+            return Ok(answer(false));
+        }
+        if seen != Some(sha) {
+            return err(
+                "NEEDS_CONFIRM",
+                format!("xem diff rồi đồng ý đúng bản đó: ntl take --task {} --sha {sha}", task.task_id),
+            );
+        }
+        // Conflicts were ruled out by content. Here every file is read, then written, against the hash it was read with.
+        let (from, to) = (Root::open(&task.worktree)?, Root::open(&self.project.root)?);
+        let read = |root: &Root, path: &str| match root.read(path) {
+            Ok(found) => Ok(Some(found)),
+            Err(e) if e.code == "NOT_FOUND" => Ok(None),
+            Err(e) => Err(e),
+        };
+        let mut plan = vec![];
+        for path in &files {
+            policy::check_path(path)?;
+            let Some((new, mode)) = read(&from, path)? else {
+                return err("PATCH", format!("{path}: ntl không tự xóa tệp"));
+            };
+            plan.push((*path, read(&to, path)?, new, mode));
+        }
+        let hash = |old: &Option<(Vec<u8>, u32)>| old.as_ref().map(|(bytes, _)| sha256(bytes));
+        for (i, (path, old, new, mode)) in plan.iter().enumerate() {
+            let Err(e) = to.write(path, hash(old).as_deref(), new, *mode) else { continue };
+            for (path, old, new, _) in &plan[..i] {
+                match old {
+                    Some((bytes, mode)) => to.write(path, Some(&sha256(new)), bytes, *mode)?,
+                    None => to.remove(path, &sha256(new))?,
+                }
+            }
+            return Err(e);
+        }
+        self.log(&task.task_id, "taken", json!({"diff_sha256": sha, "files": files.len()}))?;
+        Ok(answer(true))
     }
 
     pub fn approve(&self, hash: &str, session: Option<&str>) -> Res<Value> {
@@ -1204,6 +1303,21 @@ impl Store<'_> {
         Ok((lock, task))
     }
 
+    /// What ChatGPT is about to do, shown in OpenCode while it works. Replaces the plan before it.
+    pub fn set_plan(&self, token: &str, steps: Vec<String>) -> Res<Value> {
+        let (_lock, mut task) = self.authorize_locked(token)?;
+        let fits = |s: &String| !s.trim().is_empty() && s.len() <= 300 && !policy::has_hidden_chars(s) && !s.contains('\n');
+        if steps.is_empty() || steps.len() > 8 || !steps.iter().all(fits) {
+            return schema("kế hoạch cần 1 đến 8 bước, mỗi bước một dòng, tối đa 300 byte");
+        }
+        task.plan = steps.iter().map(|s| policy::redact(s)).collect();
+        self.save(&task)?;
+        self.log(&task.task_id, "planned", json!({"steps": task.plan.len()}))?;
+        Ok(
+            json!({"planned": task.plan.len(), "rounds_left": self.project.max_rounds.saturating_sub(task.round - task.round_base)}),
+        )
+    }
+
     pub fn propose(&self, token: &str, request_id: &str, changes: Vec<Change>, summary: String) -> Res<Value> {
         let (_lock, mut task) = self.authorize_locked(token)?;
         let patch_sha = sha256(&serde_json::to_vec(&changes).expect("serializable"));
@@ -1249,6 +1363,13 @@ impl Store<'_> {
         let tree = self.tree(&task)?;
         task.receipts.get_mut(&key).expect("inserted by commit").result["tree"] = json!(tree);
         self.settle(&mut task)?;
+        // Going round in circles: this very code was tested before. Taking everything back is no circle.
+        let red = |r: &&TestRun| r.tree == tree && r.outcome != Outcome::Passed && tree != sha256(b"");
+        if let Some(id) = task.runs.iter().find(red).map(|r| r.test_id.clone()) {
+            task.reason = format!("bản vá đưa mã về đúng trạng thái đã thử, test {id} đã đỏ ở đó");
+            self.set(&mut task, Status::Failed)?;
+            return err("LIMIT", format!("{}. Dừng lại và báo người dùng", task.reason));
+        }
         Ok(task.receipts[&key].result.clone())
     }
 

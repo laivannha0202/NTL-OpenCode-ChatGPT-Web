@@ -18,6 +18,7 @@ use crate::evidence;
 use crate::install;
 use crate::relay;
 use crate::resume::Recovery;
+use crate::settings;
 use crate::tunnel;
 use crate::util::{Res, atomic_write, err, io, now, now_ms, private_dir, random_hex};
 use crate::web_host;
@@ -64,6 +65,8 @@ const MAX_ANSWER: u64 = 1024 * 1024;
 /// How often an open `--web` session looks whether its tunnel still hears OpenAI.
 const TUNNEL_CHECK: Duration = Duration::from_secs(15);
 const CARD_CHECK: Duration = Duration::from_secs(1);
+/// The clock on the wall ran this much further than the process did: the machine slept, and no connection survived.
+const SLEPT_S: u64 = 10;
 const KEPT_ATTEMPTS: usize = 20;
 /// The sign-in OpenAI documents for other programs. The two older Codex methods talk to an unpublished endpoint.
 const SIGN_IN_METHOD: &str = "chatgpt-token-sharing";
@@ -544,14 +547,15 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
             }
             match go {
                 _ if !browser => {}
+                // Before the first pairing the user may still have to sign in there.
                 None => browser::open(paths, false).map(|_| ())?,
-                // A new chat needs the window. A paired one may be open already; `Recovery` sees to it if not.
-                Some(Go { link: None, .. }) => browser::restore(paths, true).map(|_| ())?,
+                // `Recovery` opens the chat of a new session once it has a request, and a lost one when it is missed.
                 Some(_) => {}
             }
         }
         Ok(guard)
     })();
+    let windows = matches!(access, Access::Web { browser: true, .. });
     let started = ready.and_then(|guard| {
         if chatgpt {
             eprintln!(
@@ -562,6 +566,9 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         let mut command = if profile == Profile::Web {
             let ntl = std::env::current_exe().map_err(io("current_exe"))?;
             let mut c = guard.command(&ntl, Purpose::Session, false);
+            if windows {
+                c.env(web_host::WINDOWS, "1");
+            }
             c.arg("--root").arg(dir).args(["web-host", "--"]).arg(&guard.opencode);
             c
         } else {
@@ -585,7 +592,14 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         let mut recovery = browser.then(|| Recovery::new(project.workspace_id, go.and_then(|g| g.link)));
         std::thread::spawn(move || {
             let mut checked = Instant::now();
+            let (mut wall, mut ran) = (now(), Instant::now());
             loop {
+                // `Instant` stands still while the machine sleeps.
+                if now().saturating_sub(wall) > ran.elapsed().as_secs() + SLEPT_S {
+                    let _ = tunnel::woke(&own);
+                    checked = Instant::now();
+                }
+                (wall, ran) = (now(), Instant::now());
                 if let Some(recovery) = &mut recovery {
                     recovery.tick(&own);
                 }
@@ -600,6 +614,12 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
     }
     let status = child.wait().map_err(io("opencode"))?;
     let code = status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1);
+    if profile == Profile::Web
+        && settings::load(paths).close_windows
+        && let Ok(project) = Project::find(paths, dir)
+    {
+        crate::resume::close_windows(paths, &project.workspace_id);
+    }
     attempt.set("exit_code", json!(code));
     let _ = attempt.stage("exited");
     Ok(code as u8)

@@ -8,6 +8,7 @@ use crate::config::{Paths, WebMode};
 use crate::evidence;
 use crate::policy;
 use crate::resume;
+use crate::settings;
 use crate::util::{NtlError, Res, atomic_write, clip, err, io, now, now_ms, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -112,6 +113,9 @@ struct Card {
     conversation: Option<String>,
     #[serde(default)]
     subject: Option<String>,
+    /// The page said its window is minimized or its tab is in the back.
+    #[serde(default)]
+    hidden: bool,
 }
 
 /// A turn cancelled here while ChatGPT may still be writing. Nobody can stop ChatGPT from outside.
@@ -134,7 +138,16 @@ pub struct Link {
     code_sha256: String,
     #[serde(default)]
     code_at: Option<u64>,
+    /// The code itself while nobody used it, so that the window ntl opens and the line OpenCode shows are one offer.
+    #[serde(default)]
+    invite: Option<String>,
+    #[serde(default)]
+    invite_window: bool,
     card: Option<Card>,
+    /// Shown with the last answer, at the end of the chat, where a page that is loaded again opens. Takes over with its
+    /// first question; until then the card before it goes on, because a host may show no new one.
+    #[serde(default)]
+    next_card: Option<Card>,
     pub turn: Option<Turn>,
     /// While set, the chat may be busy and gets nothing new.
     #[serde(default)]
@@ -170,6 +183,20 @@ impl Link {
         self.code_sha256.is_empty()
     }
 
+    /// The code nobody has used yet, unless it is too old.
+    pub fn invite(&self) -> Option<&str> {
+        self.invite.as_deref().filter(|_| self.code_at.is_some_and(|at| now() < at + TURN_TTL_S))
+    }
+
+    pub fn opens_window(&self) -> bool {
+        self.invite_window
+    }
+
+    /// The page that last asked said it is not in view.
+    pub fn hidden(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.hidden)
+    }
+
     pub fn recovery(&self) -> Option<(&str, u64)> {
         self.recovery.as_ref().map(|(how, at)| (how.as_str(), *at))
     }
@@ -186,8 +213,12 @@ impl Link {
         self.stopping.is_some()
     }
 
-    fn holds(&self, card_sha256: &str) -> bool {
-        self.card.as_ref().is_some_and(|c| c.secret_sha256 == card_sha256)
+    /// The card this secret belongs to. The first question of the newest card retires the one before it.
+    fn card_of(&mut self, secret_sha256: &str) -> Option<&mut Card> {
+        if self.next_card.as_ref().is_some_and(|c| c.secret_sha256 == secret_sha256) {
+            self.card = self.next_card.take();
+        }
+        self.card.as_mut().filter(|c| c.secret_sha256 == secret_sha256)
     }
 }
 
@@ -312,9 +343,25 @@ pub fn paired(paths: &Paths, workspace_id: &str, mode: WebMode) -> Vec<Link> {
     links
 }
 
+/// The paired link of this session that was heard last.
+pub fn latest(paths: &Paths, workspace_id: &str, session: &str) -> Option<Link> {
+    let mine = |mode| paired(paths, workspace_id, mode).into_iter().find(|l| l.session == session);
+    [WebMode::Auto, WebMode::Think].into_iter().filter_map(mine).max_by_key(Link::seen_at)
+}
+
 /// Whether any project has a request under way.
 pub fn any_busy(paths: &Paths) -> bool {
     all(paths).iter().any(busy)
+}
+
+/// The user knows that the chat of this session is gone: a new code, and a window for it, at once. Only for a request
+/// that nobody has seen yet, so nothing can be posted twice.
+pub fn pair(paths: &Paths, workspace_id: &str, session: &str) -> Res<Link> {
+    match waiting(paths, workspace_id).into_iter().find(|l| l.session == session) {
+        Some(link) if !link.chat_may_be_busy() => new_code(paths, &link.link_id, true).map(|_| link),
+        Some(_) => err("STATE", "ChatGPT có thể vẫn đang trả lời lượt vừa hủy. Bấm Dừng trên web rồi bấm nút trong thẻ NTL"),
+        None => err("STATE", "phiên này không có yêu cầu nào đang chờ thẻ. Gõ yêu cầu trước, rồi /ntl-pair trong lúc nó chờ"),
+    }
 }
 
 /// Links of this project whose request waits for a card.
@@ -356,7 +403,10 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         account_epoch: evidence::epoch(paths),
         code_sha256: String::new(),
         code_at: None,
+        invite: None,
+        invite_window: false,
         card: None,
+        next_card: None,
         turn: None,
         stopping: None,
         recovery: None,
@@ -367,14 +417,18 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
 }
 
 /// A fresh code for opening the card. The previous one stops working.
-pub fn new_code(paths: &Paths, link_id: &str) -> Res<String> {
+/// `window`: ntl is to open a window with the pairing line in it.
+pub fn new_code(paths: &Paths, link_id: &str, window: bool) -> Res<String> {
     let secret = random_hex(12)?;
+    let code = format!("{link_id}.{secret}");
     update(paths, link_id, |link| {
         link.code_sha256 = sha256(secret.as_bytes());
         link.code_at = Some(now());
+        link.invite = Some(code.clone());
+        link.invite_window = window;
         Ok((true, ()))
     })?;
-    Ok(format!("{link_id}.{secret}"))
+    Ok(code)
 }
 
 fn host_lock(paths: &Paths, link_id: &str) -> PathBuf {
@@ -499,6 +553,8 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
             return err("UNAUTHORIZED", "mã mở thẻ đã dùng hoặc đã cũ. Xem mã mới trong OpenCode");
         }
         link.code_sha256.clear();
+        link.invite = None;
+        link.next_card = None;
         link.card = Some(Card {
             secret_sha256: sha256(secret.as_bytes()),
             mock: caller.mock,
@@ -506,6 +562,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
             opened_at: now(),
             conversation: caller.conversation.clone(),
             subject: caller.subject.clone(),
+            hidden: false,
         });
         // A chat that runs a new tool call has finished what it was writing.
         link.stopping = None;
@@ -519,6 +576,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
 pub struct Asker {
     pub view: Option<String>,
     pub got: Option<String>,
+    pub hidden: bool,
 }
 
 impl Asker {
@@ -538,16 +596,21 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
         let waiting = load(paths, id).is_some_and(|l| l.turn.is_some_and(|t| t.state == TurnState::Queued));
         if (first || waiting) && !abort() {
             first = false;
+            // Held until the request is handed over, so two cards cannot both take the last free place.
+            let gate = if waiting { Some(gate(paths)?) } else { None };
+            let comes = gate.is_none() || place(paths, id).is_none();
             let found = update(paths, id, |link| {
-                let Some(card) = link.card.as_mut().filter(|c| c.secret_sha256 == hash) else { return closed() };
+                let Some(card) = link.card_of(&hash) else { return closed() };
                 card.seen_at = now();
-                let settling = link.mode == WebMode::Think && !card.mock && now() < card.opened_at + THINK_SETTLES_S;
+                card.hidden = asker.hidden;
+                let settles = !card.mock && now() < card.opened_at + THINK_SETTLES_S;
+                let settling = link.mode == WebMode::Think && settles;
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
                 }
                 let Some(turn) = link.turn.as_mut().filter(|t| t.open()) else { return Ok((true, None)) };
                 let found = match turn.state {
-                    TurnState::Queued if settling => return Ok((true, None)),
+                    TurnState::Queued if settling || !comes => return Ok((true, None)),
                     TurnState::Queued => {
                         turn.enter(TurnState::Delivered);
                         turn.view = asker.view.clone();
@@ -578,6 +641,27 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
     }
 }
 
+fn gate(paths: &Paths) -> Res<File> {
+    let path = paths.state.join("locks/turns.lock");
+    let lock = open_lock(&path)?;
+    lock.lock().map_err(io(path.display()))?;
+    Ok(lock)
+}
+
+/// Why this link's request has to wait for others: how many are with ChatGPT, when that is as many as the user allows,
+/// or when an older request is about to take the last place.
+pub fn place(paths: &Paths, link_id: &str) -> Option<usize> {
+    let limit = settings::load(paths).parallel as usize;
+    let all = all(paths);
+    let since =
+        |l: &Link| l.turn.as_ref().filter(|t| t.open() && t.state == TurnState::Queued).and_then(|t| t.trail.last()).map(|t| t.1);
+    let mine = all.iter().find(|l| l.link_id == link_id).and_then(since)?;
+    let others = || all.iter().filter(|l| l.link_id != link_id);
+    let running = others().filter(|l| l.turn.as_ref().is_some_and(|t| t.open() && t.state.maybe_running())).count();
+    let older = others().filter(|l| l.card_alive() && !l.chat_may_be_busy() && since(l).is_some_and(|at| at < mine)).count();
+    (running + older >= limit).then_some(running)
+}
+
 /// What the card reports about a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -598,7 +682,7 @@ pub enum Outcome {
 pub fn sent(paths: &Paths, card: &str, turn_id: &str, outcome: Outcome) -> Res<Value> {
     let (id, hash) = split(card)?;
     update(paths, id, |link| {
-        if !link.holds(&hash) {
+        if link.card_of(&hash).is_none() {
             return closed();
         }
         if outcome == Outcome::Stopped {
@@ -641,6 +725,7 @@ pub fn reply(
         return err("LIMIT", "câu trả lời rỗng hoặc dài hơn 256 KiB");
     }
     let answer = sha256(text.as_bytes());
+    let card = random_hex(16)?;
     let late = || NtlError {
         code: "STALE", message: "người dùng đã hủy lượt này. Dừng lại, không gọi thêm tool".into()
     };
@@ -659,9 +744,19 @@ pub fn reply(
         {
             return err("UNAUTHORIZED", "lượt này thuộc một đoạn chat khác");
         }
+        // The host shows this answer with a card of its own.
+        let next = snapshot.card.as_ref().map(|c| Card {
+            secret_sha256: sha256(card.as_bytes()),
+            seen_at: 0,
+            opened_at: now(),
+            hidden: false,
+            ..c.clone()
+        });
+        let accepted = |replayed: bool| json!({"accepted": true, "replayed": replayed, "mode": snapshot.mode, "card": format!("{id}.{card}")});
         match turn.state {
             TurnState::Answered if turn.answer_sha256.as_deref() == Some(&answer) => {
-                return Ok((false, Ok((json!({"accepted": true, "replayed": true}), None))));
+                link.next_card = next;
+                return Ok((true, Ok((accepted(true), None))));
             }
             TurnState::Answered => return err("ID_REUSE", "lượt này đã có câu trả lời khác"),
             TurnState::Cancelled => return Err(late()),
@@ -674,7 +769,8 @@ pub fn reply(
         turn.enter(TurnState::Answered);
         turn.answer = Some(policy::redact(&printable(text)));
         turn.answer_sha256 = Some(answer);
-        Ok((true, Ok((json!({"accepted": true, "replayed": false}), Some((snapshot, done))))))
+        link.next_card = next;
+        Ok((true, Ok((accepted(false), Some((snapshot, done))))))
     })?;
     let (result, answered) = outcome?;
     if let Some((link, done)) = answered
@@ -763,7 +859,7 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
             "trail": t.trail, "answer_sha256": t.answer_sha256})
     };
     let one = |l: &Link| {
-        json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "chat_saved": resume::chat_saved(paths, l),
+        json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "card_hidden": l.hidden(), "recovery": l.recovery().map(|(how, _)| how), "waits_for": place(paths, &l.link_id), "chat_saved": resume::chat_saved(paths, l),
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
             "remote": l.stopping.as_ref().map(|_| "REMOTE_CANCEL_UNKNOWN")})

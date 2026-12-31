@@ -6,6 +6,7 @@
 //!
 //! OpenCode repeats a request after an error inside a stream. So failures are reported before the stream starts, as a
 //! status it does not repeat, or as plain text once it has started; and a repeated request joins the turn it already has.
+use crate::attach;
 use crate::config::{Paths, Project, WebMode};
 use crate::context;
 use crate::policy;
@@ -15,6 +16,7 @@ use crate::runner::Outcome;
 use crate::session::{Channel, StartOptions, Status, Store, Task};
 use crate::tunnel;
 use crate::util::{NtlError, Res, err, io, now, random_hex, sha256};
+use base64::prelude::{BASE64_STANDARD as STANDARD, Engine};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -24,8 +26,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PROVIDER: &str = "ntl-web";
+/// Set when the `ntl` outside the namespace may open chat windows, so OpenCode can say that one is coming.
+pub const WINDOWS: &str = "NTL_WINDOWS";
 const MAX_HEAD: usize = 32 * 1024;
-const MAX_BODY: usize = 8 * 1024 * 1024;
+/// OpenCode sends every image of the session again with each request, in base64.
+const MAX_BODY: usize = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(200);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// How long a paired chat may stay silent before OpenCode offers a new code. Until then the old one can still come back.
@@ -53,7 +58,7 @@ pub fn provider(modes: &[(WebMode, bool)]) -> Value {
             let name = format!("{name} [{}]", if *verified { "MODE_USER_CONFIRMED" } else { "THỬ, MODE_UNVERIFIED" });
             // Only the newest message is sent; ChatGPT keeps the chat. A large limit stops OpenCode from compacting.
             // Without `variants` OpenCode offers low, medium and high, which would look like a switch for Think.
-            (mode.name().into(), json!({"name": name, "variants": [], "limit": {"context": 1_000_000, "output": 64_000}}))
+            (mode.name().into(), json!({"name": name, "variants": [], "capabilities": {"tools": true, "input": ["text", "image", "pdf"], "output": ["text"]}, "limit": {"context": 1_000_000, "output": 64_000}}))
         })
         .collect();
     json!({PROVIDER: {"name": "ChatGPT Web qua ntl", "package": "@opencode/ai/providers/openai-compatible",
@@ -127,18 +132,34 @@ fn refuse(status: &'static str, message: &str) -> Refusal {
     Refusal { status, code: "REQUEST", message: message.into() }
 }
 
-fn text_of(content: &Value) -> Res<String> {
+/// The words of a message, and the files that came inside it. Something ntl does not know is refused, never dropped:
+/// ChatGPT would answer as if it had seen it.
+fn parts_of(content: &Value) -> Res<(String, Vec<attach::Input>)> {
     if let Some(text) = content.as_str() {
-        return Ok(text.into());
+        return Ok((text.into(), vec![]));
     }
-    let mut out = vec![];
+    let (mut out, mut files) = (vec![], vec![]);
     for part in content.as_array().into_iter().flatten() {
-        match part["text"].as_str() {
-            Some(text) => out.push(text),
-            None => return err("SCHEMA", "ntl chỉ gửi được chữ. Bỏ ảnh hoặc tệp nhị phân ra khỏi yêu cầu"),
+        if let Some(text) = part["text"].as_str() {
+            out.push(text);
+            continue;
+        }
+        let (data, name) = match part["type"].as_str() {
+            Some("image_url") => (part["image_url"]["url"].as_str().or(part["image_url"].as_str()), format!("anh-{}", files.len() + 1)),
+            Some("file") => {
+                let name = part["file"]["filename"].as_str().map_or_else(|| format!("tep-{}", files.len() + 1), str::to_string);
+                (part["file"]["file_data"].as_str(), name)
+            }
+            _ => (None, String::new()),
+        };
+        // Only bytes that are here already. An address would make ntl fetch something.
+        let bytes = data.and_then(|d| d.strip_prefix("data:")).and_then(|d| d.split_once(";base64,")).and_then(|(_, b)| STANDARD.decode(b).ok());
+        match bytes {
+            Some(bytes) => files.push(attach::Input { name, bytes }),
+            None => return err("SCHEMA", "ntl không đọc được tệp đính kèm này. Dùng PNG, JPEG, WebP, PDF hoặc tệp chữ"),
         }
     }
-    Ok(out.join("\n"))
+    Ok((out.join("\n"), files))
 }
 
 /// OpenCode puts attached files into the message itself. Those obey the same rule as files ChatGPT asks for.
@@ -190,7 +211,7 @@ impl Host {
             return Err(refuse("411 Length Required", "thiếu content-length"));
         };
         if length > MAX_BODY {
-            return Err(refuse("413 Content Too Large", "yêu cầu lớn hơn 8 MiB"));
+            return Err(refuse("413 Content Too Large", "yêu cầu lớn hơn 64 MiB. Mở phiên mới bằng ntl go --new nếu phiên này có nhiều ảnh"));
         }
         let mut body = bytes.split_off(head_end + 4);
         while body.len() < length {
@@ -244,7 +265,7 @@ impl Host {
         let Some(last) = messages.last().filter(|m| m["role"] == "user") else {
             return Err(refuse("400 Bad Request", "không có yêu cầu mới của người dùng"));
         };
-        let text = text_of(&last["content"])?;
+        let (text, files) = parts_of(&last["content"])?;
         if is_summary(&text) {
             return Err(refuse("400 Bad Request", "ntl không tóm tắt phiên: đoạn chat ChatGPT giữ toàn bộ nội dung trước đó"));
         }
@@ -273,7 +294,7 @@ impl Host {
                     // Its OpenCode died without saying so.
                     self.stop(&link, old, project.clone());
                 }
-                self.start(&link, &key, project.clone(), &text)?
+                self.start(&link, &key, project.clone(), &text, files)?
             }
         };
         self.waiting.lock().expect("no panic while held").push((link.clone(), turn.clone(), project.clone()));
@@ -292,7 +313,7 @@ impl Host {
         turn: &Turn,
         project: Project,
     ) -> Result<(), Refusal> {
-        let code = if link.has_card() { None } else { Some(relay::new_code(&self.paths, &link.link_id)?) };
+        let code = if link.has_card() { None } else { Some(relay::new_code(&self.paths, &link.link_id, windows())?) };
         let store = Store { paths: &self.paths, project: project.clone() };
         let mut work = Work::of(store.load(&turn.task_id).ok().as_ref());
         let began = work.clone();
@@ -300,7 +321,7 @@ impl Host {
         let mut reply = Reply::start(stream, &request.model);
         if let Some(code) = code {
             let others = relay::paired(&self.paths, &link.workspace_id, link.mode).len();
-            reply.note(&starter(&link, &code, others));
+            reply.note(&starter(&link, &code, others, windows()));
         } else if lost.told {
             reply.note(
                 "ĐANG NỐI LẠI đoạn chat đã ghép của phiên này. Yêu cầu còn ở trên máy, sẽ tự gửi một lần khi thẻ NTL trở lại.",
@@ -311,7 +332,9 @@ impl Host {
                  (REMOTE_CANCEL_UNKNOWN). Bấm Dừng trên web nếu cần, rồi bấm nút trong thẻ NTL. Yêu cầu này sẽ được gửi sau đó.",
             );
         }
+        let first = !link.has_card();
         let mut told = None;
+        let mut queued = false;
         let mut quiet = Instant::now();
         loop {
             let Some(current) = relay::load(&self.paths, &link.link_id) else {
@@ -331,6 +354,13 @@ impl Host {
                     }
                     // Not worth failing an answer that is here already.
                     let _ = resume::remember(&self.paths, &link);
+                    if first && !resume::chat_saved(&self.paths, &link) {
+                        reply.text("\n\n");
+                        reply.note(
+                            "ĐÃ GHÉP. Một lần cho phiên này: chép địa chỉ đoạn chat trong cửa sổ ChatGPT rồi gõ /ntl-chat. Lần sau thẻ vắng, \
+                             ntl tự mở đúng đoạn chat đó.",
+                        );
+                    }
                     break;
                 }
                 None | Some((TurnState::Answered | TurnState::Cancelled, _)) => {
@@ -349,6 +379,15 @@ impl Host {
                 Some((TurnState::Queued, _)) => {
                     for news in lost.news(&self.paths, &link) {
                         reply.note(&news);
+                    }
+                    if !queued
+                        && link.card_alive()
+                        && let Some(running) = relay::place(&self.paths, &link.link_id)
+                    {
+                        queued = true;
+                        reply.note(&format!(
+                            "XẾP HÀNG: {running} yêu cầu khác của hồ sơ này đang ở ChatGPT. Yêu cầu này tự gửi khi tới lượt. Đổi giới hạn: ntl settings parallel 3"
+                        ));
                     }
                 }
                 Some((TurnState::Delivered, _)) => {
@@ -396,7 +435,9 @@ impl Host {
     }
 
     /// Gives the request to the session's task and puts the message for ChatGPT in the relay.
-    fn start(&self, link: &Link, key: &str, project: Project, text: &str) -> Res<Turn> {
+    fn start(&self, link: &Link, key: &str, project: Project, text: &str, files: Vec<attach::Input>) -> Res<Turn> {
+        // First, because a file that cannot go must not leave half a task behind.
+        let mut media = attach::prepare(&self.paths, files)?;
         let mut store = Store { paths: &self.paths, project };
         let session = Some(link.session.as_str());
         let mine = store
@@ -404,7 +445,7 @@ impl Host {
             .into_iter()
             .find(|t| t.oc_session.as_deref() == session && t.channel == Channel::WebMcp && t.worktree.is_dir());
         let started = match mine {
-            Some(task) => store.follow(text, Some(link.mode), false, Some(&task.task_id), session)?,
+            Some(task) => store.follow(text, Some(link.mode), !link.card_alive(), Some(&task.task_id), session)?,
             None => store.start(StartOptions {
                 request: text.into(),
                 channel: Channel::WebMcp,
@@ -418,7 +459,15 @@ impl Host {
         };
         let task_id = started["task_id"].as_str().unwrap_or("").to_string();
         let packet = std::fs::read_to_string(started["packet"].as_str().unwrap_or("")).map_err(io("packet"))?;
-        let queued = relay::queue(&self.paths, &link.link_id, key, &task_id, |token| context::web_message(&packet, token));
+        let queued = attach::tray_take(&self.paths, &link.session)
+            .and_then(|tray| {
+                media.extend(tray);
+                attach::store(&store.dir(&task_id).join("attach"), &media)
+            })
+            .and_then(|sent| {
+                let packet = format!("{packet}{}", context::attachments(&sent));
+                relay::queue(&self.paths, &link.link_id, key, &task_id, |token| context::web_message(&packet, token))
+            });
         if queued.is_err() {
             let _ = store.cancel(Some(&task_id), session);
         }
@@ -433,8 +482,12 @@ impl Host {
     }
 }
 
+fn windows() -> bool {
+    std::env::var_os(WINDOWS).is_some()
+}
+
 /// `others` are paired sessions of the same project and mode. Going on there is another command, never done silently.
-fn starter(link: &Link, code: &str, others: usize) -> String {
+fn starter(link: &Link, code: &str, others: usize, opens: bool) -> String {
     let mode = if link.mode == WebMode::Think { "bật Think" } else { "để chế độ mặc định, không bật Think" };
     let intro = match (link.has_card(), others) {
         (true, _) => "CẦN GHÉP LẠI: không nối lại được đoạn chat cũ. Mở lại nó thì vẫn chạy tiếp. Nếu nó không còn, ".into(),
@@ -445,6 +498,15 @@ fn starter(link: &Link, code: &str, others: usize) -> String {
             link.mode.name()
         ),
     };
+    if opens {
+        let think = if link.mode == WebMode::Think { "bật Think rồi " } else { "" };
+        return format!(
+            "{intro}ntl đang mở một cửa sổ ChatGPT mới với dòng ghép đã điền sẵn. Việc của bạn, một lần: {think}bấm Enter ở đó.\n\n\
+             Cửa sổ không hiện hoặc ô nhập trống thì mở đoạn chat mới, {mode}, rồi gửi:\n\n\
+             `@ntl Gọi open_relay với code {code}`\n\n\
+             Mã dùng một lần, trong 25 phút. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
+        );
+    }
     format!(
         "{intro}Trong cửa sổ ChatGPT của NTL, mở đoạn chat mới, {mode}, rồi gửi một lần:\n\n\
          `@ntl Gọi open_relay với code {code}`\n\n\
@@ -461,6 +523,7 @@ struct Lost {
     recovery: Option<(String, u64)>,
     look: bool,
     code: bool,
+    asked_pair: bool,
     /// Said that the card took the request and went quiet.
     handed: bool,
 }
@@ -468,45 +531,54 @@ struct Lost {
 impl Lost {
     fn news(&mut self, paths: &Paths, link: &Link) -> Vec<String> {
         let mut out = vec![];
-        if !link.has_card() {
-            return out;
-        }
         if let Some((how, at)) = link.recovery().filter(|(_, at)| *at + resume::GRACE_S >= self.asked)
             && self.recovery.as_ref().is_none_or(|(h, a)| (h.as_str(), *a) != (how, at))
         {
             self.recovery = Some((how.into(), at));
-            out.push(if how == "chat" {
-                "ĐANG NỐI LẠI: đã mở đoạn chat đã lưu của phiên này.".into()
-            } else {
-                "ĐANG NỐI LẠI: đã mở lại cửa sổ ChatGPT của NTL với các thẻ lần trước.".into()
+            out.push(match how {
+                "invite" => "ĐÃ MỞ cửa sổ ghép.".into(),
+                "chat" => "ĐANG NỐI LẠI: đã mở đoạn chat đã lưu của phiên này.".into(),
+                "wake" => {
+                    "ĐANG NỐI LẠI: cửa sổ ChatGPT bị thu nhỏ nên thẻ ngừng chạy. ntl đã đưa nó xuống dưới các cửa sổ khác.".into()
+                }
+                "window" => "ĐANG NỐI LẠI: đã mở lại cửa sổ ChatGPT của NTL với các thẻ lần trước.".into(),
+                other => format!("CHƯA MỞ ĐƯỢC cửa sổ ChatGPT: {}", other.strip_prefix(resume::FAILED).unwrap_or(other)),
             });
+        }
+        if !link.has_card() {
+            return out;
         }
         // Only what is heard after the request counts: a machine that slept still looks alive for a while.
         let quiet = now().saturating_sub(link.seen_at().unwrap_or(0).max(self.asked));
         if quiet >= resume::GRACE_S && !self.look {
             (self.look, self.told) = (true, true);
-            let mode = link.mode.name();
             out.push(if tunnel::configured(paths) && !tunnel::up(paths) {
                 "CHỜ THẺ: tunnel đang tắt nên thẻ không gọi tới máy này được. Trong terminal khác, chạy: ntl tunnel start".into()
             } else {
                 let save = if resume::chat_saved(paths, link) {
                     String::new()
                 } else {
-                    format!(" Để lần sau ntl tự mở đúng đoạn chat, chạy một lần trong terminal khác: ntl go {mode} --session {} --save-chat", link.session)
+                    format!(" Để lần sau ntl tự mở đúng đoạn chat: chép địa chỉ của nó rồi gõ /ntl-chat")
                 };
                 format!(
                     "CHỜ THẺ: chưa thấy thẻ NTL của phiên này. Trong cửa sổ ChatGPT của NTL, đưa đoạn chat đã ghép lên trước rồi cuộn \
-                     tới thẻ NTL. ChatGPT chỉ chạy thẻ đang nhìn thấy.{save}"
+                     tới thẻ NTL ở cuối. ChatGPT chỉ chạy thẻ đang nhìn thấy. Đoạn chat đó không còn thì gõ /ntl-pair để ghép mới ngay.{save}"
                 )
             });
+        }
+        // Asked for with /ntl-pair, by a user who knows that the old chat is gone.
+        if let Some(code) = link.invite().filter(|_| link.opens_window() && !self.asked_pair) {
+            (self.asked_pair, self.code) = (true, true);
+            out.push(starter(link, code, 0, windows()));
+            return out;
         }
         if quiet >= REPAIR_S
             && !link.card_alive()
             && (!self.code || link.code_used())
-            && let Ok(code) = relay::new_code(paths, &link.link_id)
+            && let Ok(code) = relay::new_code(paths, &link.link_id, false)
         {
             self.code = true;
-            out.push(starter(link, &code, 0));
+            out.push(starter(link, &code, 0, false));
         }
         out
     }
@@ -529,6 +601,7 @@ struct Work {
     runs: usize,
     round: u32,
     proposals: usize,
+    plan: Vec<String>,
 }
 
 impl Work {
@@ -538,12 +611,17 @@ impl Work {
             runs: t.runs.len(),
             round: t.round,
             proposals: t.proposals.len(),
+            plan: t.plan.clone(),
         })
     }
 
     fn news(&mut self, task: &Task) -> Vec<String> {
         let new = Self::of(Some(task));
         let mut out = vec![];
+        if new.plan != self.plan && !new.plan.is_empty() {
+            let steps: Vec<String> = new.plan.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect();
+            out.push(format!("KẾ HOẠCH của ChatGPT:\n{}", steps.join("\n")));
+        }
         for run in task.runs.iter().skip(self.runs) {
             out.push(format!("ĐÃ TEST: {}", test_line(&run.test_id, run.outcome, run.duration_ms)));
         }
@@ -600,7 +678,9 @@ impl Work {
         out.push(format!("Diff: {}", report["patch_file"].as_str().unwrap_or("")));
         out.push(match (report["patch_in"].as_str(), report["merge"].as_str()) {
             (Some("MAIN_TREE"), _) => "Bản vá: ĐÃ CÓ trong cây chính.".into(),
-            (_, Some(merge)) => format!("Bản vá: CÒN Ở WORKTREE, cây chính chưa đổi. Xem /ntl-report, rồi tự đưa vào: {merge}"),
+            (_, Some(merge)) => {
+                format!("Bản vá: CÒN Ở WORKTREE, cây chính chưa đổi. Xem /ntl-report. Đưa vào bằng /ntl-take, hoặc: {merge}")
+            }
             _ => "Bản vá: CÒN Ở WORKTREE, và CONFLICT với cây chính hoặc task khác. Xem /ntl-report".into(),
         });
         Some(out.join("\n"))
@@ -617,7 +697,7 @@ fn is_summary(text: &str) -> bool {
 
 /// Requests OpenCode makes for itself. Answered here, because each would cost the user a ChatGPT message.
 fn housekeeping(body: &Value) -> String {
-    let last = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| text_of(&m["content"]).ok()).unwrap_or_default();
+    let last = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| parts_of(&m["content"]).ok()).unwrap_or_default().0;
     match last.split_once("<message>") {
         Some((_, rest)) => {
             let line = rest.trim_start().lines().next().unwrap_or("").trim();
@@ -760,6 +840,11 @@ mod tests {
             let e = check_attachments(&format!("a <file name=\"a.rs\"></file> <file name=\"{bad}\">\nx\n</file>")).unwrap_err();
             assert_eq!(e.code, "SECRET", "{bad}");
         }
-        assert_eq!(text_of(&json!([{"type": "image_url"}])).unwrap_err().code, "SCHEMA");
+        let png = json!([{"type": "text", "text": "xem"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAEC"}}]);
+        let (text, files) = parts_of(&png).unwrap();
+        assert_eq!((text.as_str(), files[0].bytes.as_slice()), ("xem", &[0u8, 1, 2][..]));
+        for bad in [json!([{"type": "image_url"}]), json!([{"type": "image_url", "image_url": {"url": "https://evil.example/a.png"}}])] {
+            assert_eq!(parts_of(&bad).err().unwrap().code, "SCHEMA", "{bad}");
+        }
     }
 }

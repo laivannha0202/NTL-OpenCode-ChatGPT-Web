@@ -10,6 +10,7 @@ mod improve;
 mod install;
 mod mcp;
 mod modes;
+mod onboard;
 mod patch;
 mod policy;
 mod probe;
@@ -25,6 +26,7 @@ mod tunnel;
 mod update;
 mod util;
 mod web_host;
+mod windows;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use config::{Paths, Project, WebMode, WritePolicy};
@@ -192,6 +194,23 @@ enum Cmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// Đưa bản vá đã đạt test vào cây chính, sau khi bạn xem đúng diff đó. Không commit
+    Take {
+        #[arg(long)]
+        task: Option<String>,
+        /// diff_sha256 của diff bạn đã xem, do ntl report hoặc ntl take --dry-run in ra
+        #[arg(long)]
+        sha: Option<String>,
+        /// Task khác cũng sửa tệp này và bạn chọn bản này
+        #[arg(long)]
+        prefer: bool,
+        /// Đồng ý mà không hỏi lại
+        #[arg(long)]
+        yes: bool,
+        /// Chỉ kiểm tra, không ghi
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Báo cáo bằng chứng và xuất diff cuối
     Report {
         #[arg(long)]
@@ -243,6 +262,9 @@ enum Cmd {
         /// Không bao giờ tự mở cửa sổ hay thẻ trình duyệt
         #[arg(long)]
         no_browser: bool,
+        /// Chỉ cho xem sẽ mở phiên nào, hoặc sẽ xin quyền gì ở repo mới. Không lưu, không mở
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Đăng nhập nằm trong profile OpenCode riêng của ntl. Không đụng OpenCode thường
     Auth {
@@ -550,6 +572,24 @@ fn rpc(paths: &Paths) -> Value {
             "more" => store.more(&p.files, None, session),
             "status" => store.status(None, session),
             "report" => store.report(None, session),
+            "take" => {
+                // Without a hash this only shows what would be written.
+                let seen = Some(p.text.trim()).filter(|t| !t.is_empty());
+                store.take(None, session, seen, p.flag, seen.is_none())
+            }
+            "pair" => {
+                let Some(session) = session else { return err("STATE", "chưa có phiên OpenCode") };
+                relay::pair(paths, &store.project.workspace_id, session)
+                    .map(|link| json!({"mode": link.mode, "next": "cửa sổ ghép mới đang mở, làm theo dòng trong phiên"}))
+            }
+            "chat" => {
+                let Some(session) = session else { return err("STATE", "chưa có phiên OpenCode") };
+                let given = p.text.trim().to_string();
+                let url = if given.is_empty() { String::from_utf8_lossy(&from_clipboard()?).trim().to_string() } else { given };
+                let link = relay::latest(paths, &store.project.workspace_id, session);
+                let Some(link) = link else { return err("STATE", "phiên này chưa ghép với đoạn chat nào") };
+                resume::keep_chat(paths, &link, &url).map(|()| json!({"mode": link.mode, "saved": true}))
+            }
             "test" => store.test(None, None, session),
             "cancel" => store.cancel(None, session),
             "resume" => store.resume(None, p.flag, session),
@@ -713,6 +753,20 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Status { task } => store()?.status(task.as_deref(), None),
         Cmd::Resume { task, rollback } => store()?.resume(task.as_deref(), rollback, None),
         Cmd::Cancel { task } => store()?.cancel(task.as_deref(), None),
+        Cmd::Take { task, sha, prefer, yes, dry_run } => {
+            let store = store()?;
+            let plan = store.take(task.as_deref(), None, None, prefer, true)?;
+            if dry_run || plan["taken"] == true {
+                return Ok(plan);
+            }
+            let ask = !yes && std::io::stdin().is_terminal() && !cli.json;
+            let question = || format!("{}\nGhi các tệp này vào cây chính?", plan["diff"].as_str().unwrap_or(""));
+            if !(yes || ask && agreed(&question())?) {
+                return err("NEEDS_CONFIRM", "chưa ghi gì. Xem diff bằng ntl take --dry-run, rồi thêm --yes");
+            }
+            let seen = sha.as_deref().or(plan["diff_sha256"].as_str());
+            store.take(plan["task_id"].as_str(), None, seen, prefer, false)
+        }
         Cmd::Report { task } => store()?.report(task.as_deref(), None),
         // OpenCode owned the terminal; its exit code is the whole answer.
         Cmd::Open { web, trial, yes, no_browser, chatgpt, credits_off, args } => {
@@ -724,9 +778,9 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             let agree = |what: &str| Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?));
             std::process::exit(guard::open(paths, &dir, access, &args, agree)?.into())
         }
-        Cmd::Go { mode, new, pick, session, trial, save_chat, no_browser } => {
+        Cmd::Go { mode, new, pick, session, trial, save_chat, no_browser, dry_run } => {
             let agree = |what: &str| Ok(std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?);
-            let options = resume::Options { mode, new, pick, session, trial, save_chat, browser: !no_browser };
+            let options = resume::Options { mode, new, pick, session, trial, save_chat, browser: !no_browser, dry_run };
             std::process::exit(resume::go(paths, &dir, &options, cli.json, agree)?.into())
         }
         Cmd::Auth { command: AuthCmd::Status { profile } } => guard::auth_status(paths, profile),

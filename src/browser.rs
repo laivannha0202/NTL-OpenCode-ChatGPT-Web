@@ -5,6 +5,7 @@
 use crate::config::Paths;
 use crate::guard::{KEEP_ENV, KEEP_NETWORK_ENV};
 use crate::util::{Res, atomic_write, err, io, now, private_dir};
+use crate::windows;
 use clap::ValueEnum;
 use rustix::process::{Pid, Signal, getuid, kill_process};
 use serde::{Deserialize, Serialize};
@@ -30,7 +31,13 @@ const BROWSERS: &[&str] = &[
 ];
 /// The user works in a terminal on top of this window, and the card has to go on asking there. Chromium would treat a
 /// covered window or a tab in the back as asleep and all but stop its timers.
-const AWAKE: &[&str] = &["--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling"];
+const AWAKE: &[&str] = &[
+    "--disable-backgrounding-occluded-windows",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    // A minimized window otherwise gets one timer a minute after five minutes.
+    "--disable-features=IntensiveWakeUpThrottling",
+];
 const START_LIMIT: Duration = Duration::from_secs(20);
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 
@@ -229,8 +236,8 @@ fn address(official: &str) -> String {
 enum Show<'a> {
     /// A new window with this page.
     Page(&'a str),
-    /// A tab in the open window.
-    Tab(&'a str),
+    /// A window of its own for one chat, which can be told from every other window.
+    App(&'a str),
     /// The tabs of last time, plus the start page for whoever needs a new chat. Nothing if the window is open.
     Restore { home: bool },
 }
@@ -256,7 +263,7 @@ fn show(paths: &Paths, state: &mut State, asked: Option<&Path>, what: Show) -> R
         .args(AWAKE);
     match what {
         Show::Page(url) => c.arg("--new-window").arg(address(url)),
-        Show::Tab(url) => c.arg(address(url)),
+        Show::App(url) => c.arg(format!("--app={}", address(url))),
         Show::Restore { home } => c.arg("--restore-last-session").args(home.then(|| address(HOME_URL))),
     };
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
@@ -300,9 +307,47 @@ pub fn restore(paths: &Paths, home: bool) -> Res<bool> {
     show(paths, &mut load(paths), None, Show::Restore { home })
 }
 
-/// One more tab in the window, for a chat whose address the user saved.
-pub fn visit(paths: &Paths, url: &str) -> Res<bool> {
-    show(paths, &mut load(paths), None, Show::Tab(url))
+/// One chat window ntl opened. The number means something only while the same browser runs.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatWindow {
+    pid: i32,
+    id: u32,
+}
+
+impl ChatWindow {
+    fn pid(self, paths: &Paths) -> Option<i32> {
+        running(&profile(paths)).map(|p| p.as_raw_nonzero().get()).filter(|pid| *pid == self.pid)
+    }
+
+    /// `None` when it is closed, or when there is no X server to ask.
+    pub fn hidden(self, paths: &Paths) -> Option<bool> {
+        windows::hidden(self.pid(paths)?, self.id)
+    }
+
+    pub fn wake(self, paths: &Paths) -> bool {
+        self.pid(paths).is_some_and(|pid| windows::wake(pid, self.id))
+    }
+
+    pub fn close(self, paths: &Paths) -> bool {
+        self.pid(paths).is_some_and(|pid| windows::close(pid, self.id))
+    }
+}
+
+/// Opens one address in a window of its own. The window is returned when it can be told from the others.
+pub fn chat(paths: &Paths, url: &str) -> Res<Option<ChatWindow>> {
+    let now = || running(&profile(paths)).map(|p| p.as_raw_nonzero().get());
+    let before = now().and_then(windows::of).unwrap_or_default();
+    show(paths, &mut load(paths), None, Show::App(url))?;
+    let Some(pid) = now() else { return Ok(None) };
+    let mut found = None;
+    wait(Duration::from_secs(10), || match windows::of(pid) {
+        Some(all) => {
+            found = all.into_iter().find(|w| !before.contains(w));
+            found.is_some()
+        }
+        None => true,
+    });
+    Ok(found.map(|id| ChatWindow { pid, id }))
 }
 
 /// Asks the browser to quit, so it saves its session. Never touches a browser that ntl's profile does not name.

@@ -3,11 +3,13 @@
 //! A session is offered only to the project, account and mode it was paired for. ntl remembers which one last brought
 //! an answer back, and asks when it cannot tell. A lost card is waited for, then its window and its chat are brought
 //! back; only when all that failed does OpenCode show a new code. Nothing here sends or repeats a request.
-use crate::browser;
+use crate::browser::{self, ChatWindow};
 use crate::config::{Paths, Project, WebMode};
 use crate::evidence;
 use crate::guard::{self, Access};
+use crate::onboard;
 use crate::relay::{self, Link};
+use crate::settings;
 use crate::tunnel;
 use crate::util::{Res, atomic_write, err, io, now};
 use serde::{Deserialize, Serialize};
@@ -107,7 +109,12 @@ fn save_chat(paths: &Paths, link: &Link) -> Res<()> {
     write!(tty, "{question}").map_err(io("/dev/tty"))?;
     let mut line = String::new();
     BufReader::new(tty.take(4096)).read_line(&mut line).map_err(io("/dev/tty"))?;
-    let chat = Chat { url: chat_url(line.trim())?.into(), conversation: link.conversation().map(str::to_string) };
+    keep_chat(paths, link, line.trim())
+}
+
+/// Where the paired chat of this session is, from the user's own hand.
+pub fn keep_chat(paths: &Paths, link: &Link, url: &str) -> Res<()> {
+    let chat = Chat { url: chat_url(url)?.into(), conversation: link.conversation().map(str::to_string) };
     atomic_write(&chat_path(paths, link), &serde_json::to_vec(&chat).expect("serializable"), 0o600)
 }
 
@@ -122,6 +129,7 @@ pub struct Options {
     pub trial: bool,
     pub save_chat: bool,
     pub browser: bool,
+    pub dry_run: bool,
 }
 
 fn ago(at: u64) -> String {
@@ -170,8 +178,14 @@ fn choose(mut found: Vec<(Link, String)>, options: &Options, last: Option<&Used>
 }
 
 /// Returns OpenCode's exit code.
-pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl FnOnce(&str) -> Res<bool>) -> Res<u8> {
-    let project = Project::find(paths, dir)?;
+pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl Fn(&str) -> Res<bool>) -> Res<u8> {
+    let project = match Project::find(paths, dir) {
+        Err(e) if e.code == "NOT_TRUSTED" => match onboard::first(paths, dir, options.dry_run, &agree)? {
+            Some(project) => project,
+            None => return Ok(0),
+        },
+        found => found?,
+    };
     let last = used(paths, &project.workspace_id);
     let paired = |mode| relay::paired(paths, &project.workspace_id, mode);
     let recent = || last.iter().max_by_key(|(_, u)| u.at).map(|(m, _)| *m);
@@ -184,7 +198,15 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
         return err("NEEDS_CONFIRM", "repo này chưa có chế độ nào đã dùng. Chạy: ntl go auto, hoặc ntl go think");
     };
     let name = mode.name();
-    if let Some(why) = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat) {
+    let missing = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat && !options.dry_run);
+    // The very first turn of a mode is always a trial; saying so once is enough.
+    let first = missing.is_some() && relay::proof(paths, mode).last.is_none();
+    if first {
+        eprintln!(
+            "{name} chưa có lượt thật nào trên hồ sơ này, nên đây là lượt thử. Sau đó xác nhận: ntl modes --trial {name} --saw {name}"
+        );
+    }
+    if let Some(why) = missing.filter(|_| !first) {
         return err(
             "MODE_UNVERIFIED",
             format!(
@@ -211,37 +233,101 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
         eprintln!("Đã lưu riêng trên máy này. Lần sau thẻ vắng, ntl go {name} tự mở lại đoạn chat đó.");
         return Ok(0);
     }
+    if options.dry_run {
+        println!(
+            "{}",
+            picked
+                .as_ref()
+                .map_or_else(|| format!("sẽ mở phiên {name} mới, cần ghép một lần"), |l| format!("sẽ tiếp tục {}", l.session))
+        );
+        return Ok(0);
+    }
     if picked.is_none() {
         eprintln!("Mở phiên {name} mới. Yêu cầu đầu tiên sẽ cần ghép một đoạn chat mới, một lần.");
     }
     let args = picked.as_ref().map_or(vec![], |l| vec!["--session".to_string(), l.session.clone()]);
     let access = Access::Web {
-        trial: options.trial.then_some(mode),
+        trial: (options.trial || first).then_some(mode),
         browser: options.browser,
         go: Some(guard::Go { mode, link: picked.map(|l| l.link_id) }),
     };
     guard::open(paths, &project.root, access, &args, agree)
 }
 
-/// Brings a lost card back while OpenCode is open: first the window as it was, then the chat the user saved. Each once
-/// per loss. Runs outside the namespace, beside the tunnel's watch.
+fn window_path(paths: &Paths, link_id: &str) -> std::path::PathBuf {
+    relay::dir(paths, link_id).join("window.json")
+}
+
+/// The window ntl opened for this chat, while it is still there.
+fn window(paths: &Paths, link_id: &str) -> Option<(ChatWindow, bool)> {
+    let window: ChatWindow = serde_json::from_slice(&fs::read(window_path(paths, link_id)).ok()?).ok()?;
+    Some((window, window.hidden(paths)?))
+}
+
+/// Opens an address in the one window of this link. A window it had before is closed, so chats never pile up.
+fn open_chat(paths: &Paths, link_id: &str, url: &str) -> Res<()> {
+    if let Some((old, _)) = window(paths, link_id) {
+        old.close(paths);
+    }
+    if let Some(new) = browser::chat(paths, url)? {
+        atomic_write(&window_path(paths, link_id), &serde_json::to_vec(&new).expect("serializable"), 0o600)?;
+    }
+    Ok(())
+}
+
+/// Closes the windows ntl opened for this project's chats, for users who asked for that. A chat that still works, or
+/// whose address nobody saved, keeps its window: it could not be found again.
+pub fn close_windows(paths: &Paths, workspace_id: &str) {
+    for mode in [WebMode::Auto, WebMode::Think] {
+        for link in relay::paired(paths, workspace_id, mode) {
+            let idle = !relay::busy(&link) && !link.chat_may_be_busy() && saved_chat(paths, &link).is_some();
+            if let Some((window, _)) = window(paths, &link.link_id).filter(|_| idle) {
+                window.close(paths);
+            }
+        }
+    }
+}
+
+/// A new chat whose input box already holds the pairing line. The site fills it in and leaves sending to the user.
+fn invitation(code: &str) -> String {
+    let line = format!("@ntl Gọi open_relay với code {code}");
+    let encoded: String = line
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    format!("https://chatgpt.com/?prompt={encoded}")
+}
+
+/// Brings a lost card back while OpenCode is open, and opens the chat for a session that has none. Each step once per
+/// loss. Runs outside the namespace, beside the tunnel's watch.
 pub struct Recovery {
     workspace_id: String,
     /// The link this OpenCode was opened for, until its card is heard.
     first: Option<String>,
     lost: Option<Lost>,
+    /// The pairing code a window was opened for.
+    invited: Option<String>,
 }
 
 struct Lost {
     link_id: String,
     since: u64,
-    window: bool,
-    chat: bool,
+    steps: std::vec::IntoIter<Step>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    /// The window is there but minimized: put it back underneath the others.
+    Wake,
+    /// The window with the tabs of last time.
+    Window,
+    /// The chat whose address the user saved, in its own window.
+    Chat,
 }
 
 impl Recovery {
     pub fn new(workspace_id: String, first: Option<String>) -> Self {
-        Self { workspace_id, first, lost: None }
+        Self { workspace_id, first, lost: None, invited: None }
     }
 
     fn target(&mut self, paths: &Paths) -> Option<Link> {
@@ -254,8 +340,23 @@ impl Recovery {
         relay::waiting(paths, &self.workspace_id).into_iter().find(Link::silent)
     }
 
+    fn invite(&mut self, paths: &Paths) {
+        let asked = |l: &Link| l.invite().filter(|_| l.opens_window()).map(|code| (l.link_id.clone(), code.to_string()));
+        let Some((link_id, code)) = relay::waiting(paths, &self.workspace_id).iter().find_map(asked) else { return };
+        if self.invited.as_ref() == Some(&code) {
+            return;
+        }
+        self.invited = Some(code.clone());
+        let how = match open_chat(paths, &link_id, &invitation(&code)) {
+            Ok(()) => "invite".into(),
+            Err(e) => format!("{FAILED}{}", e.message),
+        };
+        let _ = relay::recovering(paths, &link_id, &how);
+    }
+
     pub fn tick(&mut self, paths: &Paths) {
-        let Some(link) = self.target(paths) else {
+        self.invite(paths);
+        let Some(link) = self.target(paths).filter(|_| settings::load(paths).recover_windows) else {
             self.lost = None;
             return;
         };
@@ -264,29 +365,56 @@ impl Recovery {
             return;
         }
         if self.lost.as_ref().is_none_or(|l| l.link_id != link.link_id) {
-            self.lost = Some(Lost { link_id: link.link_id.clone(), since: now(), window: false, chat: false });
+            let known = window(paths, &link.link_id);
+            let chat = saved_chat(paths, &link).is_some();
+            let steps = match (known, chat) {
+                (Some((_, true)), true) => vec![Step::Wake, Step::Chat],
+                (Some((_, true)), false) => vec![Step::Wake],
+                (_, true) => vec![Step::Chat],
+                (_, false) => vec![Step::Window],
+            };
+            self.lost = Some(Lost { link_id: link.link_id.clone(), since: 0, steps: steps.into_iter() });
         }
         let lost = self.lost.as_mut().expect("set above");
-        if !lost.window {
-            lost.window = true;
-            if browser::restore(paths, false).unwrap_or(false) {
-                lost.since = now();
-                let _ = relay::recovering(paths, &link.link_id, "window");
-            }
-        } else if !lost.chat && now() >= lost.since + GRACE_S {
-            lost.chat = true;
-            if let Some(url) = saved_chat(paths, &link)
-                && relay::recovering(paths, &link.link_id, "chat").unwrap_or(false)
-            {
-                let _ = browser::visit(paths, &url);
-            }
+        if now() < lost.since + GRACE_S {
+            return;
         }
+        let Some(step) = lost.steps.next() else { return };
+        lost.since = now();
+        let done = match step {
+            Step::Wake => Ok(window(paths, &link.link_id).is_some_and(|(w, _)| w.wake(paths))),
+            Step::Window => browser::restore(paths, false),
+            // Another OpenCode may have opened it a moment ago.
+            Step::Chat => match (saved_chat(paths, &link), relay::recovering(paths, &link.link_id, "chat")) {
+                (Some(url), Ok(true)) => open_chat(paths, &link.link_id, &url).map(|()| false),
+                _ => Ok(false),
+            },
+        };
+        let how = match (done, step) {
+            (Err(e), _) => format!("{FAILED}{}", e.message),
+            (Ok(true), Step::Wake) => "wake".into(),
+            (Ok(true), _) => "window".into(),
+            (Ok(false), _) => return,
+        };
+        let _ = relay::recovering(paths, &link.link_id, &how);
     }
 }
+
+/// Starts what `Link::recovery` says when a step could not be done, followed by the reason.
+pub const FAILED: &str = "failed: ";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_invitation_is_one_plain_line_for_the_official_site() {
+        let url = invitation("0123456789abcdef.00ff");
+        assert_eq!(
+            url,
+            "https://chatgpt.com/?prompt=%40ntl%20G%E1%BB%8Di%20open_relay%20v%E1%BB%9Bi%20code%200123456789abcdef.00ff"
+        );
+    }
 
     #[test]
     fn only_the_plain_address_of_a_chat_is_kept() {

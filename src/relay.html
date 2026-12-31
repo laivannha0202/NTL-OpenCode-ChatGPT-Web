@@ -35,14 +35,16 @@ async function tool(name, args, seconds = 130) {
   if (result?.isError) throw Object.assign(new Error(result.structuredContent?.message ?? "tool lỗi"), { code: result.structuredContent?.error })
   return result.structuredContent
 }
-// Ends early when the tab comes back to the front or the network returns.
+// Ends early when the tab comes back to the front, the machine wakes or the network returns.
 let wake = () => {}
 const pause = (ms) => new Promise((done) => {
-  wake = done
-  setTimeout(done, ms)
+  const timer = setTimeout(done, ms)
+  wake = () => { clearTimeout(timer); done() }
 })
-addEventListener("online", () => wake())
+for (const event of ["online", "focus", "pageshow"]) addEventListener(event, () => wake())
 document.addEventListener("visibilitychange", () => document.hidden || wake())
+// Many cards lose the same tunnel at once and must not come back in step.
+const backoff = (failures, most) => Math.min(most, 1000 * 2 ** failures) * (0.75 + Math.random() / 2)
 // `still` is asked now and then whether the button makes sense any more: the user may have cancelled in OpenCode.
 const click = async (label, still) => {
   button.textContent = label
@@ -66,7 +68,7 @@ async function report(turn_id, outcome) {
     } catch (error) {
       if (lost(error)) throw error
       say("Mất kết nối tới máy của bạn. Đang thử lại…")
-      await pause(Math.min(30000, 1000 * 2 ** ++failures))
+      await pause(backoff(++failures, 30000))
     }
   }
 }
@@ -85,7 +87,7 @@ async function deliver(turn) {
   for (let asks = Boolean(turn.click); ;) {
     if (asks) {
       say("ChatGPT chưa nhận tin tự động. Bấm nút để gửi.")
-      const still = async () => (await tool("relay_next", { view, got }, 20)).turn_id === turn.turn_id
+      const still = async () => (await next()).turn_id === turn.turn_id
       if (!(await click("Gửi yêu cầu này vào đoạn chat", still))) return
       if (!(await report(turn.turn_id, "clicked"))) return
     }
@@ -102,17 +104,18 @@ async function deliver(turn) {
 // this very page never had the request, and hand it over again. Any other page gets nothing twice.
 const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")
 let got = ""
+const next = () => tool("relay_next", { view, got, hidden: document.hidden }, 20)
 
 async function run() {
   if (running || !card) return
   running = true
   for (let failures = 0; ;) {
     try {
-      const turn = await tool("relay_next", { view, got }, 20)
+      const turn = await next()
       if (turn.turn_id) got = turn.turn_id
       if (turn.stopped) {
         say("Đã hủy trên máy. ChatGPT có thể vẫn đang trả lời. Bấm Dừng trên web nếu cần.")
-        const still = async () => (await tool("relay_next", { view, got }, 20)).stopped === turn.stopped
+        const still = async () => (await next()).stopped === turn.stopped
         if (await click("ChatGPT đã dừng, nhận yêu cầu mới", still)) await report(turn.stopped, "stopped")
       } else if (turn.turn_id) await deliver(turn)
       else {
@@ -121,10 +124,10 @@ async function run() {
       }
       failures = 0
     } catch (error) {
-      if (lost(error)) return say(`Thẻ này đã đóng. ${error.message}`)
+      if (lost(error)) return say(error.code === "CLOSED" ? "Đã trả lời. Thẻ đang dùng nằm ở cuối đoạn chat." : `Thẻ này đã đóng. ${error.message}`)
       failures++
-      say("Mất kết nối tới máy của bạn. Mở OpenCode bằng ntl open --web để tunnel tự nối lại. Đang thử lại…")
-      await pause(Math.min(15000, 1000 * 2 ** failures))
+      say("Mất kết nối tới máy của bạn. Mở OpenCode bằng ntl go để tunnel tự nối lại. Đang thử lại…")
+      await pause(backoff(failures, 15000))
     }
   }
 }
@@ -160,8 +163,8 @@ addEventListener("message", ({ source, data }) => {
 
 await request("ui/initialize", {
   protocolVersion: "2026-01-26",
-  appInfo: { name: "ntl", version: "2" },
-  appCapabilities: { availableDisplayModes: ["inline", "pip"] },
+  appInfo: { name: "ntl", version: "4" },
+  appCapabilities: { availableDisplayModes: ["inline"] },
 }, 60).catch(() => say("ChatGPT không trả lời thẻ này. Tải lại trang."))
 post({ method: "ui/notifications/initialized", params: {} })
 const size = () => post({ method: "ui/notifications/size-changed", params: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth } })

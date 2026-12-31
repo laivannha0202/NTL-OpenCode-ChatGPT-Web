@@ -20,6 +20,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const START_LIMIT: Duration = Duration::from_secs(40);
+/// A client whose connection survived hears an answer to its poll within this time or a little later.
+const WAKE_LIMIT: Duration = Duration::from_secs(12);
 /// OpenAI answers every poll within 35 s. After the machine slept, tunnel-client keeps polling on a connection that is
 /// gone, and never opens another.
 const STALLED_S: u64 = 100;
@@ -161,11 +163,15 @@ fn answers(paths: &Paths) -> Vec<u16> {
     metrics.lines().filter(ours).filter_map(status).collect()
 }
 
+/// The last sign of life: an answer from OpenAI, or the start.
+fn heard_at(paths: &Paths) -> Option<u64> {
+    let started = fs::metadata(run_dir(paths).join("pid")).ok().and_then(|m| u64::try_from(m.mtime()).ok());
+    polled_at(paths).max(started).filter(|_| running(paths).is_some())
+}
+
 /// Runs, and has not heard from OpenAI for longer than a poll can take.
 fn stalled(paths: &Paths) -> bool {
-    let started = fs::metadata(run_dir(paths).join("pid")).ok().and_then(|m| u64::try_from(m.mtime()).ok());
-    let heard = polled_at(paths).max(started);
-    running(paths).is_some() && heard.is_some_and(|at| now() > at + STALLED_S)
+    heard_at(paths).is_some_and(|at| now() > at + STALLED_S)
 }
 
 /// Left by `stop`, so that nobody but the user turns the tunnel on again.
@@ -179,6 +185,26 @@ pub fn revive(paths: &Paths) -> Res<bool> {
         return Ok(false);
     }
     start(paths, false).map(|_| true)
+}
+
+/// The machine slept. A client from before may poll on a dead connection for minutes, so it has to prove otherwise now.
+/// Leaves a note of how long it took until OpenAI answered again.
+pub fn woke(paths: &Paths) -> Res<()> {
+    let at = now();
+    if !configured(paths) || stopped_path(paths).exists() {
+        return Ok(());
+    }
+    let heard = || polled_at(paths).is_some_and(|heard| heard >= at);
+    let end = Instant::now() + WAKE_LIMIT;
+    while running(paths).is_some() && !heard() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let restarted = !heard();
+    if restarted {
+        launch(paths, false, at)?;
+    }
+    let note = json!({"woke_at": at, "ready_at": now(), "restarted": restarted});
+    atomic_write(&run_dir(paths).join("wake.json"), &serde_json::to_vec(&note).expect("serializable"), 0o600)
 }
 
 /// Runs and still hears OpenAI.
@@ -204,6 +230,11 @@ fn serving() -> Res<String> {
 
 /// Starts the tunnel unless it runs already, and waits until OpenAI has accepted the key.
 pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
+    launch(paths, mock, 0)
+}
+
+/// `since`: a client that is older and has heard nothing from then on is replaced.
+fn launch(paths: &Paths, mock: bool, since: u64) -> Res<Value> {
     let config = load(paths)?;
     let dir = run_dir(paths);
     private_dir(&dir)?;
@@ -214,7 +245,8 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     // Another version left running may not know what this one writes. Not while it carries somebody's request.
     let serves = serving()?;
     let same = fs::read_to_string(dir.join("serves")).is_ok_and(|s| s == serves);
-    if stalled(paths) || (!same && !crate::relay::any_busy(paths)) {
+    // Another session may have replaced it while this one waited for the lock.
+    if stalled(paths) || heard_at(paths).is_some_and(|at| at < since) || (!same && !crate::relay::any_busy(paths)) {
         end(paths)?;
     }
     if running(paths).is_some() {

@@ -1,5 +1,6 @@
 //! MCP server over stdio, bound to one trusted project, or with `--web` to every project that `ntl open --web` uses.
 //! No shell tool exists.
+use crate::attach;
 use crate::config::{Paths, Project};
 use crate::context;
 use crate::evidence::{self, Asked, Connection};
@@ -9,7 +10,7 @@ use crate::relay::{self, Caller, Link};
 use crate::session::{Status, Store, Task};
 use crate::util::{NtlError, Res, clip, err, io, now, random_hex, sha256};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation, JsonObject, ListResourcesResult,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, Implementation, JsonObject, ListResourcesResult,
     ListToolsResult, MetaObject, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
     Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
@@ -24,9 +25,9 @@ const MAX_ARGS: usize = 768 * 1024;
 const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 48 * 1024;
 /// ChatGPT may keep a resource by its address, so a card with another protocol gets another one.
-const CARD_URI: &str = "ui://ntl/relay-3.html";
-/// Chats and plugins from before still name this one. The same card answers.
-const OLD_CARD_URI: &str = "ui://ntl/relay-2.html";
+const CARD_URI: &str = "ui://ntl/relay-4.html";
+/// Chats and plugins from before still name these. The same card answers.
+const OLD_CARD_URIS: &[&str] = &["ui://ntl/relay-2.html", "ui://ntl/relay-3.html"];
 const CARD_TYPE: &str = "text/html;profile=mcp-app";
 const CARD: &str = include_str!("relay.html");
 
@@ -105,6 +106,20 @@ struct RunTest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ViewAttachment {
+    task_token: String,
+    attachment_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetPlan {
+    task_token: String,
+    steps: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OpenRelay {
     code: String,
 }
@@ -115,6 +130,8 @@ struct RelayNext {
     card: String,
     view: Option<String>,
     got: Option<String>,
+    #[serde(default)]
+    hidden: bool,
 }
 
 #[derive(Deserialize)]
@@ -189,11 +206,25 @@ fn tools(web: bool) -> Vec<Tool> {
                 "line_count": {"type": "integer", "minimum": 1, "maximum": MAX_LINES}}),
         ),
         tool(
+            "view_attachment",
+            "Look at one file the user attached to this request: an image, a page of a PDF, or text.",
+            true,
+            &["task_token", "attachment_id"],
+            json!({"task_token": token, "attachment_id": s("Id from the user's message")}),
+        ),
+        tool(
             "search_text",
             "Find a literal string in tracked files, 50 matches per page.",
             true,
             &["task_token", "text"],
             json!({"task_token": token, "text": s("Literal text"), "prefix": s("Path prefix"), "offset": {"type": "integer", "minimum": 0}}),
+        ),
+        tool(
+            "set_plan",
+            "Show the user the steps you will take before you change code. Call once per request that changes code.",
+            false,
+            &["task_token", "steps"],
+            json!({"task_token": token, "steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": s("One short step")}}),
         ),
         tool(
             "propose_patch",
@@ -246,13 +277,17 @@ fn tools(web: bool) -> Vec<Tool> {
                 false,
                 &["turn_token", "text"],
                 json!({"turn_token": s("The turn_token from the user's message"), "text": s("The complete answer, in Markdown")}),
-            ),
+            )
+            // The card moves to the end of the chat with every answer: a page that is loaded again opens there, and the
+            // host runs only what is in view.
+            .with_meta(meta(json!({"ui": {"resourceUri": CARD_URI, "visibility": ["model"]}}))),
             tool(
                 "relay_next",
                 "For the ntl card only. Waits for the user's next request.",
                 false,
                 &["card"],
-                json!({"card": card, "view": s("This load of the card"), "got": s("Last turn_id it received")}),
+                json!({"card": card, "view": s("This load of the card"), "got": s("Last turn_id it received"),
+                    "hidden": {"type": "boolean", "description": "The page is not in view"}}),
             )
             .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
             tool(
@@ -308,11 +343,11 @@ impl Server {
                     "next": "The card posts the user's requests here by itself. Reply with one short sentence and stop."}))
             }
             "relay_next" => {
-                let RelayNext { card, view, got } = args(value)?;
+                let RelayNext { card, view, got, hidden } = args(value)?;
                 if let Some(link) = relay::of_token(&self.paths, &card) {
                     self.drop_orphan(&link)?;
                 }
-                relay::next(&self.paths, &card, &relay::Asker { view, got }, abort)
+                relay::next(&self.paths, &card, &relay::Asker { view, got, hidden }, abort)
             }
             "relay_sent" => {
                 let a: RelaySent = args(value)?;
@@ -320,10 +355,15 @@ impl Server {
             }
             _ => {
                 let a: SubmitReply = args(value)?;
-                relay::reply(&self.paths, &a.turn_token, &a.text, caller, |link, task_id| {
+                let project = relay::of_token(&self.paths, &a.turn_token)
+                    .and_then(|link| Project::load_id(&self.paths, &link.workspace_id).ok())
+                    .and_then(|p| Some(p.root.file_name()?.to_string_lossy().into_owned()));
+                let mut done = relay::reply(&self.paths, &a.turn_token, &a.text, caller, |link, task_id| {
                     let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
                     Ok(store.end_web_turn(task_id)? == Status::Done)
-                })
+                })?;
+                done["project"] = json!(project);
+                Ok(done)
             }
         }
     }
@@ -387,6 +427,17 @@ impl Server {
                 let a: Propose = args(value)?;
                 store.propose(&a.task_token, &a.request_id, a.changes, a.summary)
             }
+            "view_attachment" => {
+                let a: ViewAttachment = args(value)?;
+                let task = store.authorize(&a.task_token)?;
+                let (mut about, image) = attach::view(&store.dir(&task.task_id).join("attach"), &a.attachment_id)?;
+                about["image"] = image.map_or(Value::Null, |(mime, data)| json!([mime, data]));
+                Ok(about)
+            }
+            "set_plan" => {
+                let a: SetPlan = args(value)?;
+                store.set_plan(&a.task_token, a.steps)
+            }
             "apply_approved_patch" => {
                 let a: Apply = args(value)?;
                 store.apply_proposal(&a.task_token, &a.request_id, &a.patch_sha256)
@@ -403,7 +454,7 @@ impl Server {
                 top.truncate(100);
                 Ok(json!({"base_sha": task.base_sha, "status": task.status, "file_count": files.len(), "top_level": top,
                     "tests": store.project.tests.iter().map(|t| &t.id).collect::<Vec<_>>(), "write_policy": store.project.write_policy,
-                    "rounds_left": store.project.max_rounds.saturating_sub(task.round)}))
+                    "rounds_left": store.project.max_rounds.saturating_sub(task.round - task.round_base)}))
             }
             "list_files" => {
                 let a: ListFiles = args(value)?;
@@ -540,7 +591,7 @@ impl ServerHandler for Server {
         request: ReadResourceRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if self.workspace_id.is_some() || ![CARD_URI, OLD_CARD_URI].contains(&request.uri.as_str()) {
+        if self.workspace_id.is_some() || (request.uri != CARD_URI && !OLD_CARD_URIS.contains(&request.uri.as_str())) {
             return Err(ErrorData::resource_not_found("no such resource", None));
         }
         // No outside address at all: the card talks to its host and to nothing else.
@@ -575,7 +626,12 @@ impl ServerHandler for Server {
             Ok(mut value) => {
                 // The card's secret goes where only the card can read it, never into the model's view.
                 let card = value.as_object_mut().and_then(|v| v.remove("card"));
+                // An image is only seen as a block of its own; as a string it would be a page of noise.
+                let image = value.as_object_mut().and_then(|v| v.remove("image")).unwrap_or_default();
                 let mut result = CallToolResult::structured(value);
+                if let (Some(mime), Some(data)) = (image[0].as_str(), image[1].as_str()) {
+                    result.content.push(ContentBlock::image(data, mime));
+                }
                 result.meta = card.map(|card| meta(json!({"ntl/card": card})));
                 result
             }

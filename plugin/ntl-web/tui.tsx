@@ -188,6 +188,7 @@ function showReport(r: Result): string {
     ...tests("Sau", r.after),
     `Người thực thi: ${r.executor}`,
     ...changedLines(r),
+    ...(r.can_take ? ["Đưa bản này vào cây chính: /ntl-take"] : []),
     `Vòng sửa: ${r.rounds}. Số lần dán: ${r.user_pastes}. Phí: ${r.cost}`,
     r.patch_in === "MAIN_TREE" ? "Bản vá đã có trong cây chính." : r.merge ? `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}` : `CONFLICT, chưa đưa vào repo gốc được: ${(r.conflicts as { path: string; with: string }[]).map((c) => `${c.path} (${c.with})`).join(", ")}. Bản vá: ${r.patch_file}`,
     "",
@@ -203,6 +204,8 @@ function showStatus(r: Result): string {
     `Task ${r.task_id}: ${r.status}. ${r.reason}`,
     `Vòng ${r.round}/${r.max_rounds}, lượt ${r.generation}`,
     ...(r.interrupted_write ? ["Có lần ghi dở. Dùng /ntl-resume"] : []),
+    ...(r.skill ? [`Skill: ${r.skill}`] : []),
+    ...((r.plan as string[] | undefined) ?? []).map((step, i) => `Kế hoạch ${i + 1}. ${step}`),
     ...waiting.map((hash) => `Chờ duyệt: /ntl-approve ${hash}`),
     ...(token ? [`Token MCP: còn ${Math.floor(token.expires_in_s / 60)} phút, ${token.calls_left} lần gọi`] : []),
     ...(run
@@ -214,6 +217,14 @@ function showStatus(r: Result): string {
     ...tests("Test", r.tests),
   ].join("\n")
 }
+
+const showTake = (r: Result) =>
+  [
+    r.taken ? "ĐÃ GHI vào cây chính, chưa commit." : `CHƯA GHI. Đồng ý với đúng diff này thì gõ:\n/ntl-take ${r.diff_sha256}`,
+    `Tệp: ${(r.files as string[]).join(", ")}`,
+    "",
+    String(r.diff),
+  ].join("\n")
 
 const showDoctor = (r: Result) =>
   (r.checks as { id: string; result: string; detail: string }[]).map((c) => `${c.result} ${c.id}: ${c.detail}`).join("\n") +
@@ -300,6 +311,9 @@ const plugin: Plugin.Definition = {
       add("ntl-approve", "Duyệt bản vá MCP theo hash", "approve", plain, (text) => ({ text }), 30),
       add("ntl-status", "Trạng thái task ntl", "status", showStatus, undefined, 30),
       add("ntl-report", "Bằng chứng test và diff cuối", "report", showReport, undefined, 30),
+      add("ntl-take", "Đưa bản vá đã đạt test vào cây chính. Không ghi gì cho tới khi bạn nhắc lại hash. Thêm --prefer khi hai phiên sửa cùng tệp", "take", showTake, (t) => ({ text: t.replace(/--prefer/, "").trim(), flag: /--prefer/.test(t) }), 60),
+      add("ntl-pair", "Đoạn chat cũ không còn: ghép đoạn chat mới ngay cho yêu cầu đang chờ", "pair", plain, undefined, 30),
+      add("ntl-chat", "Nhớ địa chỉ đoạn chat của phiên này. Bỏ trống để lấy từ clipboard", "chat", plain, (text) => ({ text }), 30),
       add("ntl-cancel", "Hủy task ntl", "cancel", plain, undefined, 30),
       add("ntl-resume", "Tiếp tục task ntl. Thêm rollback để bỏ lần ghi dở", "resume", plain, (t) => ({ flag: t === "rollback" })),
       add("ntl-doctor", "Kiểm tra môi trường. Thêm live để kiểm tra tunnel", "doctor", showDoctor, (t) => ({ flag: t === "live" }), 60),
