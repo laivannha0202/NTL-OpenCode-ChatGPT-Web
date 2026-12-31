@@ -81,6 +81,19 @@ class Terminal:
             self.pump(0.2)
         return needle in self.screen()
 
+    def ready(self, seconds=60):
+        """Ô nhập đã hiện và nhận phím. Sau khi OpenCode lên bản mới, bảng "What's new" che nó một lần."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.pump(0.2)
+            if "What's new in" in self.screen():
+                self.keys("\x1b", 0.8)
+            elif "Ask anything" in self.screen():
+                self.pump(1)
+                if "What's new in" not in self.screen():
+                    return True
+        return False
+
     def keys(self, text, pause=0.3):
         os.write(self.fd, text.encode())
         self.pump(pause)

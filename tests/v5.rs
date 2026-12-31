@@ -60,16 +60,17 @@ fn a_request_leaves_once_even_when_the_card_is_opened_again() {
     let second = open(&mut mcp);
     assert_eq!(mcp.call("relay_next", json!({"card": first})), Err("CLOSED".into()), "the older card stops working");
     assert_eq!(mcp.call("relay_next", json!({"card": second})).unwrap()["text"], "xin chào");
-    assert_eq!(read(&env)["turn"]["text"], Value::Null, "the request is gone from the file");
     // The server dies before the card reports back. The outcome is unknown, so nothing is posted again.
     mcp.kill();
     let mut mcp = Mcp::with(&env, &["mcp", "serve", "--web", "--mock"], "it");
     assert_eq!(mcp.call("relay_next", json!({"card": second})).unwrap(), json!({"turn_id": null, "busy": true}));
+    let turn = read(&env)["turn"].clone();
+    assert_eq!((&turn["state"], &turn["text"]), (&json!("DELIVERY_UNKNOWN"), &Value::Null), "gone from the file");
     // It did arrive after all: the answer still counts, once.
     assert_eq!(reply(&mut mcp, "xong").unwrap()["replayed"], false);
     assert_eq!(reply(&mut mcp, "xong").unwrap()["replayed"], true);
     assert_eq!(reply(&mut mcp, "khác"), Err("ID_REUSE".into()));
-    let late = mcp.call("relay_sent", json!({"card": second, "turn_id": "t1", "accepted": true})).unwrap();
+    let late = mcp.call("relay_sent", json!({"card": second, "turn_id": "t1", "outcome": "accepted"})).unwrap();
     assert_eq!((late["open"].as_bool(), read(&env)["turn"]["state"].as_str()), (Some(false), Some("ANSWERED")));
     mcp.close();
 }
@@ -159,7 +160,7 @@ fn the_shared_server_reaches_only_projects_with_a_link() {
     // The server of one project has neither the card nor its tools.
     let mut mcp = Mcp::start(&env);
     assert_eq!(mcp.call("open_relay", json!({"code": format!("{LINK}.code")})), Err("SCHEMA".into()));
-    assert!(mcp.request("resources/read", json!({"uri": "ui://ntl/relay-1.html"}))["error"].is_object());
+    assert!(mcp.request("resources/read", json!({"uri": "ui://ntl/relay-2.html"}))["error"].is_object());
     mcp.close();
 }
 

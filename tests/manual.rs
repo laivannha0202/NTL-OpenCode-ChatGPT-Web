@@ -220,10 +220,10 @@ fn cancel_stops_a_running_test_and_isolates_the_late_reply() {
     while !running(&mark) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    // A second writer is refused while the first holds the project.
+    // A second writer is refused while the first holds the task.
     let good = env.response(&task, json!([env.change("calc.py", FIX)])).to_string().replace("\"unit\"", "\"ok\"");
     assert_eq!(env.apply_text(&good, &[]).json["error"], "BUSY");
-    assert_eq!(env.ntl(&["cancel"]).json["cancel"], "requested");
+    assert_eq!(env.ntl(&["cancel"]).json["cancel"], "done", "it waits for the test to die");
     assert_eq!(child.wait_with_output().unwrap().status.code(), Some(5));
     assert!(!running(&mark));
     assert_eq!(env.ntl(&["status"]).json["status"], "PAUSED");

@@ -190,8 +190,8 @@ def whole_chain(plane):
         kill(process)
 
 
-def managed(plane):
-    """ntl tunnel giữ khóa và chạy tunnel-client. tunnel-client đưa từng yêu cầu một, nên thẻ không được giữ đường lâu."""
+def enter_key(plane, key):
+    """Gõ khóa vào lời nhắc ẩn trên một terminal thật. Trả mã thoát và những gì màn hình đã hiện."""
     import pty
     pid, fd = pty.fork()
     if pid == 0:
@@ -200,14 +200,26 @@ def managed(plane):
     shown = b""
     while b"hi\xe1\xbb\x87n ra: " not in shown:
         shown += os.read(fd, 4096)
-    os.write(fd, (KEY + "\n").encode())
+    os.write(fd, (key + "\n").encode())
     try:
         while chunk := os.read(fd, 4096):
             shown += chunk
     except OSError:
         pass
-    ok(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0 and KEY.encode() not in shown and "khớp bản phát hành" in shown.decode(), "ntl tunnel setup: khóa không hiện, checksum đúng", shown.decode())
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), shown
+
+
+def managed(plane):
+    """ntl tunnel giữ khóa và chạy tunnel-client. tunnel-client đưa từng yêu cầu một, nên thẻ không được giữ đường lâu."""
     key = HOME / ".config/ntl/tunnel.key"
+    twice = "sk-proj-" + "A1b2" * 30 + "sk-proj-" + "C3d4" * 30
+    code, shown = enter_key(plane, twice)
+    ok(code == 3 and b"C3d4C3d4" not in shown and not key.exists(), "dán hai khóa dính liền: từ chối, không lưu gì", shown.decode())
+    code, shown = enter_key(plane, "sk-khong-dung-khoa-nay-0123456789")
+    refused = ntl("tunnel", "start", "--mock")
+    ok(code == 0 and refused.get("error") == "BLOCKED_PERMISSION" and ntl("tunnel", "status")["running"] is False, "OpenAI từ chối khóa: start báo lỗi quyền chứ không báo sẵn sàng", refused)
+    code, shown = enter_key(plane, KEY)
+    ok(code == 0 and KEY.encode() not in shown and "khớp bản phát hành" in shown.decode(), "ntl tunnel setup: khóa không hiện, checksum đúng", shown.decode())
     ok(key.read_text() == KEY and key.stat().st_mode & 0o777 == 0o600, "khóa chỉ nằm trong một tệp 0600")
     began = time.time()
     started = ntl("tunnel", "start", "--mock")
@@ -228,7 +240,7 @@ def managed(plane):
         tools = plane.answer(plane.send("tools/list"))["resp_json"]["result"]["tools"]
         hidden = [t["name"] for t in tools if t.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]]
         ok(len(tools) == 14 and hidden == ["relay_next", "relay_sent"], "serve --web qua tunnel: 14 tool, hai tool chỉ dành cho thẻ", tools)
-        card = plane.answer(plane.send("resources/read", {"uri": "ui://ntl/relay-1.html"}))["resp_json"]["result"]["contents"][0]
+        card = plane.answer(plane.send("resources/read", {"uri": "ui://ntl/relay-2.html"}))["resp_json"]["result"]["contents"][0]
         ok(card["mimeType"] == "text/html;profile=mcp-app" and card["_meta"]["ui"]["csp"]["connectDomains"] == [], "thẻ đi qua tunnel, không gọi địa chỉ ngoài", card)
 
         # Thẻ thật cần một liên kết. Tạo như ntl web-host làm: OpenCode gửi một yêu cầu.

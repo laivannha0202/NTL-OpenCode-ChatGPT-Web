@@ -259,7 +259,7 @@ def tui_mcp():
     term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)
     mcp = None
     try:
-        ok(term.wait("Ask anything", 60), "mở lại TUI cho MCP", "\n" + term.screen())
+        ok(term.ready(), "mở lại TUI cho MCP", "\n" + term.screen())
         term.pump(4)
         term.slash("/ntl-mcp Sửa lỗi hàm cộng trong calc.py", "Dán một lần vào ChatGPT", "/ntl-mcp tạo prompt, dán một lần")
         prompt = CLIP.read_text()
@@ -292,7 +292,7 @@ def tui_think():
     """Phiên thứ hai trong TUI: chọn Think cho phiên, vá, rồi hỏi tiếp."""
     term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)
     try:
-        ok(term.wait("Ask anything", 60), "mở lại TUI cho Think", "\n" + term.screen())
+        ok(term.ready(), "mở lại TUI cho Think", "\n" + term.screen())
         term.pump(4)
         term.slash("/ntl --think Sửa lỗi hàm cộng trong calc.py", "Chế độ yêu cầu: think", "/ntl --think tạo gói cho Think")
         states = [json.loads(p.read_text()) for p in (HOME / ".local/state/ntl/tasks").glob("*/state.json")]
@@ -331,7 +331,7 @@ def main():
 
     term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)
     try:
-        ok(term.wait("Ask anything", 60), f"TUI {version} khởi động trong profile rỗng", "\n" + term.screen())
+        ok(term.ready(), f"TUI {version} khởi động trong profile rỗng", "\n" + term.screen())
         term.pump(4)
         term.slash("/ntl-doctor ", "MODE_UNVERIFIED", "/ntl-doctor hiện trong TUI")
         term.slash("/ntl-modes ", "think: /models KHÔNG", "/ntl-modes nói rõ hai chế độ không có trong /models")

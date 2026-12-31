@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """ntl open --web từ đầu tới cuối, không có ChatGPT: OpenCode thật, thẻ NTL trong iframe của trình duyệt Chromium thật,
 và một host giả đóng vai ChatGPT. Mọi bằng chứng mang nhãn mock. Không có mạng ngoài.
+Auto và Think chạy cùng một bộ kiểm tra, mỗi chế độ trong một HOME và một repo riêng.
 
-Dùng: scripts/web_test.py [ntl]        NTL_TEST_BROWSER=/đường/dẫn để chọn trình duyệt
+Dùng: scripts/web_test.py [ntl] [auto|think]        NTL_TEST_BROWSER=/đường/dẫn để chọn trình duyệt
 """
 import http.server, json, os, pathlib, queue, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time
 from terminal import SHOW, Terminal, ok
@@ -17,14 +18,22 @@ if not BROWSER:
 if os.environ.get("NTL_INNER") != "1":
     os.environ["NTL_INNER"] = "1"
     os.execvp("bwrap", ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
-                        "--proc", "/proc", "--", sys.executable, __file__, NTL])
+                        "--proc", "/proc", "--", sys.executable, __file__, NTL, *sys.argv[2:]])
+if len(sys.argv) < 3:
+    for mode in ("auto", "think"):
+        if code := subprocess.run([sys.executable, __file__, NTL, mode]).returncode:
+            raise SystemExit(code)
+    raise SystemExit(0)
 
+MODE = sys.argv[2]
+NAME = f"GPT Web Free {MODE.capitalize()}"
+OTHER_NAME = "GPT Web Free " + ("Think" if MODE == "auto" else "Auto")
 OPENCODE = shutil.which("opencode") or os.path.expanduser("~/.opencode/bin/opencode")
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="ntl-web-"))
 HOME, REPO, OTHER = WORK / "home", WORK / "repo", WORK / "other"
 ENV = {"PATH": f"{pathlib.Path(OPENCODE).parent}:/usr/bin:/bin", "HOME": str(HOME), "LANG": "C.UTF-8", "TERM": "xterm-256color"}
 FIX = '@@ -5,2 +5,2 @@\n     """Trả về a + b."""\n-    return a + abs(b)\n+    return a + b\n'
-OPEN = [NTL, "open", "--web", "--no-browser", "--trial", "auto"]
+OPEN = [NTL, "open", "--web", "--no-browser", "--trial", MODE]
 START = {}
 
 # Phía host của MCP Apps, chỉ đủ cho thẻ. Tin bị từ chối khi máy chủ thử trả 403.
@@ -54,8 +63,8 @@ def ntl(*args, cwd=None):
 class Mcp:
     """`ntl mcp serve --web --mock`, nhiều yêu cầu cùng lúc như tunnel-client gửi."""
 
-    def __init__(self):
-        self.p = subprocess.Popen([NTL, "mcp", "serve", "--web", "--mock"], cwd=WORK, env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    def __init__(self, mock=True):
+        self.p = subprocess.Popen([NTL, "mcp", "serve", "--web", *["--mock"] * mock], cwd=WORK, env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.lock, self.count, self.waiting = threading.Lock(), 0, {}
         threading.Thread(target=self.read, daemon=True).start()
         self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "web_test", "version": "1"}})
@@ -91,7 +100,7 @@ class Chat:
     def __init__(self, host, code):
         self.host, self.id = host, secrets.token_hex(4)
         self.opened = host.mcp.raw("open_relay", code=code)
-        self.messages, self.refuse, self.click = queue.Queue(), 0, False
+        self.messages, self.refuse, self.click, self.hang = queue.Queue(), 0, False, False
         host.chats[self.id] = self
         self.page = None
 
@@ -115,7 +124,7 @@ class Chat:
 class Host:
     def __init__(self):
         self.mcp, self.chats = Mcp(), {}
-        self.card = self.mcp.ask("resources/read", {"uri": "ui://ntl/relay-1.html"})["contents"][0]
+        self.card = self.mcp.ask("resources/read", {"uri": "ui://ntl/relay-2.html"})["contents"][0]
         host = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -144,6 +153,10 @@ class Host:
                 elif chat.refuse:
                     chat.refuse -= 1
                     self.send("{}", code=403)
+                elif chat.hang:
+                    chat.hang = False  # tin đã vào đoạn chat nhưng host không bao giờ trả lời thẻ
+                    chat.messages.put(body["content"][0]["text"])
+                    time.sleep(60)
                 else:
                     chat.messages.put(body["content"][0]["text"])
                     self.send("{}")
@@ -205,17 +218,19 @@ def tui(host):
     began = time.time()
     term = Terminal([*OPEN, "--yes"], REPO, ENV)
     try:
-        ok(term.wait("Ask anything", 60), "TUI mở với --web", "\n" + term.screen())
+        ok(term.ready(), "TUI mở với --web", "\n" + term.screen())
         START["OpenCode qua ntl open --web"] = round(time.time() - began, 2)
         term.pump(3)
-        term.slash("/models", "GPT Web Free Auto [THỬ, MODE_UNVERIFIED]", "/models có đúng chế độ đang thử, ghi rõ chưa xác minh")
-        ok(not re.search(r"Think|evil|Zen", term.screen()), "/models không có Think hay provider của dự án", term.screen())
+        term.slash("/models", f"{NAME} [THỬ, MODE_UNVERIFIED]", "/models có đúng chế độ đang thử, ghi rõ chưa xác minh")
+        ok(not re.search(rf"{OTHER_NAME}|evil|Zen", term.screen()), "/models không có chế độ kia hay provider của dự án", term.screen())
         term.keys("\x1b", 1)
 
         # Lượt đầu: OpenCode chờ, người dùng mở thẻ một lần trong đoạn chat.
         ask(term, "Sửa lỗi hàm cộng")
         ok(until(lambda: term.pump(0.2) or code_on(term.screen()), 40), "OpenCode chỉ cách nối đoạn chat", "\n" + term.screen())
         chat = Chat(host, code_on(term.screen())[1])
+        ok(chat.opened["structuredContent"]["mode"] == MODE and only_mode() == {MODE}, "thẻ và yêu cầu mang đúng chế độ đã chọn", chat.opened)
+        ok(("bật Think" in re.sub(r"[│┃>]|\s+", " ", term.screen())) and ("không bật Think" in re.sub(r"[│┃>\s]+", " ", term.screen())) == (MODE == "auto"), "OpenCode nhắc chọn đúng chế độ trong đoạn chat", term.screen())
         ok(chat.opened["_meta"]["ntl/card"] not in json.dumps([chat.opened["structuredContent"], chat.opened["content"]]), "mã của thẻ chỉ nằm trong _meta", chat.opened)
         began = time.time()
         chat.show()
@@ -246,11 +261,27 @@ def tui(host):
         # ChatGPT từ chối tin tự động: thẻ hiện nút, chỉ gửi sau khi bấm.
         chat.refuse = 1
         ask(term, "Lượt bị từ chối")
-        ok(term.wait("Bấm nút Gửi trong thẻ NTL", 30) and chat.messages.empty(), "host từ chối: OpenCode báo cần bấm, chưa gửi gì", "\n" + term.screen())
+        ok(term.wait("USER_ACTION_REQUIRED", 30) and chat.messages.empty(), "host từ chối: OpenCode báo cần bấm, chưa gửi gì", "\n" + term.screen())
+        # Từ chối cả lần bấm đầu: nút phải hiện lại chứ không treo.
+        chat.refuse = 1
+        chat.click = True
+        ok(until(lambda: chat.refuse == 0) and chat.messages.empty(), "host từ chối cả lần bấm: vẫn chưa gửi gì")
+        time.sleep(1)
         chat.click = True
         _, _, turn3, _ = chat.receive()
         mcp.call("submit_reply", turn_token=turn3, text="Sau-khi-bam")
         ok(term.wait("Sau-khi-bam", 30) and chat.messages.empty(), "bấm một lần gửi đúng một lần", "\n" + term.screen())
+        ok(last_turn()["clicks"] == 2, "số lần bấm được đếm đúng", last_turn())
+
+        # Host nhận tin rồi im lặng, và trang bị tải lại. Không ai biết đã gửi chưa nên không được gửi lại.
+        chat.hang = True
+        ask(term, "Lượt mất dấu")
+        _, _, turn_lost, _ = chat.receive()
+        chat.hide()
+        chat.show()
+        ok(term.wait("DELIVERY_UNKNOWN", 30) and chat.messages.empty(), "tải lại thẻ giữa lúc gửi: DELIVERY_UNKNOWN, không gửi lại", "\n" + term.screen())
+        mcp.call("submit_reply", turn_token=turn_lost, text="Van-toi-noi\n\n```python\nprint('khối mã')\n```")
+        ok(term.wait("Van-toi-noi", 30) and term.wait("print('khối mã')", 10), "câu trả lời vẫn được nhận, khối mã còn nguyên", "\n" + term.screen())
 
         # Tóm tắt phiên là việc của OpenCode, không được tốn lượt ChatGPT.
         term.slash("/compact", "ntl không tóm tắt", "/compact được trả lời tại chỗ")
@@ -265,25 +296,151 @@ def tui(host):
         slow = threading.Thread(target=lambda: mcp.call("run_named_test", task_token=task4, request_id="9", test_id="slow"), daemon=True)
         slow.start()
         ok(until(lambda: alive(b"sleep\x0061235")), "test chậm đang chạy")
-        term.keys("\x1b", 0.4)
-        term.keys("\x1b", 0.4)
+        interrupt(term)
         ok(until(lambda: term.pump(0.1) or not alive(b"sleep\x0061235")), "Esc trong OpenCode dừng test đang chạy", "\n" + term.screen())
         slow.join(10)
         ok(mcp.call("submit_reply", turn_token=turn4, text="tra-loi-muon")["error"] == "STALE", "câu trả lời muộn bị từ chối")
         ok(mcp.call("propose_patch", task_token=task4, request_id="10", summary="x", changes=[])["error"] == "UNAUTHORIZED", "tool đến muộn bị từ chối")
         term.pump(2)
         ok("tra-loi-muon" not in term.screen(), "câu trả lời muộn không hiện", term.screen())
+        ok(ntl("status")["status"] == "PAUSED" and "+    return a + b" in ntl("report")["diff"], "hủy không làm mất bản vá đã áp dụng")
         ask(term, "Tiếp sau khi hủy")
         text, _, turn5, _ = chat.receive()
         ok("Tiếp sau khi hủy" in text, "sau khi hủy vẫn gửi được yêu cầu mới, yêu cầu cũ không gửi lại", text)
         mcp.call("submit_reply", turn_token=turn5, text="Xong-sau-huy")
         ok(term.wait("Xong-sau-huy", 30) and chat.messages.empty(), "không có tin thừa nào tới đoạn chat", "\n" + term.screen())
+
+        # Hủy khi ChatGPT chưa hề trả lời: đoạn chat có thể còn bận, nên yêu cầu mới phải chờ người dùng.
+        ask(term, "Lượt sẽ bị bỏ")
+        chat.receive()
+        interrupt(term)
+        ok(until(lambda: term.pump(0.1) or last_turn()["state"] == "CANCELLED") and relay()[0]["remote"] == "REMOTE_CANCEL_UNKNOWN", "hủy: LOCAL_CANCELLED và REMOTE_CANCEL_UNKNOWN tách riêng", relay())
+        ask(term, "Chờ đến lượt")
+        ok(term.wait("REMOTE_CANCEL_UNKNOWN", 30), "OpenCode nói ChatGPT có thể vẫn đang trả lời", "\n" + term.screen())
+        time.sleep(3)
+        ok(chat.messages.empty() and last_turn()["state"] == "QUEUED", "không mở lượt mới vào đoạn chat có thể còn bận", last_turn())
+        chat.click = True
+        text, _, turn6, _ = chat.receive()
+        ok("Chờ đến lượt" in text, "người dùng báo đã dừng: yêu cầu đang chờ được gửi", text)
+        mcp.call("submit_reply", turn_token=turn6, text="Den-luot-roi")
+        ok(term.wait("Den-luot-roi", 30), "câu trả lời sau khi chờ về đúng phiên", "\n" + term.screen())
         term.slash("/ntl-modes ", "thẻ NTL đang mở", "/ntl-modes hiện trạng thái thẻ của phiên")
         if SHOW:
             print(term.screen())
+        term.keys("\x1b", 0.5)
+
+        # Thoát OpenCode giữa lúc test chạy.
+        ask(term, "Thoát giữa chừng")
+        _, task7, _, _ = chat.receive()
+        threading.Thread(target=lambda: mcp.call("run_named_test", task_token=task7, request_id="20", test_id="slow"), daemon=True).start()
+        ok(until(lambda: alive(b"sleep\x0061235")), "test chậm chạy lại")
     finally:
         term.close()
+    ok(until(lambda: not alive(b"sleep\x0061235")), "OpenCode đóng giữa lượt: test dừng, không còn tiến trình mồ côi")
+    ok(until(lambda: last_turn()["state"] == "CANCELLED") and mcp.call("read_slice", task_token=task7, path="calc.py").get("error"), "lượt của OpenCode đã đóng bị hủy, tool đến muộn bị từ chối", last_turn())
     return chat
+
+
+def interrupt(term):
+    """OpenCode đòi Esc hai lần, và chỉ nhận khi nó đã hiện lượt đang chạy."""
+    term.pump(1.5)
+    term.keys("\x1b", 0.4)
+    term.keys("\x1b", 0.4)
+
+
+def relay():
+    return ntl("modes")["relay"]
+
+
+def last_turn():
+    return relay()[0]["last_turn"]
+
+
+def only_mode():
+    return {l["mode"] for l in relay()}
+
+
+def one_project(host):
+    """Hai phiên OpenCode trong cùng một dự án: khác đoạn chat, khác worktree, hủy bên này không đụng bên kia."""
+    terms, chats, turns = [], [], []
+    for name in ("mot", "hai"):
+        term = Terminal([*OPEN, "--yes"], OTHER, ENV)
+        ok(term.ready(), f"phiên {name}: TUI mở", "\n" + term.screen())
+        term.pump(3)
+        ask(term, f"phien-{name}")
+        shown = until(lambda: term.pump(0.2) or code_on(term.screen()), 40)
+        ok(shown, f"phiên {name}: có mã riêng dù phiên kia đang mở lượt", "\n" + term.screen())
+        chat = Chat(host, shown[1])
+        chat.show()
+        turn = chat.receive()
+        ok(f"phien-{name}" in turn[0], f"phiên {name}: đúng yêu cầu của nó", turn[0])
+        terms.append(term)
+        chats.append(chat)
+        turns.append(turn)
+    try:
+        ok(turns[0][1].split(".")[0] != turns[1][1].split(".")[0], "mỗi phiên một task")
+        ok("return a + b" in fix(host.mcp, OTHER, turns[1][1], turns[1][3]), "phiên hai sửa và test trong khi phiên một còn chờ")
+        interrupt(terms[0])
+        ok(until(lambda: terms[0].pump(0.1) or host.mcp.call("git_diff", task_token=turns[0][1]).get("error")), "hủy phiên một")
+        host.mcp.call("submit_reply", turn_token=turns[1][2], text="tra-loi-hai")
+        ok(terms[1].wait("tra-loi-hai", 30) and "tra-loi-hai" not in terms[0].screen(), "phiên hai không bị ảnh hưởng, câu trả lời không lẫn", "\n" + terms[1].screen())
+    finally:
+        for term in terms:
+            term.close()
+        for chat in chats:
+            chat.hide()
+
+
+def normal(host):
+    """Đường mở bình thường, không --trial. Bằng chứng ở đây do bài thử dựng trong HOME tạm, không phải của ChatGPT."""
+    real = Mcp(mock=False)
+    trial, chat = Terminal([*OPEN, "--yes"], REPO, ENV), None
+    try:
+        ok(trial.ready(), "mở thử để có một lượt không mang nhãn mock")
+        trial.pump(3)
+        ask(trial, "luot-lam-bang-chung")
+        host.mcp, mock = real, host.mcp
+        chat = Chat(host, until(lambda: trial.pump(0.2) or code_on(trial.screen()), 40)[1])
+        chat.show()
+        real.call("submit_reply", turn_token=chat.receive()[2], text="xong-bang-chung")
+        ok(trial.wait("xong-bang-chung", 30), "lượt làm bằng chứng đi và về")
+    finally:
+        trial.close()
+        if chat:
+            chat.hide()
+    ok(ntl("open", "--web", "--no-browser")["error"] == "MODE_UNVERIFIED", "có lượt mà chưa ai xác nhận chế độ: chưa mở bình thường được")
+    ntl("modes", "--trial", MODE, "--saw", MODE)
+    other = "think" if MODE == "auto" else "auto"
+    # Có cả hai trong danh sách, để việc chọn có ý nghĩa.
+    term, chat = Terminal([NTL, "open", "--web", "--no-browser", "--trial", other], REPO, ENV), None
+    try:
+        ok(term.ready(), "tiến trình mới mở được bằng bằng chứng đã có", "\n" + term.screen())
+        term.pump(3)
+        term.slash("/models", f"{NAME} [MODE_USER_CONFIRMED]", "/models ghi rõ chế độ chỉ do người dùng xác nhận")
+        ok(f"{OTHER_NAME} [THỬ, MODE_UNVERIFIED]" in term.screen(), "chế độ kia không được hưởng ké bằng chứng", term.screen())
+        for char in NAME:
+            term.keys(char, 0.02)
+        term.pump(0.8)
+        term.keys("\r", 1.5)
+        ok("Select variant" not in term.screen() and "Ask anything" in term.screen(), "chọn xong là gõ được ngay, không có bảng mức suy luận vô tác dụng", "\n" + term.screen())
+        ask(term, "luot-tu-danh-sach")
+        shown = until(lambda: term.pump(0.2) or code_on(term.screen()), 40)
+        ok(shown, "chọn trong /models rồi gửi được", "\n" + term.screen())
+        chat = Chat(host, shown[1])
+        ok(chat.opened["structuredContent"]["mode"] == MODE, "chọn model nào trong /models thì yêu cầu đi đúng thẻ của chế độ đó", chat.opened)
+        chat.show()
+        real.call("submit_reply", turn_token=chat.receive()[2], text="xong-tu-danh-sach")
+        ok(term.wait("xong-tu-danh-sach", 30), "lượt từ danh sách /models đi và về", "\n" + term.screen())
+    finally:
+        term.close()
+        if chat:
+            chat.hide()
+    ok(ntl("setup", "--account", "signed-out").get("error") == "STATE", "chưa mở cửa sổ thì không nhận lời khai đăng xuất")
+    ntl("browser", "forget", "--yes")
+    ok(ntl("open", "--web", "--no-browser")["error"] == "MODE_UNVERIFIED", "xóa đăng nhập: chế độ rời khỏi danh sách")
+    host.mcp = mock
+    real.p.stdin.close()
+    real.p.wait(10)
 
 
 def measure(seconds=15):
@@ -311,12 +468,12 @@ def measure(seconds=15):
 
 def two_projects(host):
     """Hai phiên ở hai dự án chạy cùng lúc, mỗi phiên một đoạn chat, chung một ntl mcp serve --web."""
-    batch = subprocess.run([*OPEN, "--yes", "--", "run", "-m", "ntl-web/auto", "x"], cwd=OTHER, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    batch = subprocess.run([*OPEN, "--yes", "--", "run", "-m", f"ntl-web/{MODE}", "x"], cwd=OTHER, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     ok("chưa có thẻ NTL" in batch.stdout + batch.stderr, "opencode run từ chối ngay khi phiên chưa có thẻ, không thử lại", batch.stdout + batch.stderr)
     runs = {}
     for repo in (REPO, OTHER):
         runs[repo] = Terminal([*OPEN, "--yes"], repo, ENV)
-        ok(runs[repo].wait("Ask anything", 60), f"{repo.name}: TUI mở", "\n" + runs[repo].screen())
+        ok(runs[repo].ready(), f"{repo.name}: TUI mở", "\n" + runs[repo].screen())
         runs[repo].pump(3)
         ask(runs[repo], f"yeu-cau-{repo.name}")
     links = lambda: [json.loads(p.read_text()) for p in (HOME / ".local/state/ntl/relay").glob("*/link.json")]
@@ -371,14 +528,16 @@ def main():
     chat = tui(host)
     chat.hide()
     two_projects(host)
+    one_project(host)
     modes = ntl("modes")["modes"]
     ok(not any(m["in_models"] or m["real_answer_at"] for m in modes), "sau tất cả các lượt giả, không chế độ nào thành đã chứng minh", modes)
-    ok(ntl("modes", "--trial", "auto", "--saw", "auto")["error"] == "STATE", "không xác nhận được chế độ khi chưa có lượt thật")
+    ok(ntl("modes", "--trial", MODE, "--saw", MODE)["error"] == "STATE", "không xác nhận được chế độ khi chưa có lượt thật")
     guard = ntl("cost")
     ok((guard["mode"], guard["isolation"], guard["provider_ids"]) == ("web_free", "loopback_only", ["ntl-web"]), "ntl cost: cách ly mạng, một provider", guard)
     ok(subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True).stdout == b"", "repo gốc không đổi")
     turns = [json.loads(p.read_text())["turn"] for p in (HOME / ".local/state/ntl/relay").glob("*/link.json")]
     ok(not any(t["text"] for t in turns if t), "yêu cầu không còn nằm lại trong liên kết sau khi gửi")
+    normal(host)
     host.mcp.p.stdin.close()
     ok(host.mcp.p.wait(10) == 0, "ntl mcp serve --web thoát sạch")
 
