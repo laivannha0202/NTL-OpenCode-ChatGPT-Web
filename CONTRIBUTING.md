@@ -1,12 +1,16 @@
 # Contributing
 
 ```sh
+scripts/ci-local.sh prepare             # once: fetch crates and plugin packages; the only step that uses the network
+scripts/verify.sh quick                 # after each change
 scripts/verify.sh                       # everything that needs no account
-TUNNEL_CLIENT=/path/to/tunnel-client scripts/ci-local.sh   # the full CI, from a clean clone of HEAD; run before pushing
+TUNNEL_CLIENT=/path/to/tunnel-client scripts/ci-local.sh   # the same and the package, from a clean clone of HEAD, offline
 SKIP_OPENCODE=1 scripts/verify.sh       # without OpenCode 2.x; prints SKIPPED for those parts
 TUNNEL_CLIENT=/path/to/tunnel-client scripts/tunnel_test.py
 scripts/bench.py --baseline /path/to/old/ntl
 ```
+
+There is no GitHub Actions workflow, and `scripts/check_no_actions.py` fails if one comes back. What replaced each step: [docs/v6-2-local-checks.md](docs/v6-2-local-checks.md).
 
 You need Rust 1.89+, git, bubblewrap and python3. The plugin type check uses the Bun inside OpenCode.
 

@@ -7,9 +7,12 @@
 docs/v6-1-items.json là phần người viết: mục nào dựa vào ca nào, lời giải thích, giới hạn. Trạng thái PASS của một mục chỉ đứng khi mọi ca nó
 nêu đều PASS bằng đúng ứng viên. Ca đã FAIL rồi chạy lại vẫn nằm trong báo cáo.
 """
-import argparse, copy, json, pathlib, re, subprocess, sys
+import argparse, copy, json, pathlib, re, subprocess
+from cases import ok
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# Báo cáo của một bản đã xong: tệp test và phần đổi sau ứng viên là của commit này, không phải của mã hiện tại.
+FINAL = "8cc60d5570ffe4c593c4425b76c54d0ffb7a5194"
 DOCS = ROOT / "docs"
 ITEMS, REPORT, MATRIX = DOCS / "v6-1-items.json", DOCS / "v6-1-report.json", DOCS / "v6-1-matrix.md"
 STATUS = {"PASS", "PARTIAL", "BLOCKED", "FAIL", "NOT_RUN"}
@@ -18,6 +21,10 @@ WANTED = ["P0-01", "P0-02", "P0-03", "P0-04", "ATT-01", "ATT-02", *(f"P1-0{n}" f
 SECRET = re.compile(r"[0-9a-f]{16}\.[0-9a-f]{24,}|sk-[A-Za-z0-9]{12}|chatgpt\.com/c/|open_relay với code")
 # Sau ứng viên chỉ được đổi lời, và chính bộ chấm này: nó không nằm trong binary hay trong các ca thật.
 WORDS = re.compile(r"^(docs/|README|CHANGELOG|scripts/report_v61\.py$)")
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True)
 
 
 def key(row):
@@ -71,7 +78,7 @@ def problems(report):
         if item["status"] != "PASS" and not item["limits"]:
             bad.append(f"{item['id']}: chưa PASS thì phải nói còn thiếu gì")
         for test in item["tests"]:
-            if not (ROOT / test.split("::")[0]).exists():
+            if git("cat-file", "-e", f"{FINAL}:{test.split('::')[0]}").returncode:
                 bad.append(f"{item['id']}: không có {test}")
     ci = report["ci"]
     if ci["tested_sha"] != source or ci["result"] != "PASS":
@@ -166,12 +173,8 @@ def sample():
 
 
 def check():
-    failed = False
-
-    def ok(good, name, why=""):
-        nonlocal failed
-        failed |= not good
-        print(("PASS " if good else "FAIL ") + name + ("" if good else f": {why}"))
+    # Thiếu lịch sử thì không kết luận gì, chứ không coi là không có gì đổi.
+    ok(git("cat-file", "-e", f"{FINAL}^{{commit}}").returncode == 0, "có đủ lịch sử Git để chấm báo cáo V6.1", "INSUFFICIENT_EVIDENCE: clone thiếu commit")
     base = sample()
     ok(not problems(base), "bộ chấm V6.1 nhận một báo cáo đúng", problems(base))
     for name, change in spoil(base).items():
@@ -180,18 +183,16 @@ def check():
         ok(problems(wrong), f"bộ chấm V6.1 bắt được: {name}")
     if not REPORT.exists():
         print("Chưa có docs/v6-1-report.json: ứng viên này chưa nghiệm thu")
-        raise SystemExit(failed)
+        return
     report = json.loads(REPORT.read_text())
     found = problems(report)
     ok(not found, "docs/v6-1-report.json đứng vững", "; ".join(found))
     ok(json.loads(ITEMS.read_text())["items"] == report["items"], "các mục khớp v6-1-items.json")
     ok(matrix(report) == MATRIX.read_text(), "ma trận sinh đúng từ báo cáo")
     source = report["candidate"]["source_sha"]
-    diff = subprocess.run(["git", "diff", "--name-only", source, "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    if diff.returncode == 0:
-        code = [f for f in diff.stdout.split() if not WORDS.match(f)]
-        ok(not code, "sau ứng viên chỉ đổi tài liệu", code[:5])
-    raise SystemExit(failed)
+    diff = git("diff", "--name-only", source, FINAL)
+    code = [f for f in diff.stdout.split() if not WORDS.match(f)]
+    ok(diff.returncode == 0 and not code, "sau ứng viên chỉ đổi tài liệu", diff.stderr or code[:5])
 
 
 def main():

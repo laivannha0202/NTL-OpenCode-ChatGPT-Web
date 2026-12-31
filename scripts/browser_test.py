@@ -4,6 +4,7 @@
 Cần bản debug của ntl: chỉ bản đó nhận địa chỉ thử. Dùng: scripts/browser_test.py [target/debug/ntl]
 """
 import http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time
+from cases import skip
 from terminal import ok
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -11,7 +12,7 @@ NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/debu
 BROWSER = os.environ.get("NTL_TEST_BROWSER") or next(
     filter(None, map(shutil.which, ("google-chrome-stable", "chromium", "brave-browser-stable", "microsoft-edge-stable"))), None)
 if not BROWSER:
-    print("SKIPPED chưa có trình duyệt họ Chromium")
+    skip("chưa có trình duyệt họ Chromium")
     raise SystemExit(0)
 if os.environ.get("NTL_INNER") != "1":
     os.environ["NTL_INNER"] = "1"

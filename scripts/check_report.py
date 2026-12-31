@@ -3,7 +3,7 @@
 
 Từ chối tuyên bố FULL cho một chế độ khi thiếu bất kỳ bằng chứng live_free nào của chính chế độ đó.
 """
-import collections, copy, json, pathlib, sys
+import collections, copy, json, pathlib, sys, subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPORT, MATRIX = ROOT / "docs/v3-report.json", ROOT / "docs/v3-matrix.md"
@@ -17,6 +17,11 @@ FULL = {"in_models": "có trong /models", "started_in_tui": "khởi tạo từ T
         "red_then_green": "đỏ rồi xanh", "follow_up": "lượt tiếp theo", "no_paid_model": "không gọi model trả phí"}
 # Báo riêng, không quyết định FULL.
 EXTRA = {"streaming": "streaming", "user_confirmed": "người dùng xác nhận nguồn", "auto_write": "tự ghi không cần duyệt", "invoice": "hóa đơn"}
+
+
+def once(path):
+    """V6.2 đã gỡ GitHub Actions. Tệp của V3 vẫn có trong lịch sử, ở commit cuối của V6.1."""
+    return subprocess.run(["git", "-C", ROOT, "cat-file", "-e", f"8cc60d5570ffe4c593c4425b76c54d0ffb7a5194:{path}"], capture_output=True).returncode == 0
 
 
 def problems(report):
@@ -35,7 +40,7 @@ def problems(report):
             found.append(f"{name}: evidence_kind {row['evidence_kind']}")
         if row["status"] != "PASS" and not (row["blocker"] and row["next_action"]):
             found.append(f"{name}: {row['status']} phải nêu blocker và next_action")
-        found += [f"{name}: không có tệp {f}" for f in row["files"] if not (ROOT / f).exists()]
+        found += [f"{name}: không có tệp {f}" for f in row["files"] if not (ROOT / f).exists() and not once(f)]
     for mode in ("auto", "think"):
         claims = report["modes"][mode]
         if set(claims["evidence"]) != FULL.keys() | EXTRA.keys():

@@ -4,21 +4,16 @@
 Dùng: scripts/keyring_test.py [ntl]. Cần secret-tool và keyring đã mở khóa. Không đọc hay liệt kê mục nào khác.
 """
 import json, os, pathlib, pty, secrets, select, shutil, subprocess, sys, tempfile, time
+from cases import ok, skip
 
 NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/ntl").resolve())
 CLIENT = os.environ.get("TUNNEL_CLIENT")
 if not shutil.which("secret-tool") or not CLIENT or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
-    print("SKIPPED cần secret-tool, phiên desktop và TUNNEL_CLIENT")
+    skip("cần secret-tool, phiên desktop và TUNNEL_CLIENT")
     raise SystemExit(0)
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="ntl-keyring-"))
 KEY, TUNNEL = "sk-fake-" + secrets.token_hex(16), "tunnel_" + secrets.token_hex(16)
 ENV = {"PATH": f"{pathlib.Path(CLIENT).resolve().parent}:/usr/bin:/bin", "HOME": str(WORK), "LANG": "C.UTF-8", "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"]}
-
-
-def ok(good, name, why=""):
-    print(("PASS " if good else "FAIL ") + name + ("" if good else f": {why}"))
-    if not good:
-        raise SystemExit(1)
 
 
 def held():

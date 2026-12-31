@@ -6,6 +6,7 @@ Auto và Think chạy cùng một bộ kiểm tra, mỗi chế độ trong một
 Dùng: scripts/web_test.py [ntl] [auto|think]        NTL_TEST_BROWSER=/đường/dẫn để chọn trình duyệt
 """
 import http.server, json, os, pathlib, queue, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time
+from cases import skip
 from terminal import SHOW, Terminal, ok
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -13,7 +14,7 @@ NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/rele
 BROWSER = os.environ.get("NTL_TEST_BROWSER") or next(
     filter(None, map(shutil.which, ("google-chrome-stable", "chromium", "brave-browser-stable", "microsoft-edge-stable"))), None)
 if not BROWSER:
-    print("SKIPPED chưa có trình duyệt họ Chromium")
+    skip("chưa có trình duyệt họ Chromium")
     raise SystemExit(0)
 if os.environ.get("NTL_INNER") != "1":
     os.environ["NTL_INNER"] = "1"

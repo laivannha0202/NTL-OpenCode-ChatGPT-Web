@@ -1,14 +1,9 @@
 """Vừa đủ một terminal để đọc những gì TUI đang hiện. Dùng chung cho các bài thử lái OpenCode qua PTY."""
 import codecs, fcntl, os, pty, re, select, signal, struct, termios, time
+from cases import ok
 
 ROWS, COLS = 50, 160
 SHOW = os.environ.get("NTL_SHOW")
-
-
-def ok(condition, name, detail=""):
-    print(("PASS " if condition else "FAIL ") + name + ("" if condition else f": {detail}"), flush=True)
-    if not condition:
-        raise SystemExit(1)
 
 
 class Terminal:

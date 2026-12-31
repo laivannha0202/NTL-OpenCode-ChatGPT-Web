@@ -5,12 +5,13 @@ Chứng minh đường stdio, đường dẫn có dấu cách, mất kết quả
 Dùng: TUNNEL_CLIENT=/đường/dẫn/tunnel-client scripts/tunnel_test.py [ntl]
 """
 import hashlib, http.server, json, os, pathlib, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
+from cases import ok, skip
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/release/ntl").resolve())
 CLIENT = os.environ.get("TUNNEL_CLIENT") or shutil.which("tunnel-client")
 if not CLIENT:
-    print("SKIPPED chưa có tunnel-client. Xem docs/tunnel.vi.md")
+    skip("chưa có tunnel-client. Xem docs/tunnel.vi.md")
     raise SystemExit(0)
 CLIENT = str(pathlib.Path(CLIENT).resolve())
 if os.environ.get("NTL_INNER") != "1":
@@ -23,12 +24,6 @@ KEY = "sk-fake-runtime-key-0123456789"
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="ntl tunnel "))  # dấu cách là cố ý
 HOME, REPO = WORK / "home", WORK / "repo có dấu cách"
 ENV = {"PATH": f"{pathlib.Path(CLIENT).parent}:/usr/bin:/bin", "HOME": str(HOME), "LANG": "C.UTF-8", "CONTROL_PLANE_API_KEY": KEY}
-
-
-def ok(condition, name, detail=""):
-    print(("PASS " if condition else "FAIL ") + name + ("" if condition else f": {detail}"), flush=True)
-    if not condition:
-        raise SystemExit(1)
 
 
 class Plane:
@@ -221,7 +216,7 @@ def recovers(pid):
     ok(state.get("ready") and state["pid"] != pid and not state["stalled"], "start thay tunnel đã điếc bằng tiến trình mới", state)
     opencode = pathlib.Path(shutil.which("opencode") or os.path.expanduser("~/.opencode/bin/opencode"))
     if not opencode.exists():
-        print("SKIPPED chưa có OpenCode, bỏ phần tự nối lại")
+        skip("chưa có OpenCode, bỏ phần tự nối lại")
         return
     from terminal import Terminal
     env = {**ENV, "PATH": f"{opencode.parent}:{ENV['PATH']}", "TERM": "xterm-256color"}
