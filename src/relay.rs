@@ -30,6 +30,12 @@ const SETTLES_S: u64 = 25;
 /// A card in charge asks every few seconds. After this long another one of the same chat steps in.
 const QUIET_S: u64 = 10;
 const SPARE_CARDS: usize = 8;
+/// How long another chat's card has to take up a request for a new chat, and then the new chat to call back. After that
+/// a window with the line in its input box is opened instead.
+const LAUNCH_TAKE_S: u64 = 15;
+/// The same when the page that is to take it is only being opened.
+const HOME_OPENS_S: u64 = 45;
+const LAUNCH_POST_S: u64 = 60;
 pub const TURN_TTL_S: u64 = 1500;
 /// ChatGPT calling tools for a turn is progress, and keeps it open this much longer, up to `TURN_MAX_S` in all.
 const ACTIVE_S: u64 = 900;
@@ -162,6 +168,21 @@ struct Card {
     /// The page said its window is minimized or its tab is in the back.
     #[serde(default)]
     hidden: bool,
+    /// Its host says that an app may begin a new chat.
+    #[serde(default)]
+    begins_chats: bool,
+}
+
+/// A new chat that a card of another chat of this account was asked to begin, through `ui/message` with `target: "new"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Launch {
+    /// Any idle card may take it.
+    Offered,
+    /// One card has it. No other gets it, so at most one chat begins.
+    Taken,
+    /// The host said that it posted the line.
+    Posted,
 }
 
 /// A turn cancelled here while ChatGPT may still be writing. Nobody can stop ChatGPT from outside.
@@ -189,6 +210,8 @@ pub struct Link {
     invite: Option<String>,
     #[serde(default)]
     invite_window: bool,
+    #[serde(default)]
+    launch: Option<(Launch, u64)>,
     card: Option<Card>,
     /// Shown with the last answer, at the end of the chat, where a page that is loaded again opens. Joins the others
     /// with its first question, because a host may never show it.
@@ -427,7 +450,147 @@ pub fn take_invitation(paths: &Paths, link_id: &str) -> Res<Option<String>> {
     }
     update(paths, link_id, |link| {
         let wanted = std::mem::take(&mut link.invite_window);
+        link.launch = None;
         Ok((wanted, link.invite().filter(|_| wanted).map(str::to_string)))
+    })
+}
+
+/// The page of the app itself, which belongs to no chat. It can do one thing: begin a chat for a session that waits.
+#[derive(Serialize, Deserialize)]
+struct Home {
+    secret_sha256: String,
+    account_epoch: String,
+    seen_at: u64,
+    begins_chats: bool,
+}
+
+/// Stands where a card's token has the id of its link.
+const HOME: &str = "0000000000000000";
+
+fn home_path(paths: &Paths) -> PathBuf {
+    paths.state.join("home.json")
+}
+
+fn home(paths: &Paths) -> Option<Home> {
+    let home: Home = serde_json::from_slice(&fs::read(home_path(paths)).ok()?).ok()?;
+    (home.account_epoch == evidence::epoch(paths)).then_some(home)
+}
+
+/// Held from reading the page's record to writing it, so a page that is on its way out cannot undo a new one.
+fn home_lock(paths: &Paths) -> Res<File> {
+    let path = paths.state.join("locks/home.lock");
+    let lock = open_lock(&path)?;
+    lock.lock().map_err(io(path.display()))?;
+    Ok(lock)
+}
+
+fn save_home(paths: &Paths, home: &Home) -> Res<()> {
+    atomic_write(&home_path(paths), &serde_json::to_vec(home).expect("serializable"), 0o600)
+}
+
+/// The user, or ntl by its address, opened the page. The one before it stops working.
+pub fn open_home(paths: &Paths) -> Res<String> {
+    let secret = random_hex(16)?;
+    let (secret_sha256, account_epoch) = (sha256(secret.as_bytes()), evidence::epoch(paths));
+    let _lock = home_lock(paths)?;
+    save_home(paths, &Home { secret_sha256, account_epoch, seen_at: now(), begins_chats: false })?;
+    Ok(format!("{HOME}.{secret}"))
+}
+
+/// Whether that page is there and can begin a chat.
+fn home_ready(paths: &Paths) -> bool {
+    home(paths).is_some_and(|h| h.begins_chats && now() < h.seen_at + QUIET_S)
+}
+
+fn home_next(paths: &Paths, hash: &str, asker: &Asker, abort: &dyn Fn() -> bool) -> Res<Value> {
+    let lock = home_lock(paths)?;
+    let Some(mut home) = home(paths).filter(|h| h.secret_sha256 == hash) else { return closed() };
+    home.seen_at = now();
+    home.begins_chats = asker.begins();
+    save_home(paths, &home)?;
+    drop(lock);
+    let end = Instant::now() + IDLE_WAIT;
+    while !abort() {
+        if home.begins_chats
+            && let Some(pair) = launch_for(paths, HOME)?
+        {
+            return Ok(pair);
+        }
+        if Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(TICK);
+    }
+    Ok(json!({"turn_id": null, "busy": false, "home": true}))
+}
+
+/// The line that pairs a chat. It opens one card, once.
+pub fn pairing_line(code: &str) -> String {
+    format!("@ntl Gọi open_relay với code {code}")
+}
+
+/// Asks the page of the app, or a card of another chat, to begin the chat this link waits for. `false`: nobody can, or
+/// nobody did in time, and a window has to be opened. Only for Auto: no app can turn Think on, so a chat for Think needs
+/// the user's hand anyway. `open_page` opens the page of the app when nobody is there yet, and says whether it did.
+pub fn launching(paths: &Paths, link_id: &str, open_page: impl FnOnce() -> bool) -> Res<bool> {
+    let Some(link) = load(paths, link_id).filter(|l| l.invite_window && l.mode == WebMode::Auto) else { return Ok(false) };
+    match link.launch {
+        Some((_, until)) => Ok(now() < until),
+        None => {
+            // An Auto chat, so that whatever the site carries over from it is Auto as well.
+            let able = |l: &Link| {
+                let card = l.card.as_ref().filter(|c| c.begins_chats && now() < c.seen_at + QUIET_S);
+                card.is_some() && l.link_id != link_id && l.mode == WebMode::Auto && !busy(l) && !l.chat_may_be_busy()
+            };
+            let wait = if home_ready(paths) {
+                LAUNCH_TAKE_S
+            } else if open_page() {
+                HOME_OPENS_S
+            } else if all(paths).iter().any(able) {
+                LAUNCH_TAKE_S
+            } else {
+                return Ok(false);
+            };
+            update(paths, link_id, |link| {
+                link.launch = Some((Launch::Offered, now() + wait));
+                Ok((true, true))
+            })
+        }
+    }
+}
+
+/// The request for a new chat the asking page may take, if there is one. Handed out once.
+fn launch_for(paths: &Paths, asking: &str) -> Res<Option<Value>> {
+    let offered = |l: &Link| l.invite_window && l.launch.is_some_and(|(s, until)| s == Launch::Offered && now() < until);
+    // A card's own chat is somebody's work, and beginning another one may take its place in the window.
+    if asking != HOME && home_ready(paths) {
+        return Ok(None);
+    }
+    let Some(waiting) = all(paths).into_iter().find(|l| l.link_id != asking && offered(l)) else { return Ok(None) };
+    update(paths, &waiting.link_id, |link| {
+        let Some(code) = link.invite().map(str::to_string).filter(|_| offered(link)) else { return Ok((false, None)) };
+        link.launch = Some((Launch::Taken, now() + LAUNCH_POST_S));
+        let pair = json!({"id": format!("{LAUNCH}{}", link.link_id), "text": pairing_line(&code)});
+        Ok((true, Some(json!({"turn_id": null, "busy": false, "pair": pair}))))
+    })
+}
+
+/// Marks what a card reports about such a request, in the place where a turn's id would be.
+const LAUNCH: &str = "pair:";
+
+fn launched(paths: &Paths, link_id: &str, outcome: Outcome) -> Res<Value> {
+    update(paths, link_id, |link| {
+        if !link.launch.is_some_and(|(s, _)| s == Launch::Taken) {
+            return Ok((false, json!({"open": false})));
+        }
+        link.launch = match outcome {
+            Outcome::Accepted => Some((Launch::Posted, now() + LAUNCH_POST_S)),
+            // Nothing was posted: the window is next, without waiting any longer.
+            Outcome::Refused => Some((Launch::Taken, 0)),
+            // It may have been. The code works once, so a window beside it does no harm, but give the chat its time.
+            _ => link.launch,
+        };
+        Ok((true, json!({"open": true})))
     })
 }
 
@@ -482,6 +645,7 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         code_at: None,
         invite: None,
         invite_window: false,
+        launch: None,
         card: None,
         next_card: None,
         spare_cards: vec![],
@@ -510,6 +674,7 @@ pub fn new_code(paths: &Paths, link_id: &str, window: bool) -> Res<String> {
         link.code_at = Some(now());
         link.invite = Some(code.clone());
         link.invite_window = window;
+        link.launch = None;
         Ok((true, code))
     })
 }
@@ -783,6 +948,8 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         }
         link.code_sha256.clear();
         link.invite = None;
+        link.invite_window = false;
+        link.launch = None;
         link.next_card = None;
         link.spare_cards.clear();
         link.card = Some(Card {
@@ -793,6 +960,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
             conversation: caller.conversation.clone(),
             subject: caller.subject.clone(),
             hidden: false,
+            begins_chats: false,
         });
         // A chat that runs a new tool call has finished what it was writing.
         link.stopping = None;
@@ -804,12 +972,17 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
 /// What a card says about itself when it asks: which load of its page it is, and the last turn that reached it.
 #[derive(Debug, Default)]
 pub struct Asker {
+    /// The load of its page, and `+new` behind it when its host lets an app begin a chat. Said here because a new field
+    /// would have to be made known to ChatGPT by the user, in the settings of the plugin.
     pub view: Option<String>,
     pub got: Option<String>,
     pub hidden: bool,
 }
 
 impl Asker {
+    fn begins(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| v.ends_with("+new"))
+    }
     /// The page this turn was handed to says it never arrived, so it cannot have posted it.
     fn missed(&self, turn: &Turn) -> bool {
         self.view.is_some() && self.view == turn.view && self.got.as_ref() != Some(&turn.id)
@@ -819,6 +992,9 @@ impl Asker {
 /// The card's question: is there something to post? Answers at once if so, or if a turn is under way.
 pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) -> Res<Value> {
     let (id, hash) = split(card)?;
+    if id == HOME {
+        return home_next(paths, &hash, asker, abort);
+    }
     // Every open chat gets its turn in the tunnel, however many there are.
     let open = all(paths).iter().filter(|l| l.card_alive()).count().max(1) as u32;
     let end = Instant::now() + IDLE_WAIT / open;
@@ -843,6 +1019,7 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
                 let card = link.card.as_mut().expect("in charge");
                 card.seen_at = now();
                 card.hidden = asker.hidden;
+                card.begins_chats = asker.begins();
                 let settling = !card.mock && now() < card.opened_at + SETTLES_S;
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
@@ -877,6 +1054,13 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
             if let Some(found) = found {
                 return Ok(found);
             }
+        }
+        if !abort()
+            && asker.begins()
+            && load(paths, id).is_some_and(|l| !busy(&l) && l.mode == WebMode::Auto)
+            && let Some(pair) = launch_for(paths, id)?
+        {
+            return Ok(pair);
         }
         if abort() || Instant::now() >= end {
             return Ok(json!({"turn_id": null, "busy": false}));
@@ -925,6 +1109,17 @@ pub enum Outcome {
 /// `open` tells the card whether this turn is still its business.
 pub fn sent(paths: &Paths, card: &str, turn_id: &str, outcome: Outcome) -> Res<Value> {
     let (id, hash) = split(card)?;
+    if let Some(waiting) = turn_id.strip_prefix(LAUNCH) {
+        // Only the page of the app and a card in charge are given one.
+        let known = match id {
+            HOME => home(paths).is_some_and(|h| h.secret_sha256 == hash),
+            _ => load(paths, id).is_some_and(|l| l.card.is_some_and(|c| c.secret_sha256 == hash)),
+        };
+        if !known {
+            return closed();
+        }
+        return launched(paths, waiting, outcome);
+    }
     update(paths, id, |link| {
         // Any card of this chat may speak: the one that posted could have been replaced meanwhile.
         let known = [&link.card, &link.next_card].into_iter().flatten().chain(&link.spare_cards).any(|c| c.secret_sha256 == hash);
@@ -1146,6 +1341,56 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_page_begins_one_chat_and_only_for_a_session_that_waits() {
+        let dir = std::env::temp_dir().join(format!("ntl-launch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let at = |name: &str| dir.join(name).join("ntl");
+        let (config, state, cache, data) = (at("c"), at("s"), at("h"), at("d"));
+        let paths = Paths { config, state, cache, data, opencode: dir.join("o"), home: dir.clone(), profile: "default".into() };
+        paths.ensure().unwrap();
+        let (caller, idle) = (Caller::default(), || false);
+        let able = Asker { view: Some("a+new".into()), ..Asker::default() };
+        let plain = Asker { view: Some("a".into()), ..Asker::default() };
+        let wants = |session: &str, mode| {
+            let link = link(&paths, "w", session, mode).unwrap();
+            let code = new_code(&paths, &link.link_id, true).unwrap();
+            (link.link_id, code)
+        };
+        // An idle chat of another session whose host lets an app begin chats.
+        let (_, code) = wants("old", WebMode::Auto);
+        let card = open(&paths, &code, &caller).unwrap().1;
+        next(&paths, &card, &plain, &idle).unwrap();
+        let (new, code) = wants("new", WebMode::Auto);
+        assert!(!launching(&paths, &new, || false).unwrap(), "nobody can: a window is next");
+        assert!(next(&paths, &card, &able, &idle).unwrap()["pair"].is_null(), "nobody was asked");
+        assert!(launching(&paths, &new, || false).unwrap());
+        let pair = next(&paths, &card, &able, &idle).unwrap()["pair"].clone();
+        assert_eq!(pair["text"], pairing_line(&code));
+        assert!(next(&paths, &card, &able, &idle).unwrap()["pair"].is_null(), "handed out once");
+        assert!(launching(&paths, &new, || panic!("asked already")).unwrap(), "and waited for");
+        assert!(sent(&paths, "ffffffffffffffff.x", pair["id"].as_str().unwrap(), Outcome::Accepted).is_err());
+        sent(&paths, &card, pair["id"].as_str().unwrap(), Outcome::Refused).unwrap();
+        assert!(!launching(&paths, &new, || false).unwrap(), "the host said no: the window, at once");
+        assert_eq!(take_invitation(&paths, &new).unwrap(), Some(code));
+        // The page of the app goes first, and an older copy of it is out.
+        let (new, code) = wants("newer", WebMode::Auto);
+        let old = open_home(&paths).unwrap();
+        let page = open_home(&paths).unwrap();
+        assert_eq!(next(&paths, &old, &able, &idle).unwrap_err().code, "CLOSED");
+        next(&paths, &page, &able, &idle).unwrap();
+        assert!(launching(&paths, &new, || panic!("it is there")).unwrap());
+        assert!(next(&paths, &card, &able, &idle).unwrap()["pair"].is_null(), "somebody's chat keeps its window");
+        let pair = next(&paths, &page, &able, &idle).unwrap()["pair"].clone();
+        sent(&paths, &page, pair["id"].as_str().unwrap(), Outcome::Accepted).unwrap();
+        open(&paths, &code, &caller).unwrap();
+        assert!(load(&paths, &new).is_some_and(|l| l.launch.is_none() && l.has_card()));
+        // No app can turn Think on.
+        let (think, _) = wants("think", WebMode::Think);
+        assert!(!launching(&paths, &think, || panic!("not for Think")).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_confirmation_ends_on_time_and_distrusts_the_clock() {

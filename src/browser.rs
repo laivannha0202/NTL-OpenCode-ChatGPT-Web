@@ -85,6 +85,9 @@ struct State {
     kept_sign_in: bool,
     #[serde(default)]
     custom_mcp: Option<Seen<CustomMcp>>,
+    /// Where the ntl plugin is on the site, copied by the user from its page.
+    #[serde(default)]
+    plugin: Option<String>,
 }
 
 fn dir(paths: &Paths) -> PathBuf {
@@ -354,6 +357,19 @@ pub fn chat(paths: &Paths, url: &str, alone: bool) -> Res<Option<ChatWindow>> {
     Ok(found.map(|id| ChatWindow { pid, id, alone }))
 }
 
+/// The plugin's id from the address of its own page, and nothing else that such an address could carry.
+fn plugin_id(url: &str) -> Option<&str> {
+    let id = url.trim().strip_prefix(PLUGINS_URL)?.strip_prefix('/')?;
+    ((4..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))).then_some(id)
+}
+
+/// Opens the page of the ntl app in a window of its own, at the address OpenAI documents for that. `false` when the user
+/// has not said where the plugin is, or the window could not be opened.
+pub fn home(paths: &Paths) -> bool {
+    let Some(id) = load(paths).plugin else { return false };
+    chat(paths, &format!("{PLUGINS_URL}/{id}/app/ntl_home"), true).is_ok()
+}
+
 /// Asks the browser to quit, so it saves its session. Never touches a browser that ntl's profile does not name.
 pub fn close(paths: &Paths) -> Res<Value> {
     let _lock = lock(paths)?;
@@ -423,6 +439,7 @@ pub fn status(paths: &Paths) -> Value {
         "account": state.account.as_ref().map(|s| s.value), "account_at": state.account.as_ref().map(|s| s.at),
         "sign_in_survived_reopen": if state.kept_sign_in { "USER_CONFIRMED" } else { "UNKNOWN" },
         "custom_mcp": state.custom_mcp.as_ref().map(|s| s.value), "custom_mcp_at": state.custom_mcp.as_ref().map(|s| s.at),
+        "plugin_known": state.plugin.is_some(),
         "confirmed_by": if state.account.is_some() { "user_observed" } else { "none" }, "next": next(&state, crate::tunnel::configured(paths)),
     })
 }
@@ -433,9 +450,25 @@ pub fn custom_mcp(paths: &Paths) -> Option<CustomMcp> {
 }
 
 /// Safe to run again at any point: it records what the user says, then opens the window if something is still needed.
-pub fn setup(paths: &Paths, asked: Option<&Path>, account: Option<Account>, mcp: Option<CustomMcp>) -> Res<Value> {
+pub fn setup(
+    paths: &Paths,
+    asked: Option<&Path>,
+    account: Option<Account>,
+    mcp: Option<CustomMcp>,
+    plugin: Option<&str>,
+) -> Res<Value> {
     let mut state = load(paths);
     let launch = state.launches;
+    if let Some(url) = plugin {
+        let Some(id) = plugin_id(url) else {
+            return err("SCHEMA", format!("cần đúng địa chỉ trang của plugin ntl, dạng {PLUGINS_URL}/<id>. Chưa lưu gì"));
+        };
+        state.plugin = Some(id.into());
+        save(paths, &state)?;
+        let mut report = status(paths);
+        report["plugin_saved"] = json!(true);
+        return Ok(report);
+    }
     if (account.is_some() || mcp.is_some()) && launch == 0 {
         return err("STATE", "cửa sổ của ntl chưa mở lần nào nên chưa có gì để xác nhận. Chạy: ntl setup");
     }
@@ -445,6 +478,7 @@ pub fn setup(paths: &Paths, asked: Option<&Path>, account: Option<Account>, mcp:
         if value == Account::SignedOut || state.account.as_ref().is_some_and(|s| s.value != value) {
             // Another account may be allowed something else, and open runs belonged to the old one.
             state.custom_mcp = None;
+            state.plugin = None;
             crate::evidence::account_changed(paths)?;
         }
         state.account = Some(Seen { value, at: now(), launch });

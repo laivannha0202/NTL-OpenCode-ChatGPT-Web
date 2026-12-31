@@ -284,6 +284,9 @@ enum Cmd {
         /// Bạn thấy gì ở chatgpt.com/plugins khi bấm dấu +
         #[arg(long)]
         custom_mcp: Option<browser::CustomMcp>,
+        /// Địa chỉ trang của plugin ntl trên ChatGPT, để repo mới tự ghép ở Auto: https://chatgpt.com/plugins/<id>
+        #[arg(long, value_name = "URL", conflicts_with_all = ["account", "custom_mcp", "browser"])]
+        plugin: Option<String>,
     },
     /// Đường để ChatGPT gọi tới ntl trên máy này, cho ntl open --web
     Tunnel {
@@ -812,7 +815,9 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
                 Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?))
             })
         }
-        Cmd::Setup { browser, account, custom_mcp } => browser::setup(paths, browser.as_deref(), account, custom_mcp),
+        Cmd::Setup { browser, account, custom_mcp, plugin } => {
+            browser::setup(paths, browser.as_deref(), account, custom_mcp, plugin.as_deref())
+        }
         Cmd::Tunnel { command: TunnelCmd::Setup { tunnel_id, client, store, control_plane } } => {
             tunnel::setup(paths, &tunnel_id, client.as_deref(), control_plane, store)
         }

@@ -697,7 +697,8 @@ impl Lost {
                     self.code = true;
                     link.invite().map_or_else(String::new, |code| starter(link, code, 0, true))
                 }
-                "invite" => "ĐÃ MỞ cửa sổ ghép.".into(),
+                "launch" => "ĐANG TỰ GHÉP: một thẻ NTL đang mở được nhờ bắt đầu đoạn chat mới. Bạn không cần làm gì. Không được thì ntl mở cửa sổ ghép.".into(),
+                "invite" => "ĐÃ MỞ cửa sổ ghép. Làm theo dòng hướng dẫn ở trên, một lần.".into(),
                 "chat" => "ĐANG NỐI LẠI: đã mở đoạn chat đã lưu của phiên này.".into(),
                 "wake" => {
                     "ĐANG NỐI LẠI: cửa sổ ChatGPT bị thu nhỏ nên thẻ ngừng chạy. ntl đã đưa nó xuống dưới các cửa sổ khác.".into()

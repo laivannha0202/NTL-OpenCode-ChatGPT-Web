@@ -303,7 +303,8 @@ def tui(host):
             ok(done["outcome"] == "passed" and "submit_reply" in done["before_you_finish"], "test xanh: kết quả nhắc nộp câu trả lời", done)
             ok(not term.wait("câu trả lời không về tới đây", 60), "OpenCode chờ câu trả lời trước đã")
             ok(term.wait("câu trả lời không về tới đây", 60) and ntl("status")["status"] == "DONE", "ChatGPT quên nộp: OpenCode kết thúc lượt với bằng chứng trên máy", "\n" + term.screen())
-            ok(mcp.call("submit_reply", turn_token=turn_unsent, text="nop-muon")["error"] == "ID_REUSE", "câu trả lời nộp sau đó bị từ chối")
+            ok("REPLY_MISSING" in flat(term.screen()) and ntl("report")["turn"]["answer"] != "nop-muon", "thiếu lời GPT được nói thẳng, không có lời nào giả làm của nó", "\n" + term.screen())
+            ok(mcp.call("submit_reply", turn_token=turn_unsent, text="nop-muon").get("accepted") is True and ntl("report")["turn"]["answer"] == "nop-muon", "lời nộp muộn đúng mã được giữ và xem lại được, không tốn lượt")
 
         # Mở lại lần nữa, chỉ còn trạng thái do thẻ tự lưu, và câu trả lời cho thẻ mất trên đường về.
         chat.hide()
@@ -684,7 +685,7 @@ def main():
 
     host = Host()
     names = [t["name"] for t in host.mcp.ask("tools/list", {})["tools"]]
-    ok(names[-4:] == ["open_relay", "submit_reply", "relay_next", "relay_sent"], "serve --web thêm bốn tool", names)
+    ok(names[-5:] == ["open_relay", "submit_reply", "relay_next", "relay_sent", "ntl_home"], "serve --web thêm năm tool", names)
     ok(host.mcp.call("open_relay", code="0" * 16 + ".x")["error"] == "UNAUTHORIZED", "mã mở thẻ sai bị từ chối")
     chat = tui(host)
     chat.hide()

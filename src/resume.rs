@@ -293,7 +293,7 @@ pub fn close_windows(paths: &Paths, workspace_id: &str) {
 
 /// A new chat whose input box already holds the pairing line. The site fills it in and leaves sending to the user.
 fn invitation(code: &str) -> String {
-    let line = format!("@ntl Gọi open_relay với code {code}");
+    let line = relay::pairing_line(code);
     let encoded: String = line
         .bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
@@ -343,6 +343,11 @@ impl Recovery {
 
     fn invite(&self, paths: &Paths) {
         for link in relay::waiting(paths, &self.workspace_id) {
+            // Another chat's card may begin this one, and then nobody has to do anything in the browser.
+            if relay::launching(paths, &link.link_id, || browser::home(paths)).unwrap_or(false) {
+                let _ = relay::recovering(paths, &link.link_id, "launch");
+                continue;
+            }
             let Ok(Some(code)) = relay::take_invitation(paths, &link.link_id) else { continue };
             // With an address bar, because the user is to copy the chat's address from it.
             let how = match open_chat(paths, &link.link_id, &invitation(&code), false) {

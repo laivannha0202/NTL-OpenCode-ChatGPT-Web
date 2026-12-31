@@ -79,9 +79,9 @@ async function report(turn_id, outcome) {
 }
 
 /** "accepted", "refused" when the host said no, or "unknown" when it said nothing and the message may be in the chat. */
-async function send(text) {
+async function send(text, _meta) {
   try {
-    const answer = await request("ui/message", { role: "user", content: [{ type: "text", text }] }, 120)
+    const answer = await request("ui/message", { role: "user", content: [{ type: "text", text }], ...(_meta && { _meta }) }, 120)
     return answer?.isError ? "refused" : "accepted"
   } catch (error) {
     return error.refused ? "refused" : "unknown"
@@ -108,8 +108,14 @@ async function deliver(turn) {
 // Names this load of the page and the last request that reached it. If an answer got lost on the way, ntl can tell that
 // this very page never had the request, and hand it over again. Any other page gets nothing twice.
 const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")
-let got = ""
-const next = () => tool("relay_next", { view, got, hidden: document.hidden }, 20)
+let got = "", begins = false
+const next = () => tool("relay_next", { view: view + (begins ? "+new" : ""), got, hidden: document.hidden }, 20)
+
+/** Begins a new chat for another OpenCode session, the way the host documents for apps. ntl gave this to one card only. */
+async function begin(pair) {
+  say("Đang mở đoạn chat mới cho một phiên OpenCode khác. Nếu ChatGPT hỏi, bạn tự quyết định.")
+  await report(pair.id, await send(pair.text, { "openai/message": { target: "new" } }))
+}
 
 async function run() {
   if (running || !card) return
@@ -123,9 +129,13 @@ async function run() {
         const still = async () => (await next()).stopped === turn.stopped
         if (await click("ChatGPT đã dừng, nhận yêu cầu mới", still)) await report(turn.stopped, "stopped")
       } else if (turn.turn_id) await deliver(turn)
+      else if (turn.pair) await begin(turn.pair)
       else if (turn.standby) {
         say("Thẻ khác của đoạn chat này đang nhận yêu cầu. Thẻ này trực thay khi cần.")
         await pause(8000)
+      } else if (turn.home) {
+        say("NTL đang trực để tự ghép phiên OpenCode mới ở chế độ Auto. Giữ trang này mở nếu muốn. Phiên Think cần bạn tự bật Think.")
+        if (document.hidden) await pause(3000)
       } else {
         say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")
         if (turn.busy) await pause(2000) // the tunnel carries one call at a time; leave it to ChatGPT's tools
@@ -171,11 +181,12 @@ addEventListener("message", ({ source, data }) => {
   else if (data.id !== undefined) post({ id: data.id, result: {} })
 })
 
-await request("ui/initialize", {
+const host = await request("ui/initialize", {
   protocolVersion: "2026-01-26",
   appInfo: { name: "ntl", version: "4" },
   appCapabilities: { availableDisplayModes: ["inline"] },
 }, 60).catch(() => say("ChatGPT không trả lời thẻ này. Tải lại trang."))
+begins = Boolean(host?.hostCapabilities?.experimental?.["openai/message"])
 post({ method: "ui/notifications/initialized", params: {} })
 const size = () => post({ method: "ui/notifications/size-changed", params: { height: Math.ceil(document.body.getBoundingClientRect().height), width: document.documentElement.scrollWidth } })
 new ResizeObserver(size).observe(document.body)

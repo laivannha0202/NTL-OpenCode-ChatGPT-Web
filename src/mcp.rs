@@ -27,9 +27,9 @@ const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 48 * 1024;
 const MAX_FOUND: usize = 20;
 /// ChatGPT may keep a resource by its address, so a card with another protocol gets another one.
-const CARD_URI: &str = "ui://ntl/relay-4.html";
+const CARD_URI: &str = "ui://ntl/relay-5.html";
 /// Chats and plugins from before still name these. The same card answers.
-const OLD_CARD_URIS: &[&str] = &["ui://ntl/relay-2.html", "ui://ntl/relay-3.html"];
+const OLD_CARD_URIS: &[&str] = &["ui://ntl/relay-2.html", "ui://ntl/relay-3.html", "ui://ntl/relay-4.html"];
 const CARD_TYPE: &str = "text/html;profile=mcp-app";
 const CARD: &str = include_str!("relay.html");
 
@@ -290,7 +290,9 @@ fn tools(web: bool) -> Vec<Tool> {
             .with_meta(meta(json!({"ui": {"resourceUri": CARD_URI, "visibility": ["model"]}}))),
             tool(
                 "submit_reply",
-                "Use this once at the end of every request that carries a turn_token. Hands your complete answer to the user in OpenCode.",
+                "Use this at the end of every request that carries a turn_token, after your last other tool call. Hands your complete answer to the \
+                 user in OpenCode. Finishing the work does not hand it in: without this call the user gets no answer. Take the turn_token from \
+                 the request you are answering, never from an earlier one. If you are not sure it went through, send the very same text again.",
                 false,
                 &["turn_token", "text"],
                 json!({"turn_token": s("The turn_token from the user's message"), "text": s("The complete answer, in Markdown")}),
@@ -316,6 +318,10 @@ fn tools(web: bool) -> Vec<Tool> {
                     "outcome": {"type": "string", "enum": ["accepted", "refused", "unknown", "clicked", "stopped"]}}),
             )
             .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
+            // Opened by the user or by its address, never by the model. It begins chats for OpenCode sessions that wait.
+            tool("ntl_home", "The NTL page. Pairs OpenCode sessions that wait for a chat.", false, &[], json!({})).with_meta(meta(
+                json!({"ui": {"resourceUri": CARD_URI, "visibility": ["app"]}, "openai/ui": {"entrypoints": [{"type": "global"}]}}),
+            )),
         ]);
     }
     tools
@@ -352,6 +358,7 @@ impl Server {
     /// Tools that carry a relay code instead of a task token.
     fn relay(&self, name: &str, value: Value, caller: &Caller, abort: &dyn Fn() -> bool) -> Res<Value> {
         match name {
+            "ntl_home" => Ok(json!({"home": true, "card": relay::open_home(&self.paths)?})),
             "open_relay" => {
                 let (link, card) = relay::open(&self.paths, &args::<OpenRelay>(value)?.code, caller)?;
                 let project = Project::load_id(&self.paths, &link.workspace_id)?;
@@ -403,7 +410,8 @@ impl Server {
         if value.to_string().len() > MAX_ARGS {
             return err("LIMIT", "tham số quá lớn");
         }
-        if self.workspace_id.is_none() && matches!(name, "open_relay" | "relay_next" | "relay_sent" | "submit_reply") {
+        if self.workspace_id.is_none() && matches!(name, "ntl_home" | "open_relay" | "relay_next" | "relay_sent" | "submit_reply")
+        {
             return self.relay(name, value, caller, abort);
         }
         let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id.to_string());
