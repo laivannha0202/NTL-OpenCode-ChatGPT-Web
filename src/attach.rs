@@ -571,8 +571,12 @@ fn render_pdf(bytes: &[u8]) -> Res<Vec<(Part, Vec<u8>)>> {
         out.push((part, data));
     }
     let text = poppler(to_text, &["-layout", file, "-"])?;
-    let part = Part { kind: Kind::PdfText, mime: "text/plain".into(), width: 0, height: 0, len: text.len(), note: String::new() };
-    out.push((part, text));
+    // A scan has no text, only a form feed for every page.
+    if text.iter().any(|b| !b.is_ascii_whitespace()) {
+        let part =
+            Part { kind: Kind::PdfText, mime: "text/plain".into(), width: 0, height: 0, len: text.len(), note: String::new() };
+        out.push((part, text));
+    }
     Ok(out)
 }
 

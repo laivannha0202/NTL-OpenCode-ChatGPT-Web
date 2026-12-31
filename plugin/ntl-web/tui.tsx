@@ -315,8 +315,8 @@ const plugin: Plugin.Definition = {
       title,
       group: "ntl",
       palette: true as const,
-      // Without `arguments`, one Enter in the completion menu runs the command at once.
-      slash: payload ? { name, arguments: true as const } : { name },
+      // Without `arguments`, one Enter in the completion menu runs the command at once. A payload that takes no text needs none.
+      slash: payload?.length ? { name, arguments: true as const } : { name },
       async run(input?: string) {
         const directory = (context.location ?? context.data.location.default())?.directory
         if (!directory) return context.ui.toast.show({ title: "ntl", message: "OpenCode chưa mở thư mục dự án nào", variant: "error" })
