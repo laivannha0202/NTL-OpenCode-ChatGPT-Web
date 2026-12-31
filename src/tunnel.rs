@@ -417,6 +417,12 @@ fn serving() -> Res<String> {
     Ok(format!("{}\n{}.{:09} {}", exe.display(), meta.mtime(), meta.mtime_nsec(), meta.len()))
 }
 
+/// The tunnel that runs leads to another build of ntl, whose rules for cards and requests may differ from this one's.
+pub fn other_build(paths: &Paths) -> bool {
+    let started_with = fs::read_to_string(run_dir(paths).join("serves"));
+    running(paths).is_some() && started_with.is_ok_and(|s| serving().is_ok_and(|mine| mine != s))
+}
+
 /// Starts the tunnel unless it runs already, and waits until OpenAI has accepted the key.
 pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     launch(paths, mock, 0)
@@ -534,7 +540,7 @@ pub fn status(paths: &Paths) -> Value {
         "key_store": store, "key_limits": store.map(KeyStore::limits),
         "configured": configured(paths), "running": pid.is_some(), "pid": pid.map(Pid::as_raw_nonzero),
         "live": pid.is_some() && healthy(paths, "/healthz"), "ready": pid.is_some() && !stalled && healthy(paths, "/readyz"),
-        "stalled": stalled, "polled_at": pid.and_then(|_| polled_at(paths)), "openai_answers": pid.map(|_| answers(paths)), "log": run_dir(paths).join("client.log"),
+        "other_build": other_build(paths), "stalled": stalled, "polled_at": pid.and_then(|_| polled_at(paths)), "openai_answers": pid.map(|_| answers(paths)), "log": run_dir(paths).join("client.log"),
         "note": "ready chỉ nói tunnel-client hoạt động. Bằng chứng ChatGPT gọi tới là lượt thật, xem ntl modes",
     })
 }

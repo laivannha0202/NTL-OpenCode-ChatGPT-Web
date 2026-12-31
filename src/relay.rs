@@ -30,9 +30,9 @@ const SETTLES_S: u64 = 25;
 /// A card in charge asks every few seconds. After this long another one of the same chat steps in.
 const QUIET_S: u64 = 10;
 const SPARE_CARDS: usize = 8;
-/// How long the card of another chat has to take a request that waits for a chat of its own. After that the user is
-/// asked to pair one.
-const CARRY_S: u64 = 15;
+/// How long the card of another chat has to take a request that waits for a chat of its own, and how long ago it may have
+/// been heard. After a tunnel was replaced, cards took up to 18 seconds to ask again. Then the user is asked to pair one.
+const CARRY_S: u64 = 40;
 pub const TURN_TTL_S: u64 = 1500;
 /// ChatGPT calling tools for a turn is progress, and keeps it open this much longer, up to `TURN_MAX_S` in all.
 const ACTIVE_S: u64 = 900;
@@ -431,9 +431,10 @@ pub fn latest(paths: &Paths, workspace_id: &str, session: &str) -> Option<Link> 
     [WebMode::Auto, WebMode::Think].into_iter().filter_map(mine).max_by_key(Link::seen_at)
 }
 
-/// Whether any project has a request under way.
+/// Whether any project has a request under way that somebody still waits for. One whose OpenCode was killed holds up
+/// nothing, least of all the change to a new version.
 pub fn any_busy(paths: &Paths) -> bool {
-    all(paths).iter().any(busy)
+    all(paths).iter().any(|l| busy(l) && orphan(paths, l).is_none())
 }
 
 /// The code of a link that wants a window, for the one process that is to open it.
@@ -458,7 +459,7 @@ const CARRIED: &str = "pair:";
 /// An idle Auto chat whose host lets an app begin another one. Auto, so that whatever the site carries over from it is Auto
 /// as well: no app can turn Think on, or tell whether it is.
 fn may_carry(link: &Link) -> bool {
-    let card = link.card.as_ref().is_some_and(|c| c.begins_chats && now() < c.seen_at + QUIET_S);
+    let card = link.card.as_ref().is_some_and(|c| c.begins_chats && now() < c.seen_at + CARRY_S);
     card && link.mode == WebMode::Auto && !busy(link) && !link.chat_may_be_busy()
 }
 

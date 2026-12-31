@@ -382,6 +382,11 @@ impl Host {
                  (REMOTE_CANCEL_UNKNOWN). Bấm Dừng trên web nếu cần, rồi bấm nút trong thẻ NTL. Yêu cầu này sẽ được gửi sau đó.",
             );
         }
+        if tunnel::other_build(&self.paths) {
+            reply.note(
+                "TUNNEL ĐANG CHẠY BẢN NTL KHÁC, vì một phiên khác còn dùng nó. Phần mới có thể chưa có tác dụng. Xong phiên kia, chạy: ntl tunnel start",
+            );
+        }
         if !turn.files.is_empty() {
             let files = attach::listed(&turn.files);
             reply.note(&format!("TỆP GỬI KÈM, đúng thứ tự ChatGPT được báo:\n{files}"));

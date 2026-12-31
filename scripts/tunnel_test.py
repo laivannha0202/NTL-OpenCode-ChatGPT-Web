@@ -272,8 +272,20 @@ def managed(plane):
     ok(started.get("ready") is True, "ntl tunnel start: tunnel-client sẵn sàng", (started, (HOME / ".local/state/ntl/tunnel/client.log").read_text()))
     ok(ntl("tunnel", "start")["pid"] == started["pid"], "start lần hai không tạo tiến trình thứ hai")
     # Bản ntl khác để lại tunnel đang chạy: bản này không nói chuyện qua máy chủ cũ.
-    (HOME / ".local/state/ntl/tunnel/serves").write_text("ntl cũ")
+    # Một lượt còn mở giữ nó lại, nhưng chỉ khi OpenCode của lượt đó còn sống.
+    serves, link = HOME / ".local/state/ntl/tunnel/serves", HOME / ".local/state/ntl/relay" / ("d" * 16)
+    link.mkdir(parents=True)
+    turn = {"id": "t", "key": "k", "state": "QUEUED", "text": "x", "token_sha256": "", "task_id": "x", "deadline": int(time.time()) + 600, "answer": None, "answer_sha256": None}
+    (link / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": "d" * 16, "workspace_id": "w", "session": "s", "mode": "auto", "created_at": 1, "account_epoch": "", "code_sha256": "", "card": None, "turn": turn}))
+    import fcntl
+    with open(link / "host.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        serves.write_text("ntl cũ")
+        kept = ntl("tunnel", "start", "--mock")
+        ok(kept["pid"] == started["pid"] and kept["other_build"] is True, "đang có người chờ: giữ tunnel của bản kia, và nói rõ đó là bản khác", kept)
     old, started = started, ntl("tunnel", "start", "--mock")
+    shutil.rmtree(link)
+    ok(started["other_build"] is False, "lượt mồ côi không giữ bản cũ lại", started)
     ok(started["ready"] and started["pid"] != old["pid"] and not pathlib.Path(f"/proc/{old['pid']}").exists(), "tunnel của bản ntl khác được thay, không chạy song song", started)
     process = pathlib.Path(f"/proc/{started['pid']}")
     if os.environ.get("NTL_BENCH_OUT"):
