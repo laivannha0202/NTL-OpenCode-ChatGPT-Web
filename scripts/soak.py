@@ -92,7 +92,7 @@ class Session(threading.Thread):
 
     def gpt(self):
         """Thẻ và ChatGPT của phiên này. Thẻ hỏi, gửi tin, báo đã gửi; GPT làm rồi nộp, nộp lại nếu đường truyền mất."""
-        while not self.soak.over.is_set():
+        while not self.soak.closed.is_set():
             got = self.soak.server.call("relay_next", card=self.card)
             if got is None or "error" in got:
                 time.sleep(1)
@@ -153,7 +153,8 @@ class Soak:
         self.ntl, self.work = str(pathlib.Path(binary).resolve()), pathlib.Path(tempfile.mkdtemp(prefix="ntl-soak-"))
         self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.work / "home"), "LANG": "C.UTF-8"}
         (self.work / "home").mkdir()
-        self.over, self.lock, self.rows, self.faults, self.disturbed = threading.Event(), threading.Lock(), [], collections.Counter(), []
+        self.over, self.closed = threading.Event(), threading.Event()
+        self.lock, self.rows, self.faults, self.disturbed = threading.Lock(), [], collections.Counter(), []
         repos = []
         for n in range(projects):
             repo = self.work / f"du-an-{n}"
@@ -253,6 +254,8 @@ def main():
     soak.over.set()
     for session in soak.sessions:
         session.join(300)
+    # Các thẻ sống tới khi câu cuối cùng được trả lời.
+    soak.closed.set()
     calm = sorted(r["s"] for r in soak.rows if not r["fault"])
     at = lambda q: calm[min(len(calm) - 1, int(len(calm) * q))] if calm else None
     bad = [r for r in soak.rows if r["answers"] != 1 or r["foreign"] or r["messages"] != 1]
