@@ -385,6 +385,8 @@ impl Host {
             ));
         }
         let first = !link.has_card();
+        let mut stage = TurnState::Queued;
+        let mut opened = 0;
         let mut told = None;
         let mut queued = false;
         let mut reminded = false;
@@ -417,7 +419,10 @@ impl Host {
                     }
                     if let Some(result) = began.result(&store, &turn.task_id, &link.session) {
                         reply.text("\n\n");
-                        reply.note(&result);
+                        reply.note(&format!(
+                            "{result}\nThời gian: {} giây. Lượt ChatGPT đã dùng: 1",
+                            now().saturating_sub(turn.changed_at())
+                        ));
                     }
                     // Not worth failing an answer that is here already.
                     let _ = resume::remember(&self.paths, &link);
@@ -474,8 +479,19 @@ impl Host {
                     }
                 }
                 Some((TurnState::Sent | TurnState::Started, _)) => {
+                    let current = link.turn.as_ref().map_or(stage, |t| t.state);
                     if std::mem::take(&mut lost.told) {
                         reply.note("ĐÃ NỐI LẠI. Đoạn chat đã nhận yêu cầu.");
+                    } else if stage == TurnState::Queued {
+                        reply.note("ĐÃ GỬI: đoạn chat đã nhận yêu cầu.");
+                    }
+                    if current == TurnState::Started && stage != current {
+                        reply.note("CHATGPT ĐANG LÀM: đã gọi tool của ntl.");
+                    }
+                    stage = current;
+                    if let Some(t) = link.turn.as_ref().filter(|t| t.viewed.len() > opened) {
+                        opened = t.viewed.len();
+                        reply.note(&format!("ĐÃ MỞ TỆP: {opened}/{}", t.files.len()));
                     }
                     if let Ok(task) = store.load(&turn.task_id) {
                         for news in work.news(&task) {
@@ -827,7 +843,8 @@ impl Work {
         for run in task.runs.iter().rev() {
             if !seen.contains(&run.test_id.as_str()) {
                 seen.push(&run.test_id);
-                out.push(format!("Lần cuối, {}", test_line(&run.test_id, run.outcome, run.duration_ms)));
+                let code = run.exit_code.map_or_else(|| "không có".to_string(), |c| c.to_string());
+                out.push(format!("Lần cuối, {}, mã thoát {code}", test_line(&run.test_id, run.outcome, run.duration_ms)));
             }
         }
         let files: Vec<&str> = report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -835,7 +852,7 @@ impl Work {
             out.push("Không có tệp nào đổi.".into());
             return Some(out.join("\n"));
         }
-        out.push(format!("Tệp đã đổi: {}", files.join(", ")));
+        out.push(format!("Tệp đã đổi: {}. Vòng sửa: {}", files.join(", "), task.round.saturating_sub(self.round)));
         out.push(format!("Diff: {}", report["patch_file"].as_str().unwrap_or("")));
         out.push(match (report["patch_in"].as_str(), report["merge"].as_str()) {
             (Some("MAIN_TREE"), _) => "Bản vá: ĐÃ CÓ trong cây chính.".into(),

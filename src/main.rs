@@ -608,6 +608,27 @@ fn rpc(paths: &Paths) -> Value {
                 let Some(link) = link else { return err("STATE", "phiên này chưa ghép với đoạn chat nào") };
                 resume::keep_chat(paths, &link, &url).map(|()| json!({"mode": link.mode, "saved": true}))
             }
+            "files" => {
+                let Some(session) = session else {
+                    return err("STATE", "chưa có phiên OpenCode. Gửi một câu trước, hoặc dán ảnh thẳng vào ô nhập");
+                };
+                let text = p.text.trim();
+                let command = match text.split_once(char::is_whitespace).map_or((text, ""), |(a, b)| (a, b.trim())) {
+                    ("", _) => attach::Cmd::List,
+                    ("paste", "") => attach::Cmd::Paste,
+                    ("add", file) if !file.is_empty() => {
+                        attach::Cmd::Add { files: vec![PathBuf::from(file.trim_matches(['"', '\'']))] }
+                    }
+                    ("remove", id) if !id.is_empty() => attach::Cmd::Remove { id: id.into() },
+                    _ => {
+                        return err(
+                            "SCHEMA",
+                            "dùng: /ntl-files, /ntl-files add <tệp>, /ntl-files remove <id>, /ntl-files remove all",
+                        );
+                    }
+                };
+                attach::run(paths, &p.directory, session, command)
+            }
             "test" => store.test(None, None, session),
             "cancel" => store.cancel(None, session),
             "resume" => store.resume(None, p.flag, session),

@@ -949,7 +949,14 @@ pub fn listed(files: &[Value]) -> String {
             _ => "tệp chữ".into(),
         };
         let from = if f["from"] == "tray" { "từ khay" } else { "gửi trực tiếp" };
-        format!("{}. {} ({kind}, {}, {from})", i + 1, f["name"].as_str().unwrap_or(""), size(f["bytes"].as_u64().unwrap_or(0)))
+        let state = match f["state"].as_str() {
+            Some("SENDING") => ", ĐANG GỬI",
+            Some("UNCLEAR") => ", CHƯA RÕ đã gửi hay chưa: bỏ đi hoặc chọn lại",
+            _ => "",
+        };
+        let id = f["state"].as_str().and(f["id"].as_str()).map_or_else(String::new, |id| format!("  [{id}]"));
+        let (name, bytes) = (f["name"].as_str().unwrap_or(""), size(f["bytes"].as_u64().unwrap_or(0)));
+        format!("{}. {name} ({kind}, {bytes}, {from}{state}){id}", i + 1)
     };
     files.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
 }

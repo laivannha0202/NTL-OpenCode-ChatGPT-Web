@@ -181,8 +181,43 @@ function showApply(r: Result): string {
   ].join("\n")
 }
 
+interface Told {
+  state: string; answer: string | null; late: boolean | null; answers_this_request: boolean
+  shown_in_opencode_at: number | null; files: { name: string }[]; viewed: string[]
+}
+
+/** ChatGPT's words, kept apart from what ntl saw itself. */
+function words(turn: Told | null): string[] {
+  if (!turn) return []
+  const state: Record<string, string> = {
+    REPLY_MISSING: "THIẾU LỜI GPT. Việc trên máy vẫn đầy đủ ở dưới",
+    CANCELLED: "bạn đã hủy", EXPIRED: "hết thời gian chờ", DELIVERY_UNKNOWN: "chưa rõ đoạn chat đã nhận yêu cầu chưa, không tự gửi lại",
+  }
+  const about = turn.answers_this_request ? "Lời của ChatGPT cho yêu cầu này" : "Lời của ChatGPT cho một yêu cầu TRƯỚC ĐÓ"
+  return [
+    `Yêu cầu gần nhất: ${state[turn.state] ?? turn.state}`,
+    ...(turn.files.length ? [`Tệp gửi kèm: ${turn.files.length}, ChatGPT đã mở: ${turn.viewed.length}`] : []),
+    ...(turn.answer
+      ? [`${about}${turn.late ? ", nộp muộn" : ""}${turn.shown_in_opencode_at ? "" : ", CHƯA HIỆN trong phiên"} (ntl không kiểm chứng):`, turn.answer]
+      : ["Không có lời nào của ChatGPT được lưu."]),
+    "",
+    "Bằng chứng do ntl ghi trên máy:",
+  ]
+}
+
+const showFiles = (r: Result) =>
+  [
+    ...(r.added ? [`Đã thêm ${(r.added as string[]).length} phần.`] : []),
+    ...(typeof r.removed === "number" ? [`Đã bỏ ${r.removed} phần.`] : []),
+    r.preview ? `Đi cùng yêu cầu kế tiếp, theo thứ tự này, sau các tệp dán thẳng vào ô nhập:\n${r.preview}` : "Khay trống. Yêu cầu kế tiếp chỉ gửi tệp bạn dán thẳng vào ô nhập.",
+    "",
+    "Ảnh có thể chứa mật khẩu hay thông tin riêng. Xem lại trước khi gửi.",
+    "Dán ảnh từ clipboard: /ntl-paste. Bỏ: /ntl-files remove <id>, hoặc remove all. Tự hết hạn sau 1 giờ.",
+  ].join("\n")
+
 function showReport(r: Result): string {
   return [
+    ...words(r.turn as Told | null),
     `Task ${r.task_id}: ${r.status}. ${r.reason}`,
     ...tests("Trước", r.before),
     ...tests("Sau", r.after),
@@ -314,6 +349,8 @@ const plugin: Plugin.Definition = {
       add("ntl-take", "Đưa bản vá đã đạt test vào cây chính. Không ghi gì cho tới khi bạn nhắc lại hash. Thêm --prefer khi hai phiên sửa cùng tệp", "take", showTake, (t) => ({ text: t.replace(/--prefer/, "").trim(), flag: /--prefer/.test(t) }), 60),
       add("ntl-pair", "Đoạn chat cũ không còn: ghép đoạn chat mới ngay cho yêu cầu đang chờ", "pair", plain, undefined, 30),
       add("ntl-chat", "Nhớ địa chỉ đoạn chat của phiên này. Bỏ trống để lấy từ clipboard", "chat", plain, (text) => ({ text }), 30),
+      add("ntl-paste", "Đưa ảnh trong clipboard vào yêu cầu kế tiếp, khi terminal không dán được ảnh", "files", showFiles, () => ({ text: "paste" }), 60),
+      add("ntl-files", "Tệp sẽ đi cùng yêu cầu kế tiếp. Thêm: add <tệp>. Bỏ: remove <id> hoặc remove all", "files", showFiles, (text) => ({ text }), 60),
       add("ntl-cancel", "Hủy task ntl", "cancel", plain, undefined, 30),
       add("ntl-resume", "Tiếp tục task ntl. Thêm rollback để bỏ lần ghi dở", "resume", plain, (t) => ({ flag: t === "rollback" })),
       add("ntl-doctor", "Kiểm tra môi trường. Thêm live để kiểm tra tunnel", "doctor", showDoctor, (t) => ({ flag: t === "live" }), 60),
