@@ -158,13 +158,8 @@ mod tests {
 ";
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .output()
-        .unwrap();
+    let out =
+        Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
@@ -310,7 +305,10 @@ fn a_workspace_is_clean_guarded_and_judged() {
         root,
         &second,
         1,
-        &[("src/patch.rs", "@@ -11,3 +11,2 @@\n         assert_eq!(double(2), 4);\n-        assert_eq!(double(0), 0);\n     }\n")],
+        &[(
+            "src/patch.rs",
+            "@@ -11,3 +11,2 @@\n         assert_eq!(double(2), 4);\n-        assert_eq!(double(0), 0);\n     }\n",
+        )],
     );
     assert_eq!(weak.json["status"], "DONE", "{}", weak.json);
     let judged = ntl(&env, &["--root", root, "improve", "check", second["task_id"].as_str().unwrap()]).json;

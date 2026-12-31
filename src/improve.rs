@@ -557,9 +557,20 @@ fn sweep(root: &Path, dir: &Path, dropped: &mut Vec<Value>, kept: &mut Vec<Strin
     Ok(())
 }
 
-/// Dependencies as plain directories, shared by every copy with the same lock file. Returns the Cargo source
-/// configuration that points at them, and the directory if there is one.
-fn vendor(paths: &Paths, cargo: &Path, copy: &Path) -> Res<(String, Option<PathBuf>)> {
+/// How the sandbox, which has no network, gets the dependencies.
+struct Deps {
+    /// The copy's `.cargo/config.toml`.
+    config: String,
+    /// The one directory of dependencies the sandbox must see; none when the crate has none.
+    bind: Option<PathBuf>,
+    /// Set when the dependencies stay in Cargo's own download cache.
+    cargo_home: Option<PathBuf>,
+}
+
+/// Plain directories shared by every copy with the same lock file. `cargo vendor` wants the crates of every platform,
+/// which a machine that only ever built for itself lacks. The sandbox then reads Cargo's download cache instead: only
+/// `registry`, never the rest of CARGO_HOME, where credentials live.
+fn dependencies(paths: &Paths, cargo: &Path, copy: &Path) -> Res<Deps> {
     let lock = fs::read(copy.join("Cargo.lock"))
         .or_else(|_| err("CONFIG", "repo nguồn cần có Cargo.lock đã commit và không bị loại"))?;
     let base = paths.cache.join("vendor");
@@ -567,23 +578,32 @@ fn vendor(paths: &Paths, cargo: &Path, copy: &Path) -> Res<(String, Option<PathB
     private_dir(&base)?;
     let id = sha256(&lock)[..16].to_string();
     let (dir, config) = (base.join(&id), base.join(format!("{id}.toml")));
+    let offline = |sources: String| format!("{sources}\n[net]\noffline = true\n");
+    let vendored = |text: String| Deps { config: offline(text), bind: dir.is_dir().then(|| dir.clone()), cargo_home: None };
     if let Ok(text) = fs::read_to_string(&config) {
-        return Ok((text, dir.is_dir().then_some(dir)));
+        return Ok(vendored(text));
     }
     let part = base.join(format!("{id}.part"));
     let _ = fs::remove_dir_all(&part);
     let _ = fs::remove_dir_all(&dir);
-    let text = output(
-        Command::new(cargo).args(["vendor", "--locked", "--offline"]).arg(&part).current_dir(copy),
-        "cargo vendor --locked --offline (hãy chạy cargo fetch --locked trong repo nguồn một lần rồi thử lại)",
-    )?;
+    let mut command = Command::new(cargo);
+    command.args(["vendor", "--locked", "--offline"]).arg(&part).current_dir(copy);
+    let Ok(text) = output(&mut command, "cargo vendor") else {
+        let _ = fs::remove_dir_all(&part);
+        let home = std::env::var_os("CARGO_HOME").map_or_else(|| paths.home.join(".cargo"), PathBuf::from);
+        let registry = home.join("registry");
+        if !registry.is_dir() {
+            return err("CONFIG", "chưa có thư viện nào được tải. Chạy cargo fetch --locked trong repo nguồn rồi thử lại");
+        }
+        return Ok(Deps { config: offline(String::new()), bind: Some(registry), cargo_home: Some(home) });
+    };
     let text = text.replace(&*part.to_string_lossy(), &dir.to_string_lossy());
     // With no dependencies Cargo makes no directory and prints nothing.
     if part.is_dir() {
         fs::rename(&part, &dir).map_err(io(dir.display()))?;
     }
     atomic_write(&config, text.as_bytes(), 0o600)?;
-    Ok((text, dir.is_dir().then_some(dir)))
+    Ok(vendored(text))
 }
 
 fn workspace(paths: &Paths, repo: &Path, dir: &Path) -> Res<Value> {
@@ -630,12 +650,11 @@ fn build(paths: &Paths, repo: &Path, target: &Path, warm: &Path, source_commit: 
     if !cargo.is_file() {
         return err("CONFIG", format!("không thấy cargo trong toolchain {}", sysroot.display()));
     }
-    let (mut config, vendored) = vendor(paths, &cargo, target)?;
-    config.push_str("\n[net]\noffline = true\n");
+    let deps = dependencies(paths, &cargo, target)?;
     private_dir(&target.join(".cargo"))?;
     // The older name wins over config.toml, so one from the source must not stay.
     let _ = fs::remove_file(target.join(".cargo/config"));
-    atomic_write(&target.join(".cargo/config.toml"), config.as_bytes(), 0o644)?;
+    atomic_write(&target.join(".cargo/config.toml"), deps.config.as_bytes(), 0o644)?;
 
     git(target, &["init", "-q", "-b", "main"])?;
     git(target, &["add", "-Af"])?;
@@ -644,7 +663,7 @@ fn build(paths: &Paths, repo: &Path, target: &Path, warm: &Path, source_commit: 
     let base_sha = git_text(target, &["rev-parse", "HEAD"])?;
 
     // /usr is in every sandbox already.
-    let ro_binds: Vec<PathBuf> = std::iter::once(sysroot).filter(|s| !s.starts_with("/usr")).chain(vendored.clone()).collect();
+    let ro_binds: Vec<PathBuf> = std::iter::once(sysroot).filter(|s| !s.starts_with("/usr")).chain(deps.bind.clone()).collect();
     let spec = |id: &str, argv: &[&str], warm: Option<PathBuf>| TestSpec {
         id: id.into(),
         argv: argv.iter().map(|a| a.to_string()).collect(),
@@ -654,7 +673,9 @@ fn build(paths: &Paths, repo: &Path, target: &Path, warm: &Path, source_commit: 
     };
     let cargo = cargo.to_string_lossy().into_owned();
     let unit = ["test", "--offline", "--locked", "--bin", "ntl"];
-    let unit: Vec<&str> = std::iter::once(cargo.as_str()).chain(unit).collect();
+    let env = deps.cargo_home.as_ref().map(|home| format!("CARGO_HOME={}", home.display()));
+    let env = env.iter().flat_map(|home| ["/usr/bin/env", home]);
+    let unit: Vec<&str> = env.chain([cargo.as_str()]).chain(unit).collect();
     let unit = spec("unit", &unit, Some(warm.to_path_buf()));
 
     let _ = fs::remove_dir_all(warm);
@@ -671,7 +692,13 @@ fn build(paths: &Paths, repo: &Path, target: &Path, warm: &Path, source_commit: 
     let _ = fs::remove_dir_all(&scratch);
     let built = built?;
     if built.outcome != Outcome::Passed {
-        return err("TEST_FAILED", format!("bản sao không build được trong sandbox:\n{}", clip(&built.output, 2000)));
+        return err(
+            "TEST_FAILED",
+            format!(
+                "bản sao không build được trong sandbox (thiếu thư viện thì chạy cargo fetch --locked trong repo nguồn):\n{}",
+                clip(&built.output, 2000)
+            ),
+        );
     }
 
     let mut project = Project::new(target.to_path_buf());
@@ -687,7 +714,7 @@ fn build(paths: &Paths, repo: &Path, target: &Path, warm: &Path, source_commit: 
     Ok(json!({
         "workspace": target, "workspace_id": project.workspace_id, "source_commit": marker.source_commit,
         "base_sha": marker.base_sha, "files": files.len(), "dropped": dropped, "tests": ["unit", "fmt"],
-        "protected": project.protected, "vendor": vendored, "warm_build_ms": built.duration_ms,
+        "protected": project.protected, "vendor": deps.cargo_home.is_none().then_some(deps.bind).flatten(), "warm_build_ms": built.duration_ms,
         "next": format!("cd {} && ntl go (hoặc ntl pack \"yêu cầu\"); xong task thì ntl improve check <task>", target.display()),
     }))
 }
