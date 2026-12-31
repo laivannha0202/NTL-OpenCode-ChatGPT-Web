@@ -300,22 +300,25 @@ def together(*jobs):
 
 
 def two(live, results):
+    keep = STATE / "second-session"
+    other = keep.read_text() if keep.exists() else None
+    mine = next((l for l in live.links() if l["mock"] is False and l["session"] != other), None)
+    if not mine:
+        raise Stop("chưa có phiên nào đã ghép, chạy ca code trước")
     # Hai phiên cần cây chính đã xanh. Bản vá của L4 vào repo mồi bằng ntl take, rồi script commit.
-    if live.call("report").get("can_take"):
-        taken = live.call("take", "--yes")
+    task = mine["last_turn"]["task_id"]
+    if live.call("report", "--task", task).get("can_take"):
+        taken = live.call("take", "--task", task, "--yes")
         git = ["git", "-C", live.repo, "-c", "user.name=ntl", "-c", "user.email=ntl@localhost"]
         subprocess.run([*git, "commit", "-qam", "bản vá L4"], check=True)
-        results.add("L4-take", taken["taken"], files=taken["files"])
-    keep = STATE / "second-session"
-    first = Tui(live)
-    second = Tui(live, "--session", keep.read_text()) if keep.exists() else Tui(live, "--new")
-    if keep.exists():
-        second.session = keep.read_text()
-    second.known.discard(second.session)
+        results.add("L4-take", taken.get("taken") is True, taken.get("message", ""), files=taken.get("files"))
+    first = Tui(live, "--session", mine["session"])
+    second = Tui(live, "--session", other) if other else Tui(live, "--new")
+    second.session, first.session = other, mine["session"]
+    # Mỗi terminal chỉ được nhìn phiên của chính nó.
+    new = second.link
+    second.link = lambda: new() if second.session else next((l for l in live.links() if l["session"] not in second.known), None)
     try:
-        pick = lambda tui: [l for l in live.links() if l["session"] != second.session] if tui is first else [l for l in live.links() if l["session"] == second.session or (not second.session and l["session"] not in second.known)]
-        for tui in (first, second):
-            tui.link = lambda tui=tui: max(pick(tui), key=lambda l: ((l["last_turn"] or {}).get("trail") or [[0, 0]])[0][1], default=None)
         change = lambda word: f"Trong kho/gia.py, đổi docstring ở đầu tệp thành đúng: Giá và giảm giá, bản {word}. Không đổi gì khác. Chạy test rồi trả lời ngắn."
         (a, _, seen_a), (b, _, seen_b) = together((first.ask, change("MỘT")), (second.ask, change("HAI")))
         keep.write_text(second.session)

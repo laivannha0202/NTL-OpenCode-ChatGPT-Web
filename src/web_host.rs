@@ -551,7 +551,6 @@ struct Lost {
     recovery: Option<(String, u64)>,
     look: bool,
     code: bool,
-    asked_pair: bool,
     /// Said that the card took the request and went quiet.
     handed: bool,
 }
@@ -564,6 +563,11 @@ impl Lost {
         {
             self.recovery = Some((how.into(), at));
             out.push(match how {
+                // Asked for with /ntl-pair, by a user who knows that the old chat is gone.
+                "invite" if link.has_card() => {
+                    self.code = true;
+                    link.invite().map_or_else(String::new, |code| starter(link, code, 0, true))
+                }
                 "invite" => "ĐÃ MỞ cửa sổ ghép.".into(),
                 "chat" => "ĐANG NỐI LẠI: đã mở đoạn chat đã lưu của phiên này.".into(),
                 "wake" => {
@@ -593,12 +597,6 @@ impl Lost {
                      tới thẻ NTL ở cuối. ChatGPT chỉ chạy thẻ đang nhìn thấy. Đoạn chat đó không còn thì gõ /ntl-pair để ghép mới ngay.{save}"
                 )
             });
-        }
-        // Asked for with /ntl-pair, by a user who knows that the old chat is gone.
-        if let Some(code) = link.invite().filter(|_| link.opens_window() && !self.asked_pair) {
-            (self.asked_pair, self.code) = (true, true);
-            out.push(starter(link, code, 0, windows()));
-            return out;
         }
         if quiet >= REPAIR_S
             && !link.card_alive()

@@ -308,8 +308,6 @@ pub struct Recovery {
     /// The link this OpenCode was opened for, until its card is heard.
     first: Option<String>,
     lost: Option<Lost>,
-    /// The pairing code a window was opened for.
-    invited: Option<String>,
 }
 
 struct Lost {
@@ -330,7 +328,7 @@ enum Step {
 
 impl Recovery {
     pub fn new(workspace_id: String, first: Option<String>) -> Self {
-        Self { workspace_id, first, lost: None, invited: None }
+        Self { workspace_id, first, lost: None }
     }
 
     fn target(&mut self, paths: &Paths) -> Option<Link> {
@@ -343,19 +341,16 @@ impl Recovery {
         relay::waiting(paths, &self.workspace_id).into_iter().find(Link::silent)
     }
 
-    fn invite(&mut self, paths: &Paths) {
-        let asked = |l: &Link| l.invite().filter(|_| l.opens_window()).map(|code| (l.link_id.clone(), code.to_string()));
-        let Some((link_id, code)) = relay::waiting(paths, &self.workspace_id).iter().find_map(asked) else { return };
-        if self.invited.as_ref() == Some(&code) {
-            return;
+    fn invite(&self, paths: &Paths) {
+        for link in relay::waiting(paths, &self.workspace_id) {
+            let Ok(Some(code)) = relay::take_invitation(paths, &link.link_id) else { continue };
+            // With an address bar, because the user is to copy the chat's address from it.
+            let how = match open_chat(paths, &link.link_id, &invitation(&code), false) {
+                Ok(()) => "invite".into(),
+                Err(e) => format!("{FAILED}{}", e.message),
+            };
+            let _ = relay::recovering(paths, &link.link_id, &how);
         }
-        self.invited = Some(code.clone());
-        // With an address bar, because the user is to copy the chat's address from it.
-        let how = match open_chat(paths, &link_id, &invitation(&code), false) {
-            Ok(()) => "invite".into(),
-            Err(e) => format!("{FAILED}{}", e.message),
-        };
-        let _ = relay::recovering(paths, &link_id, &how);
     }
 
     pub fn tick(&mut self, paths: &Paths) {

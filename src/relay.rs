@@ -27,6 +27,8 @@ const CARD_SILENT_S: u64 = 90;
 /// With Think on, ChatGPT goes on writing for some seconds after it opened the card, and refuses a message meanwhile.
 /// Waiting here saves the user the click that a refusal costs.
 const THINK_SETTLES_S: u64 = 12;
+/// Auto once wrote for eight seconds, and refused a message meanwhile.
+const AUTO_SETTLES_S: u64 = 10;
 /// A card in charge asks every few seconds. After this long another one of the same chat steps in.
 const QUIET_S: u64 = 10;
 const SPARE_CARDS: usize = 8;
@@ -196,10 +198,6 @@ impl Link {
     /// The code nobody has used yet, unless it is too old.
     pub fn invite(&self) -> Option<&str> {
         self.invite.as_deref().filter(|_| self.code_at.is_some_and(|at| now() < at + TURN_TTL_S))
-    }
-
-    pub fn opens_window(&self) -> bool {
-        self.invite_window
     }
 
     /// The page that last asked said it is not in view.
@@ -376,6 +374,17 @@ pub fn latest(paths: &Paths, workspace_id: &str, session: &str) -> Option<Link> 
 /// Whether any project has a request under way.
 pub fn any_busy(paths: &Paths) -> bool {
     all(paths).iter().any(busy)
+}
+
+/// The code of a link that wants a window, for the one process that is to open it.
+pub fn take_invitation(paths: &Paths, link_id: &str) -> Res<Option<String>> {
+    if !load(paths, link_id).is_some_and(|l| l.invite_window) {
+        return Ok(None);
+    }
+    update(paths, link_id, |link| {
+        let wanted = std::mem::take(&mut link.invite_window);
+        Ok((wanted, link.invite().filter(|_| wanted).map(str::to_string)))
+    })
 }
 
 /// The user knows that the chat of this session is gone: a new code, and a window for it, at once. Only for a request
@@ -642,8 +651,8 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
                 let card = link.card.as_mut().expect("in charge");
                 card.seen_at = now();
                 card.hidden = asker.hidden;
-                let settles = !card.mock && now() < card.opened_at + THINK_SETTLES_S;
-                let settling = link.mode == WebMode::Think && settles;
+                let settles = if link.mode == WebMode::Think { THINK_SETTLES_S } else { AUTO_SETTLES_S };
+                let settling = !card.mock && now() < card.opened_at + settles;
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
                 }

@@ -1142,7 +1142,10 @@ impl Store<'_> {
         let changed = git_text(&task.worktree, &["diff", "--name-only", &task.base_sha, "--"])?;
         let empty = sha256(b"");
         let conflicts = self.conflicts(&task, &changed.lines().collect::<Vec<_>>())?;
-        let tested = matches!(task.status, Status::Done) || self.project.tests.is_empty();
+        // By the evidence for this very diff, whatever later talk about it did to the task's status.
+        let tree = sha256(diff.as_bytes());
+        let latest = |id: &str| task.runs.iter().rev().find(|r| r.test_id == id && r.tree == tree);
+        let tested = self.project.tests.iter().all(|t| latest(&t.id).is_some_and(|r| r.outcome == Outcome::Passed));
         let applied = !changed.is_empty() && self.in_main_tree(&task, &changed);
         let merge = (conflicts.is_empty() && !applied)
             .then(|| format!("git -C {} apply {}", self.project.root.display(), path.display()));
@@ -1156,7 +1159,7 @@ impl Store<'_> {
             "rounds": task.round, "user_pastes": task.user_pastes, "changed_files": changed.lines().collect::<Vec<_>>(),
             "before": task.runs.iter().filter(|r| r.tree == empty).map(brief).collect::<Vec<_>>(),
             "after": task.runs.iter().filter(|r| r.tree != empty).map(brief).collect::<Vec<_>>(),
-            "diff_sha256": sha256(diff.as_bytes()), "can_take": merge.is_some() && tested && !changed.is_empty() && !task.status.active(),
+            "diff_sha256": sha256(diff.as_bytes()), "tested": tested, "can_take": merge.is_some() && tested && !changed.is_empty() && !task.status.active(),
             "diff": diff, "patch_file": path, "merge": merge,
         }))
     }
@@ -1199,7 +1202,7 @@ impl Store<'_> {
                 format!("chưa ghi gì, các bản còn nguyên: {}. Xem diff bằng ntl report{choose}", what.join(", ")),
             );
         }
-        if !matches!(task.status, Status::Done) && !(self.project.tests.is_empty() && !task.status.active()) {
+        if report["tested"] != true || task.status.active() {
             return err(
                 "STATE",
                 format!("task đang ở {:?}: {}. Chỉ đưa vào khi mọi test đã đạt trên diff cuối", task.status, task.reason),
