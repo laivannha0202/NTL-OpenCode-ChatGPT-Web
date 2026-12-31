@@ -1,12 +1,12 @@
 //! Runs one allowlisted argv inside bubblewrap: no network, no home, no secrets, bounded resources.
 use crate::config::{Paths, TestSpec};
 use crate::policy;
-use crate::util::{Res, clip, err, io, sha256};
+use crate::util::{Res, clip, err, io, private_dir, sha256};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -50,7 +50,7 @@ fn cgroup_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn check_binds(paths: &Paths, binds: &[std::path::PathBuf]) -> Res<()> {
+fn check_binds<'a>(paths: &Paths, binds: impl Iterator<Item = &'a PathBuf>) -> Res<()> {
     for bind in binds {
         let real = std::fs::canonicalize(bind).map_err(io(bind.display()))?;
         let private = [&paths.config, &paths.state, &paths.opencode, &paths.home.join(".ssh"), &paths.home.join(".gnupg")];
@@ -70,7 +70,50 @@ pub fn run(
     limit: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> Res<TestRun> {
-    check_binds(paths, &spec.ro_binds)?;
+    let Some(warm) = &spec.warm else { return sandboxed(paths, spec, work, None, tree, limit, cancelled) };
+    check_binds(paths, std::iter::once(warm))?;
+    // Copied before the clock of the test starts, and thrown away with whatever the test did to it.
+    let mut name = work.file_name().unwrap_or_default().to_os_string();
+    name.push("-cache");
+    let cache = work.with_file_name(name);
+    let _ = std::fs::remove_dir_all(&cache);
+    private_dir(&cache)?;
+    let copied = Command::new("cp")
+        .args(["-a", "--reflink=auto", "--"])
+        .arg(warm.join("."))
+        .arg(&cache)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(io("cp"))
+        .and_then(|out| {
+            if out.status.success() {
+                Ok(())
+            } else {
+                err("IO", format!("không chép được cache {}: {}", warm.display(), String::from_utf8_lossy(&out.stderr).trim()))
+            }
+        });
+    let result = copied.and_then(|()| sandboxed(paths, spec, work, Some(&cache), tree, limit, cancelled));
+    let _ = std::fs::remove_dir_all(&cache);
+    result
+}
+
+/// Fill `spec.warm` itself by running the spec with it writable. Only for building a cache from code ntl just copied.
+pub fn fill(paths: &Paths, spec: &TestSpec, work: &Path) -> Res<TestRun> {
+    check_binds(paths, spec.warm.iter())?;
+    let limit = Duration::from_secs(spec.timeout_s);
+    sandboxed(paths, spec, work, spec.warm.as_deref(), "", limit, &|| false)
+}
+
+fn sandboxed(
+    paths: &Paths,
+    spec: &TestSpec,
+    work: &Path,
+    cache: Option<&Path>,
+    tree: &str,
+    limit: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Res<TestRun> {
+    check_binds(paths, spec.ro_binds.iter())?;
     if !Path::new("/usr/bin/bwrap").exists() {
         return err("NO_SANDBOX", "thiếu bubblewrap, không chạy mã của repo ngoài sandbox");
     }
@@ -106,6 +149,9 @@ pub fn run(
     }
     path.push_str("/usr/bin:/bin");
     cmd.arg("--bind").arg(work).args(["/work", "--chdir", "/work"]);
+    if let Some(cache) = cache {
+        cmd.arg("--bind").arg(cache).args(["/cache", "--setenv", "CARGO_TARGET_DIR", "/cache/target"]);
+    }
     for (k, v) in
         [("PATH", path.as_str()), ("HOME", "/tmp/home"), ("LANG", "C.UTF-8"), ("CI", "1"), ("PYTHONDONTWRITEBYTECODE", "1")]
     {
