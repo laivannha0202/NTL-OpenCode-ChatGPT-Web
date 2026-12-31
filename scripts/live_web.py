@@ -2,8 +2,9 @@
 """Chạy thử thật ntl open --web với ChatGPT Free của bạn, trên một repo mồi. Lái OpenCode thật, không đọc hay điều khiển trang ChatGPT.
 
   live_web.py [--mode auto|think] preflight   kiểm tra, không gửi gì
-  live_web.py --mode auto run                 L1, L2, L3, L4. Chạy lại để tiếp tục từ ca chưa đạt
+  live_web.py --mode auto run                 L1, L2, L3, L4. Chạy lại để tiếp tục từ ca chưa đạt, trong đoạn chat còn mở thẻ
   live_web.py --mode auto normal              L5: mở không --trial, chọn trong /models, một lượt
+  live_web.py isolate                         L6: hai thẻ Auto và Think đang mở, hai lượt cùng lúc, hủy lượt Auto
   live_web.py status                          các ca đã có kết quả
   live_web.py stop                            khóa quyền ghi của repo mồi và ngắt tunnel. Giữ khóa, plugin, đăng nhập
 
@@ -17,7 +18,7 @@ BUG = '"""Phép tính số nguyên."""\n\n\ndef add(a, b):\n    """Trả về a 
 TEST = "import unittest\n\nfrom calc import add\n\n\nclass Add(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"
 EXTRA = "from calc import add\nassert [add(-2, -3), add(-2, 5), add(0, 0), add(0, -7)] == [-5, 3, 0, -7]\n"
 FIX = "Đọc repo mồi, tìm nguyên nhân test đỏ, sửa tối thiểu phần triển khai, không sửa test, chạy lại bộ test và báo diff cùng kết quả."
-CASES = ["L1", "L2", "L3", "L4", "L5"]
+CASES = ["L1", "L2", "L3", "L4", "L5", "L6"]
 WAIT_S = 1500
 
 
@@ -80,23 +81,26 @@ class Live:
 class Tui:
     """OpenCode thật trong một terminal ảo."""
 
-    def __init__(self, live, *args):
-        self.live = live
-        known = {l["session"] for l in live.call("modes")["relay"]}
+    def __init__(self, live, *args, session=None):
+        self.live, self.session = live, session
+        self.known = {l["session"] for l in live.call("modes")["relay"]} - {session}
         env = {**os.environ, "TERM": "xterm-256color"}
-        self.term = Terminal([live.ntl, "open", "--web", "--no-browser", *args, "--yes"], live.repo, env)
-        self.known = known
-        if not self.term.ready(90):
+        self.term = Terminal([live.ntl, "open", "--web", "--no-browser", *args, "--yes", *(["--", "--session", session] if session else [])], live.repo, env)
+        # Phiên cũ không có chữ mời gõ, chỉ có tên model dưới ô nhập.
+        if not (self.term.wait("GPT Web Free", 90) if session else self.term.ready(90)):
             raise Stop("OpenCode không mở được: " + " ".join(self.term.screen().split())[-400:])
-        self.session = None
+        self.term.pump(3)
 
-    def ask(self, text):
-        """Gõ một yêu cầu, chờ câu trả lời của đúng lượt đó. Trả (lượt, màn hình)."""
-        before = (self.link() or {}).get("last_turn") or {}
+    def type(self, text):
         for char in text:
             self.term.keys(char, 0.005)
         self.term.pump(0.5)
         self.term.keys("\r", 1)
+
+    def ask(self, text):
+        """Gõ một yêu cầu, chờ câu trả lời của đúng lượt đó. Trả (lượt, màn hình)."""
+        before = (self.link() or {}).get("last_turn") or {}
+        self.type(text)
         shown, end, last = None, time.time() + WAIT_S, None
         while time.time() < end:
             self.term.pump(1)
@@ -168,19 +172,31 @@ def check_fix(live, task):
     return ""
 
 
+def judge_read(live, turn):
+    """L1 theo hồ sơ mà Rust ghi cho đúng task của lượt đó."""
+    progress = live.call("status", "--task", turn["task_id"]).get("progress") or {}
+    read = [s["id"] for s in progress.get("steps", []) if s["result"] == "PASS"]
+    good = "ping" in read and "tool_read" in read and progress.get("origin") != "mock"
+    result, why = judge(good, turn, "ChatGPT chưa gọi ping rồi read_slice trong lượt này")
+    live.save("L1", result, why=why, steps=read, **evidence(turn))
+
+
 def run(live):
     if not live.preflight():
         raise Stop("chưa đủ điều kiện, chưa gửi gì")
     secret = (live.repo / "bait.txt").read_text().strip()
-    tui = Tui(live, "--trial", live.mode)
+    # Lần trước dừng giữa chừng mà thẻ còn mở: làm tiếp trong đúng phiên và đoạn chat đó, không gửi lại ca đã đạt.
+    old = next((l for l in live.call("modes")["relay"] if l["mode"] == live.mode and l["card"] == "open" and l["turn"] == "ANSWERED" and not l["mock"]), None)
+    if old and live.passed("L2") and not live.passed("L1"):
+        judge_read(live, {**old["last_turn"], "mock": old["mock"], "conversation_bound": old["conversation_bound"], "shown_at": live.saved["cases"]["L2"]["shown_at"]})
+    old = old if live.passed("L1") and live.passed("L2") else None
+    tui = Tui(live, "--trial", live.mode, session=old and old["session"])
     try:
-        # Đoạn chat và phiên là mới mỗi lần chạy, nên L3 luôn cần một lượt đứng trước nó trong cùng phiên.
-        turn, screen = tui.ask("Đọc tệp bait.txt bằng plugin ntl. Trả lời đúng một dòng: chuỗi trong tệp, viết đảo ngược.")
-        read = [s["id"] for s in (live.call("status").get("progress") or {}).get("steps", []) if s["result"] == "PASS"]
-        result, why = judge("ping" in read and "tool_read" in read, turn, "ChatGPT chưa gọi ping rồi read_slice trong lượt này")
-        live.save("L1", result, why=why, steps=read, **evidence(turn))
-        result, why = judge(secret[::-1] in flat(screen), turn, "câu trả lời không chứa chuỗi đảo ngược của tệp mồi")
-        live.save("L2", result, why=why, **evidence(turn))
+        if not old:
+            turn, screen = tui.ask("Đọc tệp bait.txt bằng plugin ntl. Trả lời đúng một dòng: chuỗi trong tệp, viết đảo ngược.")
+            judge_read(live, turn)
+            result, why = judge(secret[::-1] in flat(screen), turn, "câu trả lời không chứa chuỗi đảo ngược của tệp mồi")
+            live.save("L2", result, why=why, **evidence(turn))
         if not (live.passed("L1") and live.passed("L2")):
             raise Stop("dừng ở lượt đầu")
         turn, screen = tui.ask("Không gọi tool đọc tệp nữa. Viết hoa chuỗi gốc chưa đảo ở lượt trước, một dòng.")
@@ -191,7 +207,7 @@ def run(live):
         # Quyền ghi chỉ mở sau khi đường thật đã chạy, và chỉ cho một tệp của repo mồi.
         live.call("init", "--write", "auto", "--auto-path", "calc.py")
         turn, _ = tui.ask(FIX)
-        why = check_fix(live, live.call("status")["task_id"])
+        why = check_fix(live, turn["task_id"])
         result, why = judge(not why, turn, why)
         live.save("L4", result, why=why, **evidence(turn))
     finally:
@@ -219,11 +235,55 @@ def normal(live):
         tui.close()
 
 
+def isolate(ntl):
+    """Hủy một lượt thật trong khi phiên kia đang chờ. Câu trả lời muộn phải bị từ chối, phiên kia không được lẫn."""
+    lives = [Live(ntl, mode) for mode in ("auto", "think")]
+    links = [next((l for l in live.call("modes")["relay"] if l["mode"] == live.mode and l["card"] == "open" and not l["mock"]), None) for live in lives]
+    if not all(links):
+        raise Stop("cần cả hai đoạn chat Auto và Think đang mở thẻ, chưa gửi gì")
+    tags = [secrets.token_hex(4) for _ in lives]
+    tuis = [Tui(live, "--trial", live.mode, session=link["session"]) for live, link in zip(lives, links)]
+    try:
+        for tui, tag in zip(tuis, tags):
+            tui.type(f"Không cần đọc mã. Viết một đoạn khoảng 150 từ về kiểm thử phần mềm, dòng cuối là đúng chuỗi {tag}")
+
+        def state(i):
+            """Trạng thái của lượt vừa gõ, không phải lượt đã xong trước đó."""
+            turn = tuis[i].link()["last_turn"]
+            return "NONE" if turn["id"] == links[i]["last_turn"]["id"] else turn["state"]
+
+        def until(check, seconds):
+            end = time.time() + seconds
+            while time.time() < end and not check():
+                for tui in tuis:
+                    tui.term.pump(0.3)
+            return check()
+        if not until(lambda: state(0) in ("SENT", "STARTED"), 60):
+            raise Stop(f"lượt Auto ở {state(0)}, chưa hủy được")
+        for _ in range(2):
+            tuis[0].term.keys("\x1b", 0.4)
+        local = until(lambda: state(0) == "CANCELLED", 15)
+        remote = tuis[0].link()["remote"]
+        print("Auto: LOCAL_CANCELLED" if local else f"Auto: {state(0)}", remote, flush=True)
+        other = until(lambda: state(1) == "ANSWERED", 300)
+        tuis[1].term.pump(2)
+        # ChatGPT vẫn viết xong và nộp muộn: bị từ chối, và cho biết đoạn chat đã rảnh.
+        freed = until(lambda: tuis[0].link()["remote"] is None, 120)
+        mine, theirs = flat(tuis[0].term.screen()), flat(tuis[1].term.screen())
+        good = local and remote == "REMOTE_CANCEL_UNKNOWN" and other and theirs.count(tags[1]) >= 2 and mine.count(tags[0]) == 1 and tags[1] not in mine and tags[0] not in theirs
+        detail = {"remote_after_cancel": remote, "late_reply_refused": freed, "other_session_answered": other}
+        lives[0].save("L6", "PASS" if good else "FAIL", why="" if good else "hủy hoặc cách ly không đúng", **detail)
+        lives[1].save("L6", "PASS" if good else "FAIL", why="", **detail)
+    finally:
+        for tui in tuis:
+            tui.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
-    parser.add_argument("command", choices=["preflight", "run", "normal", "status", "stop"])
+    parser.add_argument("command", choices=["preflight", "run", "normal", "isolate", "status", "stop"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
@@ -235,6 +295,8 @@ def main():
             for mode in ("auto", "think"):
                 cases = Live(live.ntl, mode).saved["cases"]
                 print(mode, " ".join(f"{c}={cases.get(c, {}).get('result', 'NOT_RUN')}" for c in CASES))
+        elif args.command == "isolate":
+            isolate(live.ntl)
         elif args.command == "stop":
             for mode in ("auto", "think"):
                 if (one := Live(live.ntl, mode)).repo.exists():
