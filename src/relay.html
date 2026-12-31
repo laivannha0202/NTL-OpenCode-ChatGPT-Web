@@ -28,12 +28,21 @@ const request = (method, params, seconds) => new Promise((resolve, reject) => {
   pending.set(id, { resolve, reject, timer })
   post({ id, method, params })
 })
-async function tool(name, args) {
-  const result = await request("tools/call", { name, arguments: { card, ...args } }, 130)
+// A machine that slept or lost its tunnel never answers. The server behind it stays quiet for two seconds at most, but
+// calls queue behind a running tool, so a report gets the tunnel's own limit.
+async function tool(name, args, seconds = 130) {
+  const result = await request("tools/call", { name, arguments: { card, ...args } }, seconds)
   if (result?.isError) throw Object.assign(new Error(result.structuredContent?.message ?? "tool lỗi"), { code: result.structuredContent?.error })
   return result.structuredContent
 }
-const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+// Ends early when the tab comes back to the front or the network returns.
+let wake = () => {}
+const pause = (ms) => new Promise((done) => {
+  wake = done
+  setTimeout(done, ms)
+})
+addEventListener("online", () => wake())
+document.addEventListener("visibilitychange", () => document.hidden || wake())
 const click = async (label) => {
   button.textContent = label
   button.hidden = false
@@ -81,12 +90,18 @@ async function deliver(turn) {
   }
 }
 
+// Names this load of the page and the last request that reached it. If an answer got lost on the way, ntl can tell that
+// this very page never had the request, and hand it over again. Any other page gets nothing twice.
+const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")
+let got = ""
+
 async function run() {
   if (running || !card) return
   running = true
   for (let failures = 0; ;) {
     try {
-      const turn = await tool("relay_next", {})
+      const turn = await tool("relay_next", { view, got }, 20)
+      if (turn.turn_id) got = turn.turn_id
       if (turn.stopped) {
         say("Đã hủy trên máy. ChatGPT có thể vẫn đang trả lời. Bấm Dừng trên web nếu cần.")
         await click("ChatGPT đã dừng, nhận yêu cầu mới")
@@ -100,20 +115,28 @@ async function run() {
     } catch (error) {
       if (lost(error)) return say(`Thẻ này đã đóng. ${error.message}`)
       failures++
-      say("Mất kết nối tới máy của bạn. Kiểm tra tunnel-client. Đang thử lại…")
-      await pause(Math.min(30000, 1000 * 2 ** failures))
+      say("Mất kết nối tới máy của bạn. Mở OpenCode bằng ntl open --web để tunnel tự nối lại. Đang thử lại…")
+      await pause(Math.min(15000, 1000 * 2 ** failures))
     }
   }
 }
 
+// ChatGPT gives `_meta` to the component only, never to the model. For a chat that is opened again it may come inside
+// the stored tool result instead of with the notification, or only be left in what this card saved itself.
 function opened(result) {
-  // ChatGPT gives `_meta` to the component only, never to the model.
-  const meta = result?._meta ?? window.openai?.toolResponseMetadata
-  if (!meta?.["ntl/card"]) return
-  card = meta["ntl/card"]
-  document.getElementById("mode").textContent = `${result?.structuredContent?.project ?? ""} · ${result?.structuredContent?.mode ?? ""}`
+  if (card) return
+  const stored = window.openai?.toolResponseMetadata, saved = window.openai?.widgetState?.privateContent
+  const secret = [result?._meta, stored, stored?._meta, stored?.mcp_tool_result?._meta, stored?.call_tool_result?._meta, saved]
+    .map((place) => place?.["ntl/card"]).find(Boolean)
+  if (!secret) return
+  card = secret
+  const about = result?.structuredContent ?? window.openai?.toolOutput ?? saved ?? {}
+  document.getElementById("mode").textContent = `${about.project ?? ""} · ${about.mode ?? ""}`
+  window.openai?.setWidgetState?.({ modelContent: null, privateContent: { "ntl/card": secret, project: about.project, mode: about.mode } })
   run()
 }
+addEventListener("openai:set_globals", () => opened())
+setTimeout(() => card || say("Thẻ này không nhận được mã của nó. Gõ yêu cầu ở OpenCode rồi dán dòng mới vào chính đoạn chat này."), 20000)
 
 addEventListener("message", ({ source, data }) => {
   if (source !== parent || data?.jsonrpc !== "2.0") return
@@ -135,6 +158,6 @@ await request("ui/initialize", {
 post({ method: "ui/notifications/initialized", params: {} })
 const size = () => post({ method: "ui/notifications/size-changed", params: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth } })
 new ResizeObserver(size).observe(document.body)
-if (window.openai?.toolResponseMetadata) opened({ structuredContent: window.openai.toolOutput, _meta: window.openai.toolResponseMetadata })
+opened()
 </script>
 </html>

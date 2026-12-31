@@ -78,6 +78,9 @@ pub struct Turn {
     /// Each state and when it began, in milliseconds.
     #[serde(default)]
     trail: Vec<(TurnState, u64)>,
+    /// The load of the card's page this turn was handed to.
+    #[serde(default)]
+    view: Option<String>,
 }
 
 impl Turn {
@@ -364,6 +367,7 @@ pub fn queue(paths: &Paths, link_id: &str, key: &str, task_id: &str, text: impl 
         answer: None,
         answer_sha256: None,
         trail: vec![],
+        view: None,
     };
     turn.enter(TurnState::Queued);
     update(paths, link_id, |link| {
@@ -430,8 +434,22 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
     Ok((link, format!("{id}.{secret}")))
 }
 
+/// What a card says about itself when it asks: which load of its page it is, and the last turn that reached it.
+#[derive(Debug, Default)]
+pub struct Asker {
+    pub view: Option<String>,
+    pub got: Option<String>,
+}
+
+impl Asker {
+    /// The page this turn was handed to says it never arrived, so it cannot have posted it.
+    fn missed(&self, turn: &Turn) -> bool {
+        self.view.is_some() && self.view == turn.view && self.got.as_ref() != Some(&turn.id)
+    }
+}
+
 /// The card's question: is there something to post? Answers at once if so, or if a turn is under way.
-pub fn next(paths: &Paths, card: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
+pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) -> Res<Value> {
     let (id, hash) = split(card)?;
     let end = Instant::now() + IDLE_WAIT;
     let mut first = true;
@@ -450,6 +468,10 @@ pub fn next(paths: &Paths, card: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
                 let found = match turn.state {
                     TurnState::Queued => {
                         turn.enter(TurnState::Delivered);
+                        turn.view = asker.view.clone();
+                        json!({"turn_id": turn.id, "text": turn.text})
+                    }
+                    TurnState::Delivered if asker.missed(turn) => {
                         json!({"turn_id": turn.id, "text": turn.text})
                     }
                     TurnState::NeedsClick => json!({"turn_id": turn.id, "text": turn.text, "click": true}),

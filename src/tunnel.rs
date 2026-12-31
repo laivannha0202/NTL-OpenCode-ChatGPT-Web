@@ -5,7 +5,7 @@
 use crate::capability::find_program;
 use crate::config::Paths;
 use crate::guard::{KEEP_ENV, KEEP_NETWORK_ENV};
-use crate::util::{Res, atomic_write, err, io, private_dir, sha256};
+use crate::util::{Res, atomic_write, err, io, now, private_dir, sha256};
 use rustix::process::{Pid, Signal, getuid, kill_process};
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const START_LIMIT: Duration = Duration::from_secs(40);
+/// OpenAI answers every poll within 35 s. After the machine slept, tunnel-client keeps polling on a connection that is
+/// gone, and never opens another.
+const STALLED_S: u64 = 100;
 /// tunnel-client binaries whose release checksum was checked by hand.
 const KNOWN: &[(&str, &str)] = &[("0.0.23", "6e70d8b256390aa4b7382a5a621eb48450e96606700c43e1afa438539c8dd906")];
 
@@ -158,6 +161,26 @@ fn answers(paths: &Paths) -> Vec<u16> {
     metrics.lines().filter(ours).filter_map(status).collect()
 }
 
+/// Runs, and has not heard from OpenAI for longer than a poll can take.
+fn stalled(paths: &Paths) -> bool {
+    let started = fs::metadata(run_dir(paths).join("pid")).ok().and_then(|m| u64::try_from(m.mtime()).ok());
+    let heard = polled_at(paths).max(started);
+    running(paths).is_some() && heard.is_some_and(|at| now() > at + STALLED_S)
+}
+
+/// Left by `stop`, so that nobody but the user turns the tunnel on again.
+fn stopped_path(paths: &Paths) -> PathBuf {
+    run_dir(paths).join("stopped")
+}
+
+/// Brings back a tunnel that died or went deaf while OpenCode is open. Returns whether it had to.
+pub fn revive(paths: &Paths) -> Res<bool> {
+    if !configured(paths) || stopped_path(paths).exists() || (running(paths).is_some() && !stalled(paths)) {
+        return Ok(false);
+    }
+    start(paths, false).map(|_| true)
+}
+
 fn refusal(status: Option<u16>) -> (&'static str, &'static str) {
     match status {
         Some(401) => ("BLOCKED", "khóa sai hoặc đã bị xóa (401). Tạo khóa mới rồi chạy lại ntl tunnel setup"),
@@ -175,6 +198,10 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     let lock =
         OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join("lock")).map_err(io("lock"))?;
     lock.lock().map_err(io("lock"))?;
+    let _ = fs::remove_file(stopped_path(paths));
+    if stalled(paths) {
+        end(paths)?;
+    }
     if running(paths).is_some() {
         return Ok(status(paths));
     }
@@ -228,7 +255,13 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
 
 /// ChatGPT cannot reach this machine after this.
 pub fn stop(paths: &Paths) -> Res<Value> {
-    let Some(pid) = running(paths) else { return Ok(json!({"running": false, "stopped": false})) };
+    private_dir(&run_dir(paths))?;
+    atomic_write(&stopped_path(paths), b"", 0o600)?;
+    Ok(json!({"running": false, "stopped": end(paths)?}))
+}
+
+fn end(paths: &Paths) -> Res<bool> {
+    let Some(pid) = running(paths) else { return Ok(false) };
     let kill = |signal| kill_process(pid, signal).map_err(|e| io("dừng tunnel")(e.into()));
     kill(Signal::TERM)?;
     let end = Instant::now() + Duration::from_secs(8);
@@ -240,15 +273,15 @@ pub fn stop(paths: &Paths) -> Res<Value> {
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = fs::remove_file(run_dir(paths).join("pid"));
-    Ok(json!({"running": false, "stopped": true}))
+    Ok(true)
 }
 
 pub fn status(paths: &Paths) -> Value {
-    let pid = running(paths);
+    let (pid, stalled) = (running(paths), stalled(paths));
     json!({
         "configured": configured(paths), "running": pid.is_some(), "pid": pid.map(Pid::as_raw_nonzero),
-        "live": pid.is_some() && healthy(paths, "/healthz"), "ready": pid.is_some() && healthy(paths, "/readyz"),
-        "polled_at": pid.and_then(|_| polled_at(paths)), "openai_answers": pid.map(|_| answers(paths)), "log": run_dir(paths).join("client.log"),
+        "live": pid.is_some() && healthy(paths, "/healthz"), "ready": pid.is_some() && !stalled && healthy(paths, "/readyz"),
+        "stalled": stalled, "polled_at": pid.and_then(|_| polled_at(paths)), "openai_answers": pid.map(|_| answers(paths)), "log": run_dir(paths).join("client.log"),
         "note": "ready chỉ nói tunnel-client hoạt động. Bằng chứng ChatGPT gọi tới là lượt thật, xem ntl modes",
     })
 }

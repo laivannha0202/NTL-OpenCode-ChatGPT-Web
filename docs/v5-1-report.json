@@ -29,10 +29,10 @@
     {
       "id": "P0-02",
       "title": "Tự gửi qua MCP App",
-      "symptom": "Thẻ coi mọi lỗi là bị từ chối và cho gửi lại, nên mất mạng có thể gửi trùng. Bấm Gửi mà lại bị từ chối thì thẻ treo.",
-      "cause": "`deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng.",
-      "changed": "`relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại.",
-      "tests": "`what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp",
+      "symptom": "Thẻ coi mọi lỗi là bị từ chối và cho gửi lại, nên mất mạng có thể gửi trùng. Bấm Gửi mà lại bị từ chối thì thẻ treo. Mở lại đoạn chat cũ thì thẻ đứng im. Sau khi máy ngủ, tunnel điếc mà vẫn báo ready.",
+      "cause": "`deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng. Thẻ chỉ tìm mã của nó ở lớp ngoài của `toolResponseMetadata`. tunnel-client giữ mãi kết nối đã chết.",
+      "changed": "`relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại. Thẻ tìm mã trong kết quả đã lưu và tự lưu lại, hỏi ngay khi tab hay mạng trở lại, xin lại yêu cầu mất trên đường về. `stalled`, `revive` trong `tunnel.rs`: phiên `ntl open --web` tự thay tunnel đã điếc.",
+      "tests": "`what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp, `a_request_lost_on_its_way_goes_again_only_to_the_page_that_missed_it`, `tunnel_test.py`: tunnel điếc, tunnel chết giữa phiên, người dùng tự ngắt",
       "evidence": "Auto: 3 lượt liên tiếp không bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, 3 lượt sau không phải bấm. Không lượt nào gửi trùng. Tin do thẻ gửi vẫn gọi được tool của plugin. Lý do từ chối lượt đầu chưa rõ, có thể do ChatGPT còn đang trả lời `open_relay`.",
       "evidence_kind": [
         "live_free",
@@ -184,11 +184,11 @@
   },
   "suites": {
     "opencode": 89,
-    "web_auto": 105,
-    "web_think": 105,
+    "web_auto": 110,
+    "web_think": 110,
     "browser": 11,
-    "tunnel": 36,
-    "cargo": 84
+    "tunnel": 41,
+    "cargo": 85
   },
   "performance": [
     "Trung vị / p95, mili giây, V5 build từ `aa527d2` và V5.1 đo lần lượt trên cùng máy. Số đủ: [v5-1-bench.json](v5-1-bench.json).",

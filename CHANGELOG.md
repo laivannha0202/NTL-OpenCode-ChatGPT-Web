@@ -10,6 +10,8 @@
 - Hủy đúng lúc đang ghi bản vá không còn bị bỏ qua. Thoát hay mất OpenCode giữa lượt cũng hủy lượt đó và dừng test.
 - Sau khi hủy, đoạn chat có thể còn bận không nhận yêu cầu mới cho tới khi bạn báo ChatGPT đã dừng.
 - `ntl tunnel start` chỉ báo xong khi OpenAI đã nhận khóa, và nói rõ lỗi 401, 403, 404. Hai khóa dán dính liền bị từ chối.
+- Mở lại đoạn chat cũ thì thẻ NTL tự nối lại. Trước đây nó đứng im. Cần bấm **Refresh** ở plugin sau khi nâng cấp.
+- Sau khi máy ngủ hoặc đổi mạng, `ntl open --web` tự thay tunnel không còn nghe được OpenAI. `ntl tunnel status` có `stalled`.
 - OpenCode không còn hiện bảng mức suy luận low, medium, high sau khi chọn GPT Web.
 
 ### Thêm

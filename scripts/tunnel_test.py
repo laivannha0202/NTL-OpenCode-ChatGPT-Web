@@ -4,7 +4,7 @@
 Chứng minh đường stdio, đường dẫn có dấu cách, mất kết quả sau khi ghi và chết giữa lúc test. Không chứng minh tunnel thật.
 Dùng: TUNNEL_CLIENT=/đường/dẫn/tunnel-client scripts/tunnel_test.py [ntl]
 """
-import hashlib, http.server, json, os, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import hashlib, http.server, json, os, pathlib, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 NTL = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE / "target/release/ntl").resolve())
@@ -209,6 +209,35 @@ def enter_key(plane, key):
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), shown
 
 
+def recovers(pid):
+    """Sau khi máy ngủ, tunnel-client vẫn sống và tự nhận ready nhưng không nghe được OpenAI nữa."""
+    os.kill(pid, signal.SIGSTOP)
+    marker = HOME / ".local/state/ntl/tunnel/pid"
+    old = time.time() - 300
+    os.utime(marker, (old, old))
+    state = ntl("tunnel", "status")
+    ok(state["running"] and state["stalled"] and not state["ready"], "tunnel im lặng quá lâu: status báo stalled, không báo ready", state)
+    state = ntl("tunnel", "start", "--mock")
+    ok(state.get("ready") and state["pid"] != pid and not state["stalled"], "start thay tunnel đã điếc bằng tiến trình mới", state)
+    opencode = pathlib.Path(shutil.which("opencode") or os.path.expanduser("~/.opencode/bin/opencode"))
+    if not opencode.exists():
+        print("SKIPPED chưa có OpenCode, bỏ phần tự nối lại")
+        return
+    from terminal import Terminal
+    term = Terminal([NTL, "open", "--web", "--no-browser", "--trial", "auto", "--yes"], REPO, {**ENV, "PATH": f"{opencode.parent}:{ENV['PATH']}", "TERM": "xterm-256color"})
+    try:
+        ok(term.ready(), "mở phiên --web", term.screen())
+        os.kill(state["pid"], signal.SIGKILL)
+        back = until(lambda: term.pump(0.2) or ((s := ntl("tunnel", "status"))["ready"] and s), 60)
+        ok(back and back["pid"] != state["pid"], "tunnel chết khi OpenCode đang mở: tự nối lại, không cần người dùng", back)
+        ntl("tunnel", "stop")
+        term.pump(25)
+        ok(ntl("tunnel", "status")["running"] is False, "người dùng tự ngắt: không ai bật lại")
+    finally:
+        term.close()
+    ntl("tunnel", "start", "--mock")
+
+
 def managed(plane):
     """ntl tunnel giữ khóa và chạy tunnel-client. tunnel-client đưa từng yêu cầu một, nên thẻ không được giữ đường lâu."""
     key = HOME / ".config/ntl/tunnel.key"
@@ -240,7 +269,7 @@ def managed(plane):
         tools = plane.answer(plane.send("tools/list"))["resp_json"]["result"]["tools"]
         hidden = [t["name"] for t in tools if t.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]]
         ok(len(tools) == 14 and hidden == ["relay_next", "relay_sent"], "serve --web qua tunnel: 14 tool, hai tool chỉ dành cho thẻ", tools)
-        card = plane.answer(plane.send("resources/read", {"uri": "ui://ntl/relay-2.html"}))["resp_json"]["result"]["contents"][0]
+        card = plane.answer(plane.send("resources/read", {"uri": "ui://ntl/relay-3.html"}))["resp_json"]["result"]["contents"][0]
         ok(card["mimeType"] == "text/html;profile=mcp-app" and card["_meta"]["ui"]["csp"]["connectDomains"] == [], "thẻ đi qua tunnel, không gọi địa chỉ ngoài", card)
 
         # Thẻ thật cần một liên kết. Tạo như ntl web-host làm: OpenCode gửi một yêu cầu.
@@ -260,6 +289,7 @@ def managed(plane):
         began = time.time()
         busy = plane.call("relay_next", card=opened["_meta"]["ntl/card"])
         ok(busy == {"turn_id": None, "busy": True} and time.time() - began < 1, "ChatGPT đang làm một lượt: thẻ được trả lời ngay", busy)
+        recovers(started["pid"])
         log = (HOME / ".local/state/ntl/tunnel/client.log").read_text()
         ok(KEY not in log and opened["_meta"]["ntl/card"] not in log, "log tunnel không có khóa hay mã của thẻ")
     finally:

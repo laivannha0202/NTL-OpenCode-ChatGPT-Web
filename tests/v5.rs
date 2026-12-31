@@ -160,7 +160,7 @@ fn the_shared_server_reaches_only_projects_with_a_link() {
     // The server of one project has neither the card nor its tools.
     let mut mcp = Mcp::start(&env);
     assert_eq!(mcp.call("open_relay", json!({"code": format!("{LINK}.code")})), Err("SCHEMA".into()));
-    assert!(mcp.request("resources/read", json!({"uri": "ui://ntl/relay-2.html"}))["error"].is_object());
+    assert!(mcp.request("resources/read", json!({"uri": "ui://ntl/relay-3.html"}))["error"].is_object());
     mcp.close();
 }
 

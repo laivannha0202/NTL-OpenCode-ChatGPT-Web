@@ -49,7 +49,7 @@ addEventListener("message", async ({ source, data }) => {
   else if (data.method === "ui/message") post("/message", data.params).then((result) => answer({ result }), (e) => answer({ error: { code: -32000, message: e.message } }))
 })
 f.sandbox = "allow-scripts allow-same-origin"
-f.src = "/card"
+f.src = "/card/" + id
 document.body.append(f)
 setInterval(async () => { if ((await post("/click", {})).click) f.contentDocument.getElementById("send").click() }, 200)
 </script>"""
@@ -101,6 +101,7 @@ class Chat:
         self.host, self.id = host, secrets.token_hex(4)
         self.opened = host.mcp.raw("open_relay", code=code)
         self.messages, self.refuse, self.click, self.hang = queue.Queue(), 0, False, False
+        self.saved, self.reopened, self.lose = None, None, False
         host.chats[self.id] = self
         self.page = None
 
@@ -124,7 +125,8 @@ class Chat:
 class Host:
     def __init__(self):
         self.mcp, self.chats = Mcp(), {}
-        self.card = self.mcp.ask("resources/read", {"uri": "ui://ntl/relay-2.html"})["contents"][0]
+        old, self.card = (self.mcp.ask("resources/read", {"uri": f"ui://ntl/relay-{n}.html"})["contents"][0] for n in (2, 3))
+        ok(old["text"] == self.card["text"], "đoạn chat ghép từ bản cũ vẫn mở được thẻ mới")
         host = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -137,14 +139,29 @@ class Host:
                 self.wfile.write(data)
 
             def do_GET(self):
-                self.send(host.card["text"] if self.path == "/card" else HOST, "text/html; charset=utf-8")
+                if not self.path.startswith("/card/"):
+                    return self.send(HOST, "text/html; charset=utf-8")
+                chat = host.chats[self.path.split("/")[2]]
+                kept = {"result": {"toolOutput": chat.opened["structuredContent"], "toolResponseMetadata": {"status": "completed", "mcp_tool_result": chat.opened}},
+                        "state": {"widgetState": chat.saved}}.get(chat.reopened)
+                script = f"<script>window.openai = {json.dumps(kept)}</script>" if kept else "<script>window.openai = {setWidgetState: (s) => fetch('/save/' + location.pathname.split('/')[2], {method: 'POST', body: JSON.stringify(s)})}</script>"
+                self.send(script + host.card["text"], "text/html; charset=utf-8")
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 _, action, chat = self.path.split("/")
                 chat = host.chats[chat]
                 if action == "result":
-                    self.send(json.dumps(chat.opened))
+                    # Mở lại đoạn chat cũ: tin báo không còn kèm phần chỉ thẻ thấy.
+                    self.send(json.dumps({k: v for k, v in chat.opened.items() if k != "_meta" or not chat.reopened}))
+                elif action == "save":
+                    chat.saved = body
+                    self.send("{}")
+                elif action == "tool" and chat.lose and body["name"] == "relay_next":
+                    # Lệnh tới máy, câu trả lời mất trên đường về, như khi máy ngủ.
+                    lost = host.mcp.ask("tools/call", body)
+                    chat.lose = not lost["structuredContent"].get("turn_id")
+                    self.send(json.dumps(lost) if chat.lose else "{}", code=200 if chat.lose else 503)
                 elif action == "tool":
                     self.send(json.dumps(host.mcp.ask("tools/call", body)))
                 elif action == "click":
@@ -247,8 +264,10 @@ def tui(host):
         ok(mcp.call("read_slice", task_token=task, path="calc.py")["error"] == "UNAUTHORIZED", "token của lượt đã xong bị thu hồi")
         ok(chat.messages.empty(), "đặt tên phiên không tốn lượt ChatGPT nào")
 
-        # Hỏi tiếp trong cùng đoạn chat, sau khi trình duyệt mở lại.
+        # Hỏi tiếp trong cùng đoạn chat, sau khi trình duyệt mở lại. ChatGPT để mã của thẻ trong kết quả đã lưu.
+        ok(chat.saved["privateContent"]["ntl/card"] == chat.opened["_meta"]["ntl/card"] and chat.saved["modelContent"] is None, "thẻ tự lưu mã vào phần model không thấy", chat.saved)
         chat.hide()
+        chat.reopened = "result"
         chat.show()
         term.keys("\x1b", 0.5)
         ask(term, "Vừa sửa dòng nào")
@@ -257,6 +276,16 @@ def tui(host):
         mcp.call("submit_reply", turn_token=turn2, text="Dong-6-cua-calc")
         ok(term.wait("Dong-6-cua-calc", 30), "hỏi tiếp: câu trả lời về đúng phiên", "\n" + term.screen())
         ok(ntl("status")["status"] == "DONE", "chỉ trả lời thì task vẫn DONE")
+
+        # Mở lại lần nữa, chỉ còn trạng thái do thẻ tự lưu, và câu trả lời cho thẻ mất trên đường về.
+        chat.hide()
+        chat.reopened, chat.lose = "state", True
+        chat.show()
+        ask(term, "Lượt mất trên đường về")
+        text, _, turn_back, _ = chat.receive()
+        ok("Lượt mất trên đường về" in text and not chat.lose, "câu trả lời cho thẻ bị mất: xin lại và chỉ gửi một lần", text)
+        mcp.call("submit_reply", turn_token=turn_back, text="Van-ve-du")
+        ok(term.wait("Van-ve-du", 30) and chat.messages.empty(), "không có tin trùng sau khi xin lại", "\n" + term.screen())
 
         # ChatGPT từ chối tin tự động: thẻ hiện nút, chỉ gửi sau khi bấm.
         chat.refuse = 1

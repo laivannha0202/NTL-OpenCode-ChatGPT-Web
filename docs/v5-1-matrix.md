@@ -47,10 +47,10 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 
 ### P0-02 Tự gửi qua MCP App: PASS
 
-- Hiện tượng: Thẻ coi mọi lỗi là bị từ chối và cho gửi lại, nên mất mạng có thể gửi trùng. Bấm Gửi mà lại bị từ chối thì thẻ treo.
-- Nguyên nhân: `deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng.
-- Đã sửa: `relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại.
-- Kiểm thử: `what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp
+- Hiện tượng: Thẻ coi mọi lỗi là bị từ chối và cho gửi lại, nên mất mạng có thể gửi trùng. Bấm Gửi mà lại bị từ chối thì thẻ treo. Mở lại đoạn chat cũ thì thẻ đứng im. Sau khi máy ngủ, tunnel điếc mà vẫn báo ready.
+- Nguyên nhân: `deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng. Thẻ chỉ tìm mã của nó ở lớp ngoài của `toolResponseMetadata`. tunnel-client giữ mãi kết nối đã chết.
+- Đã sửa: `relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại. Thẻ tìm mã trong kết quả đã lưu và tự lưu lại, hỏi ngay khi tab hay mạng trở lại, xin lại yêu cầu mất trên đường về. `stalled`, `revive` trong `tunnel.rs`: phiên `ntl open --web` tự thay tunnel đã điếc.
+- Kiểm thử: `what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp, `a_request_lost_on_its_way_goes_again_only_to_the_page_that_missed_it`, `tunnel_test.py`: tunnel điếc, tunnel chết giữa phiên, người dùng tự ngắt
 - Bằng chứng (live_free, mock): Auto: 3 lượt liên tiếp không bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, 3 lượt sau không phải bấm. Không lượt nào gửi trùng. Tin do thẻ gửi vẫn gọi được tool của plugin. Lý do từ chối lượt đầu chưa rõ, có thể do ChatGPT còn đang trả lời `open_relay`.
 - Còn thiếu: không
 
@@ -112,11 +112,11 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 
 | Bộ | Số |
 | --- | --- |
-| `cargo test` | 84 |
-| `web_test.py` Auto | 105 |
-| `web_test.py` Think | 105 |
+| `cargo test` | 85 |
+| `web_test.py` Auto | 110 |
+| `web_test.py` Think | 110 |
 | `opencode_test.py` | 89 |
-| `tunnel_test.py` | 36 |
+| `tunnel_test.py` | 41 |
 | `browser_test.py` | 11 |
 
 Lần CI: `docs/ci-local.json`, chạy trên máy của chủ repo, không phải GitHub Actions.

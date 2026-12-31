@@ -193,6 +193,30 @@ fn what_the_chat_did_with_a_request_is_never_guessed() {
 }
 
 #[test]
+fn a_request_lost_on_its_way_goes_again_only_to_the_page_that_missed_it() {
+    let env = Env::ready(&[]);
+    let relay = Relay::new(&env, 'a', "ses_a", "auto");
+    let mut mcp = Mcp::with(&env, MOCK, "it");
+    let card = relay.open(&mut mcp, json!({})).unwrap();
+    let mut ask = |view: &str, got: &str| mcp.call("relay_next", json!({"card": card, "view": view, "got": got})).unwrap();
+    assert_eq!(ask("v1", "")["turn_id"], "id-turn");
+    // The machine slept before that answer arrived. The same page asks again and says so.
+    assert_eq!(ask("v1", "")["text"], "xin chào");
+    assert_eq!(relay.state(), "DELIVERED");
+    // Once it had the request, or on any other page, nobody can tell what became of it.
+    assert_eq!(ask("v1", "id-turn"), json!({"turn_id": null, "busy": true}));
+    assert_eq!(relay.state(), "DELIVERY_UNKNOWN");
+    assert_eq!(ask("v1", ""), json!({"turn_id": null, "busy": true}));
+    let mut link = relay.read();
+    link["turn"] = relay.turn("two");
+    relay.write(&link);
+    assert_eq!(ask("v1", "id-turn")["turn_id"], "id-two");
+    assert_eq!(ask("v2", ""), json!({"turn_id": null, "busy": true}));
+    assert_eq!(relay.state(), "DELIVERY_UNKNOWN");
+    mcp.close();
+}
+
+#[test]
 fn a_chat_that_may_still_be_writing_gets_nothing_new() {
     let env = Env::ready(&[]);
     let relay = Relay::new(&env, 'a', "ses_a", "auto");

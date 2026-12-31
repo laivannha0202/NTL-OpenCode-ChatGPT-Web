@@ -62,7 +62,7 @@ class Live:
         self.bait()
         tunnel, window, doctor = self.call("tunnel", "status"), self.call("browser", "status"), self.call("doctor")
         checks = {
-            "tunnel: OpenAI nhận khóa": any(200 <= s < 300 for s in tunnel.get("openai_answers") or []),
+            "tunnel: OpenAI nhận khóa và vẫn trả lời": tunnel["ready"] and any(200 <= s < 300 for s in tunnel.get("openai_answers") or []),
             "cửa sổ ChatGPT của ntl đang mở": window["running"],
             "bạn đã xác nhận đăng nhập gói Free": window["account"] == "free",
             "bạn đã thấy Add custom MCP server và Tunnel": window["custom_mcp"] == "tunnel",

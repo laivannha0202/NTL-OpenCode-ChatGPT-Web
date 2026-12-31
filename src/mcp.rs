@@ -24,7 +24,9 @@ const MAX_ARGS: usize = 768 * 1024;
 const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 48 * 1024;
 /// ChatGPT may keep a resource by its address, so a card with another protocol gets another one.
-const CARD_URI: &str = "ui://ntl/relay-2.html";
+const CARD_URI: &str = "ui://ntl/relay-3.html";
+/// Chats and plugins from before still name this one. The same card answers.
+const OLD_CARD_URI: &str = "ui://ntl/relay-2.html";
 const CARD_TYPE: &str = "text/html;profile=mcp-app";
 const CARD: &str = include_str!("relay.html");
 
@@ -111,6 +113,8 @@ struct OpenRelay {
 #[serde(deny_unknown_fields)]
 struct RelayNext {
     card: String,
+    view: Option<String>,
+    got: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -243,8 +247,14 @@ fn tools(web: bool) -> Vec<Tool> {
                 &["turn_token", "text"],
                 json!({"turn_token": s("The turn_token from the user's message"), "text": s("The complete answer, in Markdown")}),
             ),
-            tool("relay_next", "For the ntl card only. Waits for the user's next request.", false, &["card"], json!({"card": card}))
-                .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
+            tool(
+                "relay_next",
+                "For the ntl card only. Waits for the user's next request.",
+                false,
+                &["card"],
+                json!({"card": card, "view": s("This load of the card"), "got": s("Last turn_id it received")}),
+            )
+            .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
             tool(
                 "relay_sent",
                 "For the ntl card only. Reports what the chat did with a request.",
@@ -298,11 +308,11 @@ impl Server {
                     "next": "The card posts the user's requests here by itself. Reply with one short sentence and stop."}))
             }
             "relay_next" => {
-                let card = args::<RelayNext>(value)?.card;
+                let RelayNext { card, view, got } = args(value)?;
                 if let Some(link) = relay::of_token(&self.paths, &card) {
                     self.drop_orphan(&link)?;
                 }
-                relay::next(&self.paths, &card, abort)
+                relay::next(&self.paths, &card, &relay::Asker { view, got }, abort)
             }
             "relay_sent" => {
                 let a: RelaySent = args(value)?;
@@ -530,13 +540,13 @@ impl ServerHandler for Server {
         request: ReadResourceRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if self.workspace_id.is_some() || request.uri != CARD_URI {
+        if self.workspace_id.is_some() || ![CARD_URI, OLD_CARD_URI].contains(&request.uri.as_str()) {
             return Err(ErrorData::resource_not_found("no such resource", None));
         }
         // No outside address at all: the card talks to its host and to nothing else.
         let policy = meta(json!({"ui": {"prefersBorder": true, "csp": {"connectDomains": [], "resourceDomains": []}}}));
         let card = ResourceContents::TextResourceContents {
-            uri: CARD_URI.into(),
+            uri: request.uri,
             mime_type: Some(CARD_TYPE.into()),
             text: CARD.into(),
             meta: Some(policy),

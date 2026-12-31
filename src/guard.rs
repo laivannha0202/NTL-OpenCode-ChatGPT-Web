@@ -59,6 +59,8 @@ pub const KEEP_NETWORK_ENV: &[&str] =
     &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"];
 
 const MAX_ANSWER: u64 = 1024 * 1024;
+/// How often an open `--web` session looks whether its tunnel still hears OpenAI.
+const TUNNEL_CHECK: Duration = Duration::from_secs(15);
 const KEPT_ATTEMPTS: usize = 20;
 /// The sign-in OpenAI documents for other programs. The two older Codex methods talk to an unpublished endpoint.
 const SIGN_IN_METHOD: &str = "chatgpt-token-sharing";
@@ -543,6 +545,17 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
     };
     // OpenCode is running now; losing the note about it must not take the session down.
     let _ = attempt.launched(profile);
+    // Outside the namespace, so this is the one process of the session that can look after the tunnel.
+    // Never joined: bringing a tunnel back can take a while, and leaving OpenCode must not wait for that.
+    if let (Access::Web { .. }, Ok(own)) = (access, Paths::load()) {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(TUNNEL_CHECK);
+                // OpenCode owns the terminal. A failure shows in `ntl tunnel status`, and the next round tries again.
+                let _ = tunnel::revive(&own);
+            }
+        });
+    }
     let status = child.wait().map_err(io("opencode"))?;
     let code = status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1);
     attempt.set("exit_code", json!(code));
