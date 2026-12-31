@@ -5,15 +5,21 @@
 | `ĐANG NỐI LẠI` | Thẻ vắng, `ntl` đang mở lại đoạn chat đã lưu | Chờ. Yêu cầu còn trên máy và chỉ gửi một lần |
 | `CHỜ THẺ` | 20 giây chưa thấy thẻ | Thường tự xong trong một phút. Không thì đưa đoạn chat lên trước và cuộn xuống cuối |
 | `CHƯA MỞ ĐƯỢC cửa sổ ChatGPT` | Có lý do kèm theo, ví dụ không có màn hình | Theo lý do đó |
+| `ĐANG MỞ ĐOẠN CHAT MỚI` | Phiên này chưa có đoạn chat, một thẻ khác gửi hộ | Chờ |
+| `ĐANG MỞ LẠI cửa sổ` | Brave của NTL đã đóng | Chờ. Quá 45 giây thì `ntl` đưa dòng ghép |
 | `CẦN GHÉP LẠI` | Đoạn chat cũ không trở lại sau 2 phút | Dán dòng mã, hoặc `/ntl-pair` để mở cửa sổ ghép mới |
 | `XẾP HÀNG` | Đủ số yêu cầu đang chạy | Chờ, hoặc `ntl settings parallel 3` |
 | `USER_ACTION_REQUIRED` | ChatGPT không nhận tin tự động | Bấm nút Gửi trong thẻ |
 | `DELIVERY_UNKNOWN` | Không rõ tin đã vào chat chưa | Xem đoạn chat. Có rồi thì chờ, chưa có thì Esc và gõ lại. `ntl` không tự gửi lại |
 | `ChatGPT im lặng đã 90 giây` | Nó còn đang nghĩ, hoặc đã viết xong trong chat mà câu trả lời không về | Xem đoạn chat. Đã viết xong thì gõ ở đó: `Gọi submit_reply với câu trả lời vừa viết` |
-| `câu trả lời không về tới đây` | Mã đã sửa và test đạt, chỉ thiếu lời giải thích | Dùng kết quả ngay bên dưới. Lời giải thích nằm trong đoạn chat |
+| `REPLY_MISSING` | Mã đã sửa và test đạt, chỉ thiếu lời giải thích của ChatGPT | Dùng kết quả ngay bên dưới. ChatGPT nộp muộn thì `/ntl-report` có lời đó |
+| `CÓ CÂU TRẢ LỜI CHƯA HIỆN` | Câu trả lời về lúc OpenCode đã tắt | `/ntl-report`. Không tốn thêm lượt |
+| `TUNNEL ĐANG CHẠY BẢN NTL KHÁC` | Một phiên khác còn giữ bản cũ | Xong phiên kia, `ntl tunnel start` |
 | `REMOTE_CANCEL_UNKNOWN` | Đã hủy trên máy, ChatGPT có thể còn viết | Bấm Dừng trên web, rồi bấm nút trong thẻ |
 
 Máy ngủ rồi thức khi OpenCode đang mở: `ntl` kiểm tra tunnel ngay và thay nó nếu OpenAI không trả lời trong 25 giây. Lần gần nhất nằm trong `~/.local/state/ntl/tunnel/wake.json`.
+
+Tắt OpenCode giữa lượt: việc sửa dừng lại, tool đến muộn bị từ chối. Lời ChatGPT nộp sau đó được giữ 7 ngày trên máy, trừ khi bạn đã hủy bằng Esc.
 
 ## Vì sao thẻ tắt
 

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.6.1 (chưa phát hành)
+
+Nâng từ 0.6.0: đóng OpenCode, `ntl tunnel start` bằng bản mới. Không cần Refresh tools.
+
+### Thêm
+
+- Repo mới ở Auto chạy ngay, không phải ghép: một thẻ NTL đang mở gửi yêu cầu vào một đoạn chat mới. Brave đã đóng thì `ntl` mở lại nó trước.
+- `/ntl-paste` và `/ntl-files`: đưa ảnh vào khay, xem thứ tự, bỏ tệp ngay trong OpenCode.
+- OpenCode hiện từng giai đoạn của yêu cầu và số tệp ChatGPT đã mở. Tệp nó không mở được nêu tên.
+- `/ntl-report` có câu trả lời của ChatGPT, kể cả khi nó về lúc OpenCode đã tắt.
+- Tài liệu `references/` của skill đọc được khi cần.
+
+### Thay đổi
+
+- Trang quản trị: mở bằng địa chỉ thường, rồi gõ số trên trang vào `ntl dashboard allow`. Không còn mã trong liên kết.
+- Lời của `ntl` và lời của ChatGPT tách riêng. Thiếu lời ChatGPT thì ghi `REPLY_MISSING`.
+- Việc đang tiến triển không bị cắt sau 15 phút, tối đa 60 phút.
+- Brave bị đóng được mở lại ngay, không chờ.
+
+### Sửa
+
+- Tệp dán thẳng và tệp trong khay dùng chung một giới hạn, tính theo cỡ tệp gốc.
+- Tệp trong khay không còn mất khi yêu cầu bị từ chối, đầy đĩa hay máy sập.
+- OpenCode tự thử lại không tạo lượt thứ hai.
+- Hủy một yêu cầu không còn làm mất câu trả lời trước đó.
+- Lượt của một OpenCode đã bị giết không còn giữ tunnel ở bản `ntl` cũ. `ntl` cũng nói rõ khi tunnel chạy bản khác.
+- PDF chỉ có hình không còn kèm một tệp chữ rỗng.
+
 ## 0.6.0 (chưa phát hành)
 
 Nâng từ 0.5.x: `ntl tunnel start` bằng bản mới, rồi **Refresh tools** ở plugin `ntl` trong ChatGPT.

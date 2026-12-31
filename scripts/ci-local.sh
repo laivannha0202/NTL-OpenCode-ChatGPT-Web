@@ -39,6 +39,10 @@ verify = pathlib.Path(out, "verify.log")
 parts = re.split(r"^== (\w+)$", verify.read_text(errors="replace") if verify.exists() else "", flags=re.M)
 suites = {name: len(re.findall(r"^PASS ", body, re.M)) for name, body in zip(parts[1::2], parts[2::2])}
 suites["cargo"] = sum(int(n) for n in re.findall(r"^test result: ok\. (\d+) passed", parts[0], re.M))
+# Các bộ chấm báo cáo và tài liệu chạy trước nhóm đầu tiên, và bài thử gói có log riêng. Không nhóm nào được thiếu tên.
+suites["reports_and_docs"] = len(re.findall(r"^PASS ", parts[0], re.M))
+package = pathlib.Path(out, "package_test.log")
+suites["package"] = len(re.findall(r"^PASS ", package.read_text(errors="replace"), re.M)) if package.exists() else 0
 count = {word: len(re.findall(rf"^{word}\b", logs, re.M)) for word in ("PASS", "FAIL", "SKIPPED")}
 count["PASS"] += suites["cargo"]
 json.dump({"tested_sha": sha, "tested_tree": tree, "result": result, "where": "máy của chủ repo, không phải GitHub Actions",

@@ -3,9 +3,9 @@
 Chưa có dịch vụ phát hành chính thức. `ntl update` chỉ nhận gói có sẵn trên máy và không dùng mạng.
 
 ```sh
-ntl update check ntl-0.6.0-linux-x86_64.tar.gz
-ntl update stage ntl-0.6.0-linux-x86_64.tar.gz --unsigned
-ntl update activate 0.6.0 --yes
+ntl update check ntl-0.6.1-linux-x86_64.tar.gz
+ntl update stage ntl-0.6.1-linux-x86_64.tar.gz --unsigned
+ntl update activate 0.6.1 --yes
 ntl update list
 ntl update rollback --yes
 ```
@@ -15,4 +15,6 @@ ntl update rollback --yes
 - `rollback` quay về bản trước, dữ liệu còn nguyên.
 - `SHA256SUMS` nằm cùng chỗ với gói chỉ cho biết gói không hỏng, không cho biết ai làm ra nó. Có khóa của người ký thì `ntl update trust khóa.pub` rồi bỏ `--unsigned`.
 
-Sau khi đổi bản: đóng OpenCode, chạy `ntl tunnel start` bằng bản mới. Đổi giữa 0.5.x và 0.6 cần **Refresh tools** ở plugin. 0.5.2 đọc được phiên do 0.6 ghi, nhưng chỉ biết thẻ mới nhất của mỗi đoạn chat.
+Sau khi đổi bản: đóng OpenCode, chạy `ntl tunnel start` bằng bản mới. Từ 0.6.0 lên 0.6.1 không cần **Refresh tools**. Đổi giữa 0.5.x và 0.6 thì cần. 0.5.2 đọc được phiên do 0.6 ghi, nhưng chỉ biết thẻ mới nhất của mỗi đoạn chat.
+
+Về 0.6.0: đóng OpenCode, `ntl update rollback --yes` hoặc dùng lại binary cũ, rồi `tunnel start` bằng chính bản đó. 0.6.0 đọc được phiên và task do 0.6.1 ghi. Nó không biết khay ghi theo thứ tự mới, nên gửi hoặc bỏ tệp trong khay trước khi đổi.

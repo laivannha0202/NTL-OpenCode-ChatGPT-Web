@@ -16,7 +16,7 @@ Không tin: mã nguồn, output của test, README, phản hồi của model, th
 | Ghi lặp | Receipt theo ID và hash |
 | Tệp đính kèm độc hại | Giải mã trong bubblewrap không mạng, có giới hạn bộ nhớ và thời gian. PDF không chạy JavaScript. Không tải URL nào |
 | Skill đòi thêm quyền | Skill chỉ là chữ gửi kèm. Repo không tự thêm được. Quyền do Rust giữ |
-| Trang quản trị bị gọi từ web khác | Chỉ 127.0.0.1, kiểm tra `Host` và `Origin`, cookie `SameSite=Strict`, token CSRF, phiên mới chỉ được xem |
+| Trang quản trị bị gọi từ web khác | Chỉ 127.0.0.1, kiểm tra `Host` và `Origin`, cookie `SameSite=Strict`, token CSRF, phiên mới chỉ được xem. Quyền bấm nút cấp bằng số 6 chữ số gõ trong terminal, nên không bí mật nào nằm trong URL, lịch sử duyệt web hay tham số dòng lệnh |
 | Gửi nhầm sang model khác | Plugin không gọi model. `ntl open` có hai lớp độc lập, xem dưới |
 
 ## `ntl open`
@@ -60,13 +60,17 @@ Trong phiên đó `/connect` bị khóa, nên không thêm được API key sau 
 | Lẫn đoạn chat | Khi ChatGPT gửi mã hội thoại ẩn danh, câu trả lời chỉ được nhận từ đoạn chat có thẻ, và một đoạn chat chỉ nối một phiên. Chỉ lưu hash |
 | Mở nhầm phiên hoặc trộn hội thoại | `ntl go` lọc theo dự án, chế độ, tài khoản và thẻ thật. Phiên mới không bao giờ nhận đoạn chat cũ. Mã mở thẻ dùng một lần, trong 25 phút |
 | Liên kết đoạn chat dẫn tới nơi khác | Chỉ nhận từ terminal, đúng dạng `https://chatgpt.com/c/<id>`, không query hay fragment. Tệp 0600, không vào nhật ký, không in ra. Bỏ khi thẻ sang đoạn chat khác |
-| Gửi trùng | Không rõ đã gửi chưa thì không gửi lại. Bị từ chối thì chỉ gửi khi bạn bấm |
+| Gửi trùng | Không rõ đã gửi chưa thì không gửi lại. Bị từ chối thì chỉ gửi khi bạn bấm. OpenCode tự thử lại cùng một yêu cầu thì nhận lại đúng lượt cũ |
+| Thẻ của đoạn chat khác gửi hộ | Chỉ thẻ thật, rảnh, ở Auto. Mỗi yêu cầu chỉ một thẻ nhận được, một lần. Đoạn chat mới giữ token riêng của lượt đó và không được tính là bằng chứng về chế độ |
+| Skill dẫn ra tệp khác | `read_slice` với `skill:` chỉ đọc được tệp trong `references/` của đúng skill đi kèm yêu cầu, đúng nội dung lúc bạn cài |
 | OpenCode chết giữa lượt | Nhân Linux nhả khóa của nó, lượt bị hủy ở lần gọi kế tiếp, test dừng, token mất hiệu lực |
 | Hai phiên sửa cùng một tệp | Mỗi phiên một worktree. `report` ghi `CONFLICT` và không in lệnh merge |
 | Dự án bị thu hồi tin cậy lúc tool đang chạy | Kết quả về sau đó bị giữ lại, tool mới bị từ chối |
 
 ## Giới hạn cần biết
 
+- Dòng ghép điền sẵn nằm trong địa chỉ của cửa sổ `ntl` mở, nên chương trình khác của cùng user thấy được nó tới khi dùng. Mã đó dùng một lần, hết hạn sau 25 phút, và chỉ mở thẻ cho đúng phiên đang chờ.
+- Câu trả lời của ChatGPT nằm không mã hóa trong `~/.local/state/ntl`, tệp 0600, tối đa 7 ngày.
 - Với `--web`, bằng chứng một lượt thật chỉ nói có client MCP không mang nhãn thử đã trả lời. Việc đó là ChatGPT, gói Free và đúng chế độ là do bạn xác nhận.
 - Mã mở thẻ và token của lượt nằm trong đoạn chat. Ai đọc được đoạn chat và gọi được tunnel của bạn thì dùng được chúng đến khi lượt kết thúc.
 - Tiến trình khác chạy dưới tài khoản Linux của bạn đọc được khóa tunnel và profile trình duyệt.

@@ -17,6 +17,8 @@ ntl profile remove "Việc riêng"               # xóa hẳn, có hỏi
 - Lịch sử, khóa và quyền dự án không được chép sang hồ sơ khác.
 - Từ 0.5.x: dữ liệu cũ là hồ sơ `default` và nằm nguyên chỗ cũ. `ntl profile migrate --dry-run` cho xem trước.
 
+Đã kiểm bằng hồ sơ giả A → B → A: phiên, khóa, bằng chứng và quyền dự án không lẫn. Chưa thử với hai tài khoản ChatGPT thật.
+
 ## Khóa
 
 Mặc định khóa nằm trong một tệp 0600: chương trình khác chạy bằng user của bạn vẫn đọc được. `ntl tunnel setup tunnel_… --store keyring` cất nó trong keyring của desktop. Lúc tunnel chạy vẫn có một tệp tạm trong bộ nhớ, vì tunnel-client chỉ nhận khóa qua tệp.

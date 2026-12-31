@@ -170,7 +170,13 @@ impl Web {
     }
 
     fn turn(&self, session: &str) -> Value {
-        self.links().into_iter().find(|l| l["session"] == session).map_or(Value::Null, |l| l["turn"].clone())
+        let mut turn = self.links().into_iter().find(|l| l["session"] == session).map_or(Value::Null, |l| l["turn"].clone());
+        // States that 0.6.0 does not know stand beside the ones it does.
+        if turn["ended"].is_string() {
+            assert!(["ANSWERED", "CANCELLED"].contains(&turn["state"].as_str().unwrap()));
+            turn["state"] = turn["ended"].take();
+        }
+        turn
     }
 
     fn queued(&self, session: &str) -> Value {

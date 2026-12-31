@@ -26,6 +26,7 @@ install -m 755 scripts/demo.sh scripts/fixture.sh scripts/nhap-khoa.sh "$root/sc
 for tool in scripts/live*.py; do
   case $tool in scripts/live_test_test.py | scripts/live_web_test.py) ;; *) install -m 755 "$tool" "$root/scripts/" ;; esac
 done
+install -m 755 scripts/candidate.py scripts/soak.py "$root/scripts/"
 install -m 644 scripts/terminal.py scripts/page.py "$root/scripts/"
 cp -r fixtures/sum "$root/fixtures/"
 cp ./*.md LICENSE "$root/"

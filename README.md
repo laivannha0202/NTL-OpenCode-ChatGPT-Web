@@ -2,9 +2,11 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## What V6 does
+## What V6.1 does
 
-Type one request in OpenCode. Your own ChatGPT Web Free reads the repository, plans, edits in a separate worktree and runs the tests in a sandbox; the answer and the evidence appear right there. Quick start (Vietnamese): [docs/v6-quickstart.vi.md](docs/v6-quickstart.vi.md).
+Type one request in OpenCode. Your own ChatGPT Web Free reads the repository, plans, edits in a separate worktree and runs the tests in a sandbox; the answer and the evidence appear right there. Quick start (Vietnamese): [docs/v6-1-quickstart.vi.md](docs/v6-1-quickstart.vi.md).
+
+New in V6.1: in Auto, a repository that was never paired works at once, with nothing to paste or press at ChatGPT, as long as the account has one NTL chat already.
 
 What has run against the real ChatGPT Free, turn by turn, and what has not: [docs/v6-matrix.md](docs/v6-matrix.md) (Vietnamese).
 

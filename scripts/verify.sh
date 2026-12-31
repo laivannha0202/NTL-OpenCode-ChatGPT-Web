@@ -12,6 +12,7 @@ python3 scripts/check_report_v4.py
 python3 scripts/check_report_v51.py
 python3 scripts/check_report_v52.py
 python3 scripts/check_report_v6.py
+python3 scripts/report_v61.py check
 python3 scripts/check_secrets.py
 python3 scripts/live_test_test.py
 python3 scripts/live_web_test.py target/release/ntl

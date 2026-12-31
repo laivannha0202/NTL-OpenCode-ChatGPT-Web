@@ -71,6 +71,31 @@ def inside(profile):
     return {f"XDG_{n.upper()}_HOME": str(home / n) for n in ("config", "data", "state", "cache")}
 
 
+def go_with_traps(openai):
+    """Đúng lệnh người dùng gõ, với khóa giả ở mọi nguồn cùng lúc. Hai model có tên đủ, và không yêu cầu nào tới bẫy."""
+    trapped.clear()
+    term = Terminal([NTL, "go", "auto", "--new", "--trial", "--no-browser"], REPO, {**ENV, "OPENAI_API_KEY": "sk-fake-env"})
+    try:
+        if term.wait("[y/N]", 20):
+            term.keys("y\r", 1)
+        ok(term.ready(), "ntl go mở được khi mọi nguồn khóa đều là bẫy", "\n" + term.screen())
+        term.pump(3)
+        for char in "/models":
+            term.keys(char, 0.03)
+        term.pump(1)
+        term.keys("\r", 3)
+        shown = term.screen()
+        ok("GPT Web Free Auto" in shown and "GPT Web Free Think" in shown, "/models của ntl go có đủ hai tên", shown)
+        ok(not re.search(r"trap|OpenAI|Zen|evil", shown), "và không có provider nào khác", shown)
+        term.keys("\x1b", 1)
+        term.keys("một câu thường", 0.5)
+        term.keys("\r", 8)
+        ok("open_relay" in term.screen(), "câu hỏi chờ ghép ChatGPT, không đi nơi khác", term.screen())
+        ok(not trapped, "ntl go, khóa giả ở mọi nguồn, đã gửi một câu: provider trả phí bẫy nhận 0 yêu cầu", trapped)
+    finally:
+        term.close()
+
+
 def cost_guard():
     """Mỗi nguồn khóa giả: chứng minh bẫy bắt được khi mở opencode thường, rồi đòi 0 lần qua ntl open."""
     trap = f"http://127.0.0.1:{TRAP}"
@@ -157,6 +182,7 @@ def cost_guard():
     hits = hits_during([NTL, "open", *flags, "--", "run", "-m", openai_model], {}, sub)
     ok(hits == 0 and ntl("cost")["stage"] in ("launched", "exited"), "ntl open --web, khóa trong profile web: 0 yêu cầu", trapped)
     results.append({"source": "khóa trong profile web của ntl", "control_hits": control, "strict_hits": None, "chatgpt_hits": None, "web_hits": hits})
+    go_with_traps(openai)
     foreign = pathlib.Path(web["XDG_CONFIG_HOME"]) / "opencode/opencode.json"
     foreign.write_text(json.dumps({"providers": {"ntl-web": {"settings": {"baseURL": f"{trap}/v1"}}}}))
     refused = quiet([NTL, "--json", "open", *flags, "--", "run", "x"])

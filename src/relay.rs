@@ -74,6 +74,15 @@ pub enum TurnState {
 }
 
 impl TurnState {
+    /// The nearest state that 0.6.0 knows.
+    fn plain(self) -> Self {
+        match self {
+            Self::ReplyMissing => Self::Answered,
+            Self::Expired => Self::Cancelled,
+            known => known,
+        }
+    }
+
     fn open(self) -> bool {
         !matches!(self, Self::Answered | Self::ReplyMissing | Self::Cancelled | Self::Expired)
     }
@@ -89,7 +98,11 @@ pub struct Turn {
     pub id: String,
     /// Identifies the request, so OpenCode repeating it after a dropped connection joins the same turn.
     key: String,
+    #[serde(serialize_with = "plain_state")]
     pub state: TurnState,
+    /// The state, when it is one that ntl 0.6.0 cannot read. It would take the whole link for lost after a rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<TurnState>,
     /// Dropped as soon as the chat took it or nobody can tell.
     text: Option<String>,
     token_sha256: String,
@@ -99,6 +112,7 @@ pub struct Turn {
     answer_sha256: Option<String>,
     /// Each state and when it began, in milliseconds.
     #[serde(default)]
+    #[serde(serialize_with = "plain_trail")]
     trail: Vec<(TurnState, u64)>,
     /// The load of the card's page this turn was handed to.
     #[serde(default)]
@@ -137,6 +151,14 @@ pub struct Kept {
     pub shown_at: Option<u64>,
 }
 
+fn plain_state<S: serde::Serializer>(state: &TurnState, to: S) -> Result<S::Ok, S::Error> {
+    state.plain().serialize(to)
+}
+
+fn plain_trail<S: serde::Serializer>(trail: &[(TurnState, u64)], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(trail.iter().map(|(state, at)| (state.plain(), at)))
+}
+
 impl Turn {
     fn open(&self) -> bool {
         self.state.open() && now() < self.deadline
@@ -153,6 +175,7 @@ impl Turn {
 
     fn enter(&mut self, state: TurnState) {
         self.state = state;
+        self.ended = (state != state.plain()).then_some(state);
         self.trail.push((state, now_ms()));
         if !matches!(state, TurnState::Queued | TurnState::Delivered | TurnState::NeedsClick) {
             self.text = None;
@@ -384,7 +407,15 @@ fn open_lock(path: &Path) -> Res<File> {
 }
 
 pub fn load(paths: &Paths, id: &str) -> Option<Link> {
-    let link: Link = serde_json::from_slice(&fs::read(dir(paths, id).join("link.json")).ok()?).ok()?;
+    let mut link: Link = serde_json::from_slice(&fs::read(dir(paths, id).join("link.json")).ok()?).ok()?;
+    if let Some(turn) = &mut link.turn
+        && let Some(ended) = turn.ended
+    {
+        turn.state = ended;
+        if let Some(last) = turn.trail.last_mut() {
+            last.0 = ended;
+        }
+    }
     (link.schema_version == 1 && link.account_epoch == evidence::epoch(paths)).then_some(link)
 }
 
@@ -792,6 +823,7 @@ pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str)
         deadline: now() + TURN_TTL_S,
         answer: None,
         answer_sha256: None,
+        ended: None,
         trail: vec![],
         view: None,
         card: None,
