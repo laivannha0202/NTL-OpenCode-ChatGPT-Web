@@ -40,5 +40,5 @@
   "proved": "Chọn đúng skill, references đọc khi cần. Bản vá đầu sai, bản thứ hai đạt trong cùng task và qua bài chấm ngoài; vòng thứ tư bị chặn.",
   "limits": "Ca bản vá đầu sai là client giả: ChatGPT thật sửa đúng ngay lần đầu ở mọi ca đã chạy."},
  {"id": "P1-08", "title": "CI, gói, nâng cấp, quay lại", "status": "PARTIAL", "kinds": ["UNIT", "MOCK"], "cases": [], "tests": ["scripts/ci-local.sh", "scripts/package_test.sh", ".github/workflows/ci.yml"],
-  "proved": "CI cục bộ từ clone sạch, gói cài ở HOME tạm, nâng 0.6.0 lên 0.6.1 rồi quay lại, task vẫn đọc được.", "limits": "GitHub Actions chưa chạy lần nào cho nhánh này: chưa đẩy lên remote."}
+  "proved": "CI cục bộ từ clone sạch, gói cài ở HOME tạm, nâng 0.6.0 lên 0.6.1 rồi quay lại, task vẫn đọc được.", "limits": "GitHub Actions không khởi động được job nào: GitHub báo tài khoản bị khóa vì vấn đề thanh toán."}
 ]}

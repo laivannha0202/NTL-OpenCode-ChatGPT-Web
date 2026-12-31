@@ -20,7 +20,7 @@ OpenCode opencode v2.7.0, Brave Browser 159.1.101.68, tunnel-client 0.0.23+72a71
 | P1-05 Tiến độ, hủy, kết quả | PASS | REAL_GPT_FREE, REAL_OPENCODE | OpenCode hiện các giai đoạn có thật và tóm tắt cuối. Câu trả lời về một khối, giao diện không giả vờ stream. | - |
 | P1-06 Nhiều dự án và phiên | PASS | REAL_GPT_FREE, MOCK | Hai phiên thật cùng repo, 8 phiên trên 4 dự án trong soak. Cùng sửa một tệp thì báo CONFLICT và không ghi đè. | - |
 | P1-07 Skill, vòng sửa, hiệu năng | PASS | UNIT, MOCK, REAL_GPT_FREE | Chọn đúng skill, references đọc khi cần. Bản vá đầu sai, bản thứ hai đạt trong cùng task và qua bài chấm ngoài; vòng thứ tư bị chặn. | Ca bản vá đầu sai là client giả: ChatGPT thật sửa đúng ngay lần đầu ở mọi ca đã chạy. |
-| P1-08 CI, gói, nâng cấp, quay lại | PARTIAL | UNIT, MOCK | CI cục bộ từ clone sạch, gói cài ở HOME tạm, nâng 0.6.0 lên 0.6.1 rồi quay lại, task vẫn đọc được. | GitHub Actions chưa chạy lần nào cho nhánh này: chưa đẩy lên remote. |
+| P1-08 CI, gói, nâng cấp, quay lại | PARTIAL | UNIT, MOCK | CI cục bộ từ clone sạch, gói cài ở HOME tạm, nâng 0.6.0 lên 0.6.1 rồi quay lại, task vẫn đọc được. | GitHub Actions không khởi động được job nào: GitHub báo tài khoản bị khóa vì vấn đề thanh toán. |
 
 ## Ca thật với ChatGPT Free bằng ứng viên
 

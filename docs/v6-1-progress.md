@@ -1,6 +1,6 @@
 # Tiến độ V6.1
 
-Nhánh `feat/v6-1-opencode`, nền `8482bd8` (V6 trên main). Chưa đẩy lên remote, chưa phát hành.
+Nhánh `feat/v6-1-opencode`, nền `8482bd8` (V6 trên main). Đã vào `main`, chưa có tag hay bản phát hành.
 
 31 phép đếm chưa có tên trong lần CI V6 (637 = 606 + 31): 21 từ `package_test.log`, 10 từ các script kiểm ở đầu `verify.sh`. Đều là phép thử thật, chỉ thiếu tên nhóm.
 
