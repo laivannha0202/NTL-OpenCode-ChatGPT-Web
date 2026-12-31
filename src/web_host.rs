@@ -173,7 +173,12 @@ fn parts_of(content: &Value) -> Res<(String, Vec<attach::Input>)> {
             None => return err("SCHEMA", "ntl không đọc được tệp đính kèm này. Dùng PNG, JPEG, WebP, PDF hoặc tệp chữ"),
         }
     }
-    Ok((out.join("\n"), files))
+    // OpenCode names each attached file by its place on this machine, which is nobody else's business.
+    let shorten = |line: &str| match line.strip_prefix("Attached file: ").and_then(|p| p.rsplit_once('/')) {
+        Some((_, name)) => format!("Attached file: {name}"),
+        None => line.to_string(),
+    };
+    Ok((out.join("\n").lines().map(shorten).collect::<Vec<_>>().join("\n"), files))
 }
 
 /// OpenCode puts attached files into the message itself. Those obey the same rule as files ChatGPT asks for.
@@ -462,7 +467,8 @@ impl Host {
         let mine = store
             .tasks()
             .into_iter()
-            .find(|t| t.oc_session.as_deref() == session && t.channel == Channel::WebMcp && t.worktree.is_dir());
+            .find(|t| t.oc_session.as_deref() == session && t.channel == Channel::WebMcp && t.worktree.is_dir())
+            .filter(|t| !store.behind(t));
         let started = match mine {
             Some(task) => store.follow(text, Some(link.mode), !link.card_alive(), Some(&task.task_id), session)?,
             None => store.start(StartOptions {
@@ -868,10 +874,9 @@ mod tests {
             let e = check_attachments(&format!("a <file name=\"a.rs\"></file> <file name=\"{bad}\">\nx\n</file>")).unwrap_err();
             assert_eq!(e.code, "SECRET", "{bad}");
         }
-        let png =
-            json!([{"type": "text", "text": "xem"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAEC"}}]);
+        let png = json!([{"type": "text", "text": "xem\nAttached file: /home/x/riêng/a.png"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAEC"}}]);
         let (text, files) = parts_of(&png).unwrap();
-        assert_eq!((text.as_str(), files[0].bytes.as_slice()), ("xem", &[0u8, 1, 2][..]));
+        assert_eq!((text.as_str(), files[0].bytes.as_slice()), ("xem\nAttached file: a.png", &[0u8, 1, 2][..]));
         for bad in
             [json!([{"type": "image_url"}]), json!([{"type": "image_url", "image_url": {"url": "https://evil.example/a.png"}}])]
         {

@@ -136,6 +136,9 @@ pub struct Task {
     /// The skill whose text went with the current request.
     #[serde(default)]
     pub skill: Option<String>,
+    /// path -> sha256 as `take` left it in the user's own tree. Finding that there again is no change of the user's.
+    #[serde(default)]
+    pub taken: BTreeMap<String, String>,
 }
 
 /// Written before the first byte of a patch lands, removed after the last. Its presence means "outcome unknown".
@@ -375,6 +378,7 @@ impl Store<'_> {
             picks: selection.picks,
             plan: vec![],
             skill: None,
+            taken: BTreeMap::new(),
         };
         atomic_write(&self.dir(&task.task_id).join("request.txt"), request.as_bytes(), 0o600)?;
         let _lock = self.lock_task(&task.task_id, Duration::ZERO)?;
@@ -1098,7 +1102,8 @@ impl Store<'_> {
             let mine = read(&task.worktree, path)?;
             // Unreadable, for example replaced by a symlink, is as good as changed.
             let theirs = read(&self.project.root, path);
-            if !theirs.is_ok_and(|t| t == base || t == mine) {
+            let ours = |t: &Option<Vec<u8>>| t.as_deref().map(sha256).is_some_and(|t| task.taken.get(*path) == Some(&t));
+            if !theirs.is_ok_and(|t| t == base || t == mine || ours(&t)) {
                 found.push(json!({"path": path, "with": MAIN_CHANGED}));
             }
         }
@@ -1113,6 +1118,13 @@ impl Store<'_> {
             (Err(mine), Err(theirs)) => mine.code == "NOT_FOUND" && theirs.code == "NOT_FOUND",
             _ => false,
         })
+    }
+
+    /// Everything this task did is in the user's own tree, and that tree has moved on. More work belongs on top of it.
+    pub fn behind(&self, task: &Task) -> bool {
+        let head = git_text(&self.project.root, &["rev-parse", "HEAD"]).unwrap_or_default();
+        let changed = git_text(&task.worktree, &["diff", "--name-only", &task.base_sha, "--"]);
+        head != task.base_sha && changed.is_ok_and(|changed| self.in_main_tree(task, &changed))
     }
 
     pub fn report(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
@@ -1154,7 +1166,7 @@ impl Store<'_> {
         dry_run: bool,
     ) -> Res<Value> {
         let _project = self.lock_project()?;
-        let (_lock, task) = self.locked(task_id, session)?;
+        let (_lock, mut task) = self.locked(task_id, session)?;
         let report = self.report(Some(&task.task_id), session)?;
         let sha = report["diff_sha256"].as_str().unwrap_or("");
         let files: Vec<&str> = report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -1222,7 +1234,10 @@ impl Store<'_> {
             return Err(e);
         }
         self.log(&task.task_id, "taken", json!({"diff_sha256": sha, "files": files.len()}))?;
-        Ok(answer(true))
+        let done = answer(true);
+        task.taken.extend(plan.iter().map(|(path, _, new, _)| (path.to_string(), sha256(new))));
+        self.save(&task)?;
+        Ok(done)
     }
 
     pub fn approve(&self, hash: &str, session: Option<&str>) -> Res<Value> {

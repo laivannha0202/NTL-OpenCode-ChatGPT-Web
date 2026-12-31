@@ -145,6 +145,19 @@ fn a_finished_patch_is_taken_only_as_seen_and_never_over_other_changes() {
     assert_eq!(fs::read_to_string(env.repo.join("README.md")).unwrap(), "đang viết\n");
     assert_eq!(env.git(&["log", "--oneline"]).lines().count(), 1, "nothing is committed");
     assert_eq!(env.ntl(&["report"]).json["patch_in"], "MAIN_TREE");
+    // More work in the same task: what `take` wrote there is not somebody else's change.
+    let more = env.ntl(&["follow", "đổi docstring"]).json;
+    let t = common::token(&more);
+    let old = mcp.call("read_slice", json!({"task_token": t, "path": "calc.py"})).unwrap()["sha256"].clone();
+    let change = json!([{"path": "calc.py", "old_sha256": old, "diff": "@@ -4,2 +4,2 @@\n def add(a, b):\n-    \"\"\"Trả về a + b.\"\"\"\n+    \"\"\"Tổng.\"\"\"\n"}]);
+    let hash = mcp
+        .call("propose_patch", json!({"task_token": t, "request_id": "p9", "summary": "s", "changes": change}))
+        .unwrap()["patch_sha256"]
+        .clone();
+    mcp.call("apply_approved_patch", json!({"task_token": t, "request_id": "a9", "patch_sha256": hash})).unwrap();
+    mcp.call("run_named_test", json!({"task_token": t, "request_id": "t9", "test_id": "unit"})).unwrap();
+    let again = env.ntl(&["take", "--yes"]).json;
+    assert_eq!(again["taken"], true, "{again}");
     mcp.close();
 }
 

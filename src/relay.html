@@ -151,6 +151,8 @@ function opened(result) {
   card = secret
   const about = result?.structuredContent ?? window.openai?.toolOutput ?? saved ?? {}
   document.getElementById("mode").textContent = `${about.project ?? ""} · ${about.mode ?? ""}`
+  // The host drops a card nobody can see. Browsers let a frame ask to be scrolled to; one that refuses ignores this.
+  document.body.scrollIntoView({ block: "end" })
   window.openai?.setWidgetState?.({ modelContent: null, privateContent: { "ntl/card": secret, project: about.project, mode: about.mode } })
   run()
 }

@@ -313,6 +313,7 @@ pub struct ChatWindow {
     pid: i32,
     id: u32,
     /// Holds this chat and nothing else. A window with tabs may hold something of the user's by now.
+    #[serde(default)]
     alone: bool,
 }
 

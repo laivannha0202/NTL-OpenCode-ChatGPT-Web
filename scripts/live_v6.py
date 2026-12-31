@@ -5,16 +5,18 @@
   live_v6.py --ntl NTL --mode auto|think ask      L2, L3: một câu ngắn rồi một câu hỏi tiếp
   live_v6.py --ntl NTL --mode auto|think image    L10: hai ảnh sinh ngẫu nhiên và một PDF, đáp án không nằm trong repo hay yêu cầu
   live_v6.py --ntl NTL --mode auto|think pdf      L10: PDF một trang chỉ có hình, không trích được chữ nào
+  live_v6.py --ntl NTL --mode auto two            L6, L11: hai phiên cùng repo sửa cùng tệp, rồi hủy một phiên trong khi phiên kia chạy
   live_v6.py --ntl NTL status                     các ca đã có kết quả với đúng binary này
 
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Ca đã PASS với cùng binary thì được bỏ qua, thêm --again để chạy lại.
 Kết quả: ~/.local/state/ntl/live6/results.json, không có câu trả lời, mã ghép hay liên kết đoạn chat.
 """
-import argparse, base64, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
 from terminal import Terminal
 
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "ntl/live6"
 WAIT_S = 1500
+WORDS = ("ĐANG NỐI LẠI", "CHỜ THẺ", "Phiên này chưa ghép", "CẦN GHÉP LẠI", "USER_ACTION_REQUIRED", "DELIVERY_UNKNOWN", "KẾ HOẠCH", "SKILL:", "ĐANG SỬA", "ĐÃ TEST", "XẾP HÀNG", "CHƯA MỞ ĐƯỢC")
 
 # Lỗi nằm ở ba tệp. Bài thử có sẵn chỉ thấy triệu chứng ở báo cáo.
 SHOP = {
@@ -123,7 +125,8 @@ class Tui:
     def __init__(self, live, *args):
         self.live = live
         self.known = {l["session"] for l in live.links()}
-        self.alive = any(l["card"] == "open" and l["mock"] is False for l in live.links())
+        # Trong 15 giây, vì thẻ hỏi vài giây một lần. "open" của ntl còn tính cả thẻ vừa mất.
+        self.alive = any(l["mock"] is False and (l["card_seen_at"] or 0) > time.time() - 15 for l in live.links())
         began = time.time()
         self.term = Terminal([live.ntl, "go", live.mode, *args], live.repo, {**os.environ, "TERM": "xterm-256color"})
         end = time.time() + 90
@@ -149,12 +152,14 @@ class Tui:
         for char in text:
             self.term.keys(char, 0.004)
         self.term.pump(0.5)
-        began, last, seen, notes = time.time(), None, set(), []
+        # Phiên mở lại còn hiện lời nhắc của các lượt trước.
+        began, last, notes = time.time(), None, []
+        seen = {w for w in WORDS if w in re.sub(r"[│┃]", " ", self.term.screen())}
         self.term.keys("\r", 0.5)
         while time.time() - began < wait:
             self.term.pump(1)
             screen = re.sub(r"[│┃]", " ", self.term.screen())
-            for word in ("ĐANG NỐI LẠI", "CHỜ THẺ", "Phiên này chưa ghép", "CẦN GHÉP LẠI", "USER_ACTION_REQUIRED", "DELIVERY_UNKNOWN", "KẾ HOẠCH", "SKILL:", "ĐANG SỬA", "ĐÃ TEST", "XẾP HÀNG", "CHƯA MỞ ĐƯỢC"):
+            for word in WORDS:
                 if word in screen and word not in seen:
                     seen.add(word)
                     notes.append([word, round(time.time() - began, 1)])
@@ -171,7 +176,7 @@ class Tui:
                 self.term.pump(2)
                 sends = sum(1 for state, _ in turn["trail"] if state == "SENT")
                 return turn, self.term.screen(), {"answer_s": round(time.time() - began, 1), "clicks": turn["clicks"], "sends": sends, "notes": notes,
-                                                  "card_alive_before": self.alive, "open_s": self.open_s, "mock": link["mock"]}
+                                                  "card_alive_before": self.alive, "open_s": self.open_s, "recovery": link["recovery"], "mock": link["mock"]}
             if last == "CANCELLED":
                 raise Stop("lượt bị hủy")
         raise Stop("hết giờ, không gửi lại")
@@ -288,12 +293,81 @@ def image(live, results, pdf=False):
             tui.close()
 
 
+def together(*jobs):
+    """Hai terminal thật cùng lúc. Lỗi của một bên được ném lại sau khi bên kia xong."""
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        return [f.result() for f in [pool.submit(*job) for job in jobs]]
+
+
+def two(live, results):
+    # Hai phiên cần cây chính đã xanh. Bản vá của L4 vào repo mồi bằng ntl take, rồi script commit.
+    if live.call("report").get("can_take"):
+        taken = live.call("take", "--yes")
+        git = ["git", "-C", live.repo, "-c", "user.name=ntl", "-c", "user.email=ntl@localhost"]
+        subprocess.run([*git, "commit", "-qam", "bản vá L4"], check=True)
+        results.add("L4-take", taken["taken"], files=taken["files"])
+    keep = STATE / "second-session"
+    first = Tui(live)
+    second = Tui(live, "--session", keep.read_text()) if keep.exists() else Tui(live, "--new")
+    if keep.exists():
+        second.session = keep.read_text()
+    second.known.discard(second.session)
+    try:
+        pick = lambda tui: [l for l in live.links() if l["session"] != second.session] if tui is first else [l for l in live.links() if l["session"] == second.session or (not second.session and l["session"] not in second.known)]
+        for tui in (first, second):
+            tui.link = lambda tui=tui: max(pick(tui), key=lambda l: ((l["last_turn"] or {}).get("trail") or [[0, 0]])[0][1], default=None)
+        change = lambda word: f"Trong kho/gia.py, đổi docstring ở đầu tệp thành đúng: Giá và giảm giá, bản {word}. Không đổi gì khác. Chạy test rồi trả lời ngắn."
+        (a, _, seen_a), (b, _, seen_b) = together((first.ask, change("MỘT")), (second.ask, change("HAI")))
+        keep.write_text(second.session)
+        overlap = min(a["trail"][-1][1], b["trail"][-1][1]) > max(next(at for s, at in t["trail"] if s == "SENT") for t in (a, b))
+        reports = [live.call("report", "--task", t["task_id"]) for t in (a, b)]
+        both = all(r["merge_state"] == "CONFLICT" for r in reports) and "bản MỘT" in reports[0]["diff"] and "bản HAI" in reports[1]["diff"]
+        refused = live.call("take", "--task", a["task_id"], "--yes")
+        chosen = live.call("take", "--task", a["task_id"], "--yes", "--prefer")
+        late = live.call("take", "--task", b["task_id"], "--yes", "--prefer")
+        text = (live.repo / "kho/gia.py").read_text()
+        good = both and refused.get("error") == "CONFLICT" and chosen.get("taken") and late.get("error") == "CONFLICT" and "bản MỘT" in text and "bản HAI" not in text
+        results.add("L11", good, "" if good else str([both, refused.get("error"), chosen.get("error"), late.get("error")]), overlapped=overlap, sends=[seen_a["sends"], seen_b["sends"]], clicks=[seen_a["clicks"], seen_b["clicks"]],
+                    answer_s=[seen_a["answer_s"], seen_b["answer_s"]])
+        subprocess.run(["git", "-C", live.repo, "checkout", "-q", "kho/gia.py"], check=True)
+
+        tags = [secrets.token_hex(3) for _ in range(2)]
+        essay = lambda tag: f"Không cần đọc mã. Viết khoảng 150 từ về kiểm thử phần mềm, dòng cuối là đúng chuỗi {tag}"
+
+        def cancelled():
+            before = (first.link() or {}).get("last_turn") or {}
+            for char in essay(tags[0]):
+                first.term.keys(char, 0.004)
+            first.term.keys("\r", 0.5)
+            end = time.time() + 120
+            while time.time() < end:
+                first.term.pump(0.3)
+                turn = first.link()["last_turn"]
+                if turn["id"] != before.get("id") and turn["state"] in ("SENT", "STARTED"):
+                    break
+            for _ in range(2):
+                first.term.keys("\x1b", 0.4)
+            end = time.time() + 20
+            while first.link()["last_turn"]["state"] != "CANCELLED" and time.time() < end:
+                first.term.pump(0.3)
+            return first.link()
+        mine, (_, theirs, seen) = together((cancelled,), (second.ask, essay(tags[1])))
+        end = time.time() + 120
+        while (left := first.link())["remote"] and time.time() < end:
+            first.term.pump(1)
+        good = mine["last_turn"]["state"] == "CANCELLED" and mine["remote"] == "REMOTE_CANCEL_UNKNOWN" and tags[1] in theirs and tags[0] not in theirs and flat(first.term.screen()).count(tags[0]) == 1
+        results.add("L6", good, "" if good else mine["last_turn"]["state"], remote_after_cancel=mine["remote"], late_reply_refused=left["remote"] is None, other_answer_s=seen["answer_s"])
+    finally:
+        first.close()
+        second.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
     parser.add_argument("--again", action="store_true")
-    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "status"])
+    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "status"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
@@ -303,12 +377,12 @@ def main():
         for row in results.all:
             print(row["result"], row["case"], row["mode"], row["version"], "bản này" if row["binary_sha256"] == live.sha else "bản khác", row["why"])
         return
-    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf"}[args.command]
+    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6"}[args.command]
     if results.done(case) and not args.again:
         print("BỎ QUA", case, args.mode, "đã PASS với đúng binary này")
         return
     try:
-        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True)}[args.command](live, results)
+        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two}[args.command](live, results)
     except Stop as why:
         results.add(case, False, f"DỪNG: {why}")
         raise SystemExit(6)
