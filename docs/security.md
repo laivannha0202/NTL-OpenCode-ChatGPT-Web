@@ -53,6 +53,12 @@ Trong phiên đó `/connect` bị khóa, nên không thêm được API key sau 
 | tunnel-client bị thay | So SHA-256 mỗi lần chạy |
 | Bên gọi MCP vào dự án khác | `serve --web` chỉ phục vụ dự án đang có liên kết, và vẫn đòi token của task |
 | Client thử giả làm ChatGPT | `--mock` không bao giờ tạo bằng chứng cho `/models` |
+| Bằng chứng cũ dùng cho lượt, chế độ hay tài khoản khác | Lời xác nhận gắn với đúng một lượt, hết hạn sau 7 ngày. Mất ngay khi đăng xuất, đổi tài khoản, đổi tunnel, xóa profile, hoặc khi ChatGPT gửi mã người dùng ẩn danh khác |
+| Lẫn đoạn chat | Khi ChatGPT gửi mã hội thoại ẩn danh, câu trả lời chỉ được nhận từ đoạn chat có thẻ, và một đoạn chat chỉ nối một phiên. Chỉ lưu hash |
+| Gửi trùng | Không rõ đã gửi chưa thì không gửi lại. Bị từ chối thì chỉ gửi khi bạn bấm |
+| OpenCode chết giữa lượt | Nhân Linux nhả khóa của nó, lượt bị hủy ở lần gọi kế tiếp, test dừng, token mất hiệu lực |
+| Hai phiên sửa cùng một tệp | Mỗi phiên một worktree. `report` ghi `CONFLICT` và không in lệnh merge |
+| Dự án bị thu hồi tin cậy lúc tool đang chạy | Kết quả về sau đó bị giữ lại, tool mới bị từ chối |
 
 ## Giới hạn cần biết
 

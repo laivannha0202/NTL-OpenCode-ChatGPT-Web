@@ -4,19 +4,19 @@
 
 ## Đọc trước: “GPT Web Free Auto” và “Think” chỉ hiện sau khi bạn thử thật
 
-Bản 0.5 có đường gõ một lần trong OpenCode và nhận câu trả lời ngay tại đó: `ntl open --web`. Nó đã chạy trọn với một host giả, **chưa chạy với ChatGPT thật**. Vì vậy `/models` chưa có sẵn hai chế độ này. Mỗi chế độ chỉ được thêm khi một lượt thật của chính nó đã đi và về trên tài khoản của bạn.
+Bản 0.5 có đường gõ một lần trong OpenCode và nhận câu trả lời ngay tại đó: `ntl open --web`. Nó đã chạy trọn với một host giả. Phần nào đã chạy với ChatGPT thật: [docs/v5-1-matrix.md](docs/v5-1-matrix.md). `/models` không có sẵn hai chế độ này. Mỗi chế độ chỉ được thêm khi một lượt thật của chính nó đã đi và về trên tài khoản của bạn, và bạn xác nhận chế độ đã thấy.
 
 Đường này cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT và không chọn được chế độ thay bạn. Cách hoạt động và phần còn phải thử: [docs/v5-transport.md](docs/v5-transport.md).
 
 | | Auto | Think |
 | --- | --- | --- |
-| `ntl open --web`: gõ một lần, không dán lại | Host giả: đạt. ChatGPT thật: chưa thử | Như Auto |
+| `ntl open --web`: gõ một lần, không dán lại | Host giả: đạt. ChatGPT thật: xem ma trận V5.1 | Như Auto |
 | MANUAL: dán gói, chép câu trả lời | Chạy trong TUI OpenCode, thử với phản hồi mẫu | Như Auto |
-| WEB_MCP: ChatGPT gọi `ntl` qua tunnel | `tunnel-client` thật, control plane giả | Như Auto |
+| WEB_MCP: ChatGPT gọi `ntl` qua tunnel | Tunnel thật đã nối. ChatGPT gọi tới: xem ma trận V5.1 | Như Auto |
 | Xác nhận chế độ | Chỉ do bạn nhìn và báo | Như Auto |
 | Streaming | Không. Câu trả lời về một khối | Không |
 
-Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.6.7, Brave 159, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v5-matrix.md](docs/v5-matrix.md).
+Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v5-1-matrix.md](docs/v5-1-matrix.md).
 
 ## Lần đầu với ChatGPT Web
 
@@ -133,7 +133,9 @@ Chi tiết: [docs/security.md](docs/security.md).
 | `NO_SANDBOX` | Test bị khóa cho đến khi bubblewrap chạy. Xem `ntl doctor` |
 | `STALE` | Phản hồi thuộc lượt cũ. Gửi gói mới nhất |
 | `RECOVERY` | Lần ghi bị ngắt. Chạy `ntl resume` hoặc `ntl resume --rollback` |
-| `MODE_UNVERIFIED` | Chưa có lượt thật cho chế độ đó. Chạy `ntl open --web --trial auto` |
+| `MODE_UNVERIFIED` | Chưa có lượt thật cho chế độ đó, hoặc lời xác nhận đã quá 7 ngày. Xem `ntl modes`, rồi `ntl open --web --trial auto` |
+| `DELIVERY_UNKNOWN`, `REMOTE_CANCEL_UNKNOWN`, `USER_ACTION_REQUIRED` | Xem mục Khi hỏng ở [docs/tunnel.vi.md](docs/tunnel.vi.md) |
+| `CONFLICT` trong `/ntl-report` | Tệp đó cũng bị sửa ở phiên khác hoặc ở repo gốc. Tự so hai bản rồi quyết định, `ntl` không ghi đè |
 | `NEEDS_CONFIRM` khi mở `--web` | Xem phạm vi chia sẻ, rồi đồng ý hoặc thêm `--yes` |
 | `LOGIN_REQUIRED` | `ntl browser open` và đăng nhập lại |
 | `MODE_UNAVAILABLE` | Bạn đã báo thiếu chế độ đó. Chọn chế độ kia, hoặc `ntl modes --available think` |
@@ -149,7 +151,7 @@ ntl uninstall             # giữ tệp bạn đã sửa. --purge xóa cả tr�
 ntl browser forget        # đăng nhập ChatGPT chỉ bị xóa bằng lệnh này
 ```
 
-Quay lại 0.4.0: `ntl tunnel stop`, checkout `1c7e0b2`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi, và bỏ qua phần trình duyệt, tunnel.
+Quay lại 0.5.0: `ntl tunnel stop`, checkout `aa527d2`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi.
 
 ## Tài liệu
 

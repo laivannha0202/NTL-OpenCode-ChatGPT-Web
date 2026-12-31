@@ -4,19 +4,19 @@
 
 ## Read this first: "GPT Web Free Auto" and "Think" appear only after you have tried them
 
-Version 0.5 adds `ntl open --web`: type a request once in OpenCode and get the answer back there. It has run end to end against a fake host and **not yet against the real ChatGPT**. So neither mode is in `/models` by default. Each one is added only after a real turn in that mode has gone out and come back on your own account.
+Version 0.5 adds `ntl open --web`: type a request once in OpenCode and get the answer back there. It has run end to end against a fake host. What has run against the real ChatGPT: [docs/v5-1-matrix.md](docs/v5-1-matrix.md) (Vietnamese). Neither mode is in `/models` by default. Each one is added only after a real turn in that mode has gone out and come back on your own account and you confirmed the mode you saw.
 
 It needs an account that shows **Add custom MCP server** and **Tunnel** at chatgpt.com/plugins. `ntl` does not read the ChatGPT page and cannot pick a mode for you. How it works and what is still untested: [docs/v5-transport.md](docs/v5-transport.md) (Vietnamese).
 
 | | Auto | Think |
 | --- | --- | --- |
-| `ntl open --web`: type once, no pasting back | Fake host: works. Real ChatGPT: untested | Same |
+| `ntl open --web`: type once, no pasting back | Fake host: works. Real ChatGPT: see the V5.1 matrix | Same |
 | MANUAL: paste a packet, copy the reply | Works in the OpenCode TUI, tested with sample replies | Same |
-| WEB_MCP: ChatGPT calls `ntl` through a tunnel | Real `tunnel-client`, fake control plane | Same |
+| WEB_MCP: ChatGPT calls `ntl` through a tunnel | Real tunnel connected. Calls from ChatGPT: see the V5.1 matrix | Same |
 | Mode confirmed | Only by what you say you saw | Same |
 | Streaming | No. The answer arrives in one piece | No |
 
-Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64), OpenCode 2.6.7, Brave 159, bubblewrap 0.9.0. Per-item status: [docs/v5-matrix.md](docs/v5-matrix.md).
+Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0. Per-item status: [docs/v5-1-matrix.md](docs/v5-1-matrix.md).
 
 ## First time with ChatGPT Web
 

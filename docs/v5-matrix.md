@@ -1,6 +1,6 @@
 # Ma trận V5
 
-Trạng thái ngày 2026-12-31. PASS, PARTIAL, BLOCKED, FAIL, NOT_RUN. Không cộng điểm giữa các dòng.
+Bản mới hơn: [v5-1-matrix.md](v5-1-matrix.md). Trạng thái ngày 2026-12-31. PASS, PARTIAL, BLOCKED, FAIL, NOT_RUN. Không cộng điểm giữa các dòng.
 
 ## Từng chế độ
 

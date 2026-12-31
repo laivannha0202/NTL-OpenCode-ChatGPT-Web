@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.1 (chưa phát hành)
+
+### Sửa
+
+- Lời xác nhận chế độ gắn với đúng một lượt và hết hạn sau 7 ngày. Trước đây lượt mới dùng lại lời xác nhận cũ mãi mãi.
+- Đổi tài khoản, đổi tunnel hoặc `ntl browser forget` làm các chế độ đã xác nhận rời khỏi `/models`.
+- Mất kết nối giữa lúc gửi được báo là `DELIVERY_UNKNOWN` và không gửi lại. Trước đây thẻ coi là bị từ chối và cho gửi lần nữa.
+- Hủy đúng lúc đang ghi bản vá không còn bị bỏ qua. Thoát hay mất OpenCode giữa lượt cũng hủy lượt đó và dừng test.
+- Sau khi hủy, đoạn chat có thể còn bận không nhận yêu cầu mới cho tới khi bạn báo ChatGPT đã dừng.
+- `ntl tunnel start` chỉ báo xong khi OpenAI đã nhận khóa, và nói rõ lỗi 401, 403, 404. Hai khóa dán dính liền bị từ chối.
+- OpenCode không còn hiện bảng mức suy luận low, medium, high sau khi chọn GPT Web.
+
+### Thêm
+
+- Nhiều phiên làm việc song song trong cùng một dự án, mỗi phiên một task và một worktree. `/ntl-report` ghi `CONFLICT` khi cùng một tệp bị sửa ở hai nơi.
+- `ntl tunnel status` có `polled_at` và `openai_answers`.
+- `scripts/nhap-khoa.sh` và `scripts/live_web.py` để nhập khóa và thử thật trên repo mồi.
+
 ## 0.5.0 (chưa phát hành)
 
 Bản xem trước. `ntl open --web` chưa được thử với ChatGPT thật.

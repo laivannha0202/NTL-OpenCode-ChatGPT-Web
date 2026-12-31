@@ -1,6 +1,6 @@
 # Nối ChatGPT với ntl qua Secure MCP Tunnel
 
-Các lệnh dưới đây đã chạy với tunnel-client 0.0.23 thật và một control plane giả trên localhost. **Chưa chạy với tunnel thật của OpenAI hay với ChatGPT.**
+Các lệnh dưới đây đã chạy với tunnel-client 0.0.23 thật, trên control plane giả và với tunnel thật của OpenAI. Phần nào ChatGPT thật đã gọi tới: [v5-1-matrix.md](v5-1-matrix.md).
 
 ## Kiểm tra quyền trước
 
@@ -31,8 +31,12 @@ install -m 755 tunnel-client ~/.local/bin/
 ```sh
 ntl tunnel setup tunnel_…     # hỏi khóa trên terminal, không hiện ra, không vào lịch sử shell
 ntl tunnel start
-ntl tunnel status             # cần ready: true
+ntl tunnel status             # cần ready: true và openai_answers có 200 hoặc 204
 ```
+
+Muốn được hỏi từng điều kiện an toàn trước khi dán khóa: `scripts/nhap-khoa.sh tunnel_… /đường/dẫn/tunnel-client`.
+
+`ready` do tunnel-client tự báo và vẫn là true khi OpenAI từ chối khóa. Vì vậy `ntl tunnel start` chỉ báo xong sau khi OpenAI đã nhận khóa. `polled_at` là lần cuối OpenAI trả lời khi client hỏi việc. Dán đúng một lần: hai khóa dính liền bị từ chối.
 
 Khóa nằm trong `~/.config/ntl/tunnel.key`, quyền 0600. Chỉ tunnel-client được cho biết đường dẫn. Nó không nằm trên dòng lệnh, trong biến môi trường hay trong nhật ký. Lần sau `ntl open --web` tự chạy tunnel.
 
@@ -58,11 +62,15 @@ ntl open --web --trial auto
 1. Chọn model trong `/models` rồi gõ yêu cầu. OpenCode hiện một dòng `@ntl Gọi open_relay với code …`.
 2. Trong cửa sổ ChatGPT, mở đoạn chat mới, chọn chế độ, dán dòng đó và gửi. Việc này làm một lần cho mỗi phiên OpenCode.
 3. Thẻ NTL hiện ra và gửi yêu cầu. Câu trả lời về OpenCode. Các yêu cầu sau chỉ cần gõ ở OpenCode. Giữ đoạn chat đó mở.
-4. Nhìn xem ChatGPT đã chạy chế độ nào, rồi `ntl modes --trial auto --saw auto`. Từ đó `ntl open --web` có chế độ này trong `/models`.
+4. Nhìn xem ChatGPT đã chạy chế độ nào, rồi `ntl modes --trial auto --saw auto`, trong 30 phút sau lượt đó. Từ đó `ntl open --web` có chế độ này trong `/models`, kèm nhãn `MODE_USER_CONFIRMED`, trong 7 ngày.
 
 Làm tương tự với `--trial think`, sau khi bật Think trong đoạn chat.
 
 Mặc định mỗi bản vá cần `/ntl-approve hash`, rồi bảo ChatGPT tiếp tục. Để tự áp dụng trong worktree riêng: `ntl init --write auto`, giới hạn thêm bằng `--auto-path docs`. Repo gốc không bao giờ bị ghi. `/ntl-report` in lệnh `git apply` để bạn tự đưa vào.
+
+Auto và Think là hai đoạn chat riêng. Chọn model trong `/models` chỉ đưa yêu cầu tới đoạn chat đã nối cho chế độ đó. `ntl` không đổi được chế độ trên web, nên đừng đổi chế độ trong đoạn chat đã nối.
+
+Repo mồi để thử trọn đường này mà không đụng dự án thật: `scripts/live_web.py --help`.
 
 ## Chỉ dùng WEB_MCP, không qua OpenCode
 
@@ -80,11 +88,17 @@ Dán tệp `packet` vào một đoạn chat, duyệt hash khi được hỏi, r�
 
 | Hiện tượng | Kiểm tra |
 | --- | --- |
-| `ntl tunnel start` báo không sẵn sàng | `~/.local/state/ntl/tunnel/client.log`. Thường là khóa thiếu Tunnels **Use** hoặc sai tunnel |
+| `BLOCKED_PERMISSION` khi `ntl tunnel start` | Khóa thiếu Tunnels **Read + Use**, hoặc thuộc tổ chức khác (403). Đừng chọn All để thử |
+| `BLOCKED` có mã 401 hoặc 404 | 401: khóa sai hoặc đã xóa. 404: tunnel không thuộc tổ chức của khóa |
 | Tunnel không hiện trong ChatGPT | Tunnel chưa gắn workspace cá nhân |
 | Thẻ không hiện sau khi dán | Plugin chưa cài, hoặc cần Refresh. Gõ `@` và chọn `ntl` |
 | Thẻ báo mất kết nối | `ntl tunnel status` |
-| OpenCode nói cần bấm nút Gửi | ChatGPT không nhận tin tự động. Bấm nút trong thẻ |
+| `USER_ACTION_REQUIRED` | ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ |
+| `DELIVERY_UNKNOWN` | Không rõ tin đã vào đoạn chat chưa. Có rồi thì chờ. Chưa có thì Esc và gõ lại. `ntl` không tự gửi lại |
+| `REMOTE_CANCEL_UNKNOWN` | Bạn đã hủy trên máy, ChatGPT có thể còn viết. Bấm Dừng trên web, rồi bấm nút trong thẻ để nhận yêu cầu mới |
+| ChatGPT trả lời trên web mà OpenCode vẫn chờ | ChatGPT không gọi `submit_reply`. Nhắn trong đoạn chat đó: `@ntl gọi submit_reply với câu trả lời vừa rồi` |
+| Lỡ đóng đoạn chat có thẻ | Mở lại đoạn chat đó là đủ. Đã xóa thì gõ yêu cầu mới, OpenCode in mã mới cho một đoạn chat mới |
+| `BUSY` khi mở thẻ | Đoạn chat đó đã nối với phiên hoặc chế độ khác. Mở đoạn chat mới |
 | OpenCode báo hết thời gian chờ | Xem cửa sổ ChatGPT. Hết hạn mức thì chờ, `ntl` không đổi chế độ hay gửi lại |
 | `UNAUTHORIZED`, `STALE` | Lượt cũ đã xong hoặc bị hủy. Gõ yêu cầu mới ở OpenCode |
 | Test dài hơn 100 giây | Tunnel giới hạn 120 giây mỗi yêu cầu. Chia nhỏ test |

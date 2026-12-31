@@ -18,7 +18,7 @@ ntl browser forget                      # xóa hẳn đăng nhập trên máy n�
 
 | Muốn | Làm |
 | --- | --- |
-| Đăng xuất khỏi ChatGPT | Bấm đăng xuất trong trang ChatGPT, rồi `ntl setup --account signed-out` |
+| Đăng xuất, hoặc đổi sang tài khoản Free khác | Làm trong trang ChatGPT, rồi `ntl setup --account signed-out`. Mọi chế độ đã xác nhận rời khỏi `/models` |
 | Gỡ đăng nhập provider của OpenCode | `ntl auth logout --profile chatgpt`. Không liên quan cửa sổ này |
 | Xóa mọi thứ cửa sổ đã lưu | `ntl browser close`, rồi `ntl browser forget` |
 
