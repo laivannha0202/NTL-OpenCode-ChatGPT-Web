@@ -32,6 +32,11 @@ Nâng từ 0.5.x: `ntl tunnel start` bằng bản mới, rồi **Refresh tools**
 - Sau khi máy thức dậy, tunnel đã điếc được thay ngay thay vì sau 100 giây.
 - Hủy một câu hỏi tiếp theo không còn làm task đã xong thành tạm dừng.
 - Bản vá đưa mã về trạng thái đã đỏ trước đó làm task dừng, không lặp tới hết số vòng.
+- Hỏi tiếp trên mã đang xanh: ChatGPT chạy test trước rồi vẫn sửa được. Trước đây test xanh khóa task và bản vá mới bị từ chối.
+- ChatGPT chép sai mã của lượt thì được báo để nộp lại, không còn mất câu trả lời. Mã đã sửa xong mà câu trả lời không về thì OpenCode kết thúc lượt bằng kết quả ghi trên máy.
+- Hỏi tiếp kèm câu trả lời ngay trước, nên "câu vừa rồi" không còn bị hiểu là câu cũ hơn.
+- Yêu cầu có ảnh không còn dừng ở `IMAGE_UNSUPPORTED` khi ảnh xem được.
+- Đoạn chat mới ghép chờ 25 giây rồi mới gửi yêu cầu đầu tiên, vì ChatGPT từ chối tin khi còn đang viết.
 
 ## 0.5.2 (chưa phát hành)
 

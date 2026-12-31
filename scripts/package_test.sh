@@ -25,7 +25,7 @@ want=$(python3 -c 'import json; print("ntl", json.load(open("BUILD.json"))["vers
 ./ntl doctor > "$tmp/doctor.txt" || { cat "$tmp/doctor.txt"; exit 1; }
 grep -q '^PASS *sandbox' "$tmp/doctor.txt"; echo "PASS doctor offline"
 scripts/nhap-khoa.sh --help | grep -q TUNNEL_ID
-scripts/live_web.py --ntl ./ntl status | grep -q '^think L1=NOT_RUN'; echo "PASS công cụ thử thật chạy được từ gói"
+scripts/live_v6.py --help >/dev/null; scripts/live_web.py --ntl ./ntl status | grep -q '^think L1=NOT_RUN'; echo "PASS công cụ thử thật chạy được từ gói"
 rm -rf "$HOME/.config/ntl" "$HOME/.local" "$HOME/.cache" scripts/__pycache__
 scripts/demo.sh ./ntl | grep -q '+    return a + b'; echo "PASS demo đỏ rồi xanh"
 

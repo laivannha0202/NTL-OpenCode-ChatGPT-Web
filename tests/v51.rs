@@ -105,7 +105,7 @@ fn round(env: &Env, id: char, mode: &str, meta: Value) {
     // The first request waits until ChatGPT has finished writing about the card.
     let clock = env.dir.join("clock");
     let ahead = fs::read_to_string(&clock).map_or(0, |s| s.trim().parse::<i64>().unwrap());
-    fs::write(clock, (ahead + 12).to_string()).unwrap();
+    fs::write(clock, (ahead + 26).to_string()).unwrap();
     next(&mut mcp, &card);
     relay.reply(&mut mcp, "turn", "x", meta).unwrap();
     mcp.close();

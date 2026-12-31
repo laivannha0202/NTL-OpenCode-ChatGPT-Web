@@ -9,6 +9,8 @@
 | `XẾP HÀNG` | Đủ số yêu cầu đang chạy | Chờ, hoặc `ntl settings parallel 3` |
 | `USER_ACTION_REQUIRED` | ChatGPT không nhận tin tự động | Bấm nút Gửi trong thẻ |
 | `DELIVERY_UNKNOWN` | Không rõ tin đã vào chat chưa | Xem đoạn chat. Có rồi thì chờ, chưa có thì Esc và gõ lại. `ntl` không tự gửi lại |
+| `ChatGPT im lặng đã 90 giây` | Nó còn đang nghĩ, hoặc đã viết xong trong chat mà câu trả lời không về | Xem đoạn chat. Đã viết xong thì gõ ở đó: `Gọi submit_reply với câu trả lời vừa viết` |
+| `câu trả lời không về tới đây` | Mã đã sửa và test đạt, chỉ thiếu lời giải thích | Dùng kết quả ngay bên dưới. Lời giải thích nằm trong đoạn chat |
 | `REMOTE_CANCEL_UNKNOWN` | Đã hủy trên máy, ChatGPT có thể còn viết | Bấm Dừng trên web, rồi bấm nút trong thẻ |
 
 Máy ngủ rồi thức khi OpenCode đang mở: `ntl` kiểm tra tunnel ngay và thay nó nếu OpenAI không trả lời trong 25 giây. Lần gần nhất nằm trong `~/.local/state/ntl/tunnel/wake.json`.

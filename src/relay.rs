@@ -24,11 +24,9 @@ const IDLE_WAIT: Duration = Duration::from_millis(1500);
 const TICK: Duration = Duration::from_millis(100);
 /// A browser lets a hidden tab run its timers once a minute. Longer silence means the tab is gone.
 const CARD_SILENT_S: u64 = 90;
-/// With Think on, ChatGPT goes on writing for some seconds after it opened the card, and refuses a message meanwhile.
-/// Waiting here saves the user the click that a refusal costs.
-const THINK_SETTLES_S: u64 = 12;
-/// Auto once wrote for eight seconds, and refused a message meanwhile.
-const AUTO_SETTLES_S: u64 = 10;
+/// ChatGPT goes on writing after it opened the card, once for 23 seconds, and refuses a message meanwhile. Waiting here, once
+/// per chat, saves the user the click that a refusal costs.
+const SETTLES_S: u64 = 25;
 /// A card in charge asks every few seconds. After this long another one of the same chat steps in.
 const QUIET_S: u64 = 10;
 const SPARE_CARDS: usize = 8;
@@ -671,8 +669,7 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
                 let card = link.card.as_mut().expect("in charge");
                 card.seen_at = now();
                 card.hidden = asker.hidden;
-                let settles = if link.mode == WebMode::Think { THINK_SETTLES_S } else { AUTO_SETTLES_S };
-                let settling = !card.mock && now() < card.opened_at + settles;
+                let settling = !card.mock && now() < card.opened_at + SETTLES_S;
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
                 }
