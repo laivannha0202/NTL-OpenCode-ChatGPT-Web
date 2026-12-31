@@ -75,6 +75,12 @@ pub fn run(paths: Paths, root: &Path, command: &[String]) -> Res<u8> {
     let Some((program, args)) = command.split_first() else { return err("CONFIG", "thiếu lệnh opencode") };
     let batch = args.first().is_some_and(|a| a == "run");
     let host = Arc::new(Host { paths, root: root.to_path_buf(), token, port, modes, batch, waiting: Mutex::default() });
+    // A killed OpenCode leaves its turn open. With no card to ask about it, nobody else would end it.
+    for (link, turn) in relay::orphans(&host.paths) {
+        if let Ok(project) = Project::load_id(&host.paths, &link.workspace_id) {
+            host.stop(&link, &turn, project);
+        }
+    }
     let shared = host.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

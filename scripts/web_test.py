@@ -338,7 +338,28 @@ def tui(host):
         term.close()
     ok(until(lambda: not alive(b"sleep\x0061235")), "OpenCode đóng giữa lượt: test dừng, không còn tiến trình mồ côi")
     ok(until(lambda: last_turn()["state"] == "CANCELLED") and mcp.call("read_slice", task_token=task7, path="calc.py").get("error"), "lượt của OpenCode đã đóng bị hủy, tool đến muộn bị từ chối", last_turn())
+    killed_before_any_card()
     return chat
+
+
+def killed_before_any_card():
+    """OpenCode bị giết khi chưa ai mở thẻ: không thẻ nào hỏi tới lượt đó, nên lần mở sau phải dọn."""
+    states = lambda: [l["last_turn"]["state"] for l in relay()]
+    term = Terminal([*OPEN, "--yes"], REPO, ENV)
+    ok(term.ready(), "mở phiên sẽ bị giết", "\n" + term.screen())
+    ask(term, "Lượt không ai chờ")
+    ok(until(lambda: term.pump(0.1) or "QUEUED" in states()), "lượt đang chờ thẻ", states())
+    for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if b"\0web-host\0" in path.read_bytes():
+                os.kill(int(path.parent.name), signal.SIGKILL)
+        except OSError:
+            pass
+    term.close()
+    ok("QUEUED" in states(), "giết ngang thì lượt còn nằm lại", states())
+    term = Terminal([*OPEN, "--yes"], REPO, ENV)
+    ok(term.ready() and "QUEUED" not in states(), "mở OpenCode lại: lượt mồ côi bị hủy", states())
+    term.close()
 
 
 def interrupt(term):

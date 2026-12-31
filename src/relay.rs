@@ -315,6 +315,11 @@ pub fn orphan(paths: &Paths, link: &Link) -> Option<Turn> {
     lock.try_lock().is_ok().then(|| turn.clone())
 }
 
+/// Every open turn nobody waits for any more, in any project.
+pub fn orphans(paths: &Paths) -> Vec<(Link, Turn)> {
+    all(paths).into_iter().filter_map(|l| orphan(paths, &l).map(|t| (l, t))).collect()
+}
+
 /// The link a card's or a turn's token names. Says nothing about whether the token is right.
 pub fn of_token(paths: &Paths, token: &str) -> Option<Link> {
     let id = token.split_once('.')?.0;
@@ -650,7 +655,7 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
     links.retain(|l| session.is_none_or(|s| l.session == s));
     links.sort_by_key(|l| l.created_at);
     let turn = |t: &Turn| {
-        json!({"id": t.id, "state": t.state, "clicks": t.trail.windows(2).filter(|w| (w[0].0, w[1].0) == (TurnState::NeedsClick, TurnState::Delivered)).count(),
+        json!({"id": t.id, "task_id": t.task_id, "state": t.state, "clicks": t.trail.windows(2).filter(|w| (w[0].0, w[1].0) == (TurnState::NeedsClick, TurnState::Delivered)).count(),
             "trail": t.trail, "answer_sha256": t.answer_sha256})
     };
     let one = |l: &Link| {
