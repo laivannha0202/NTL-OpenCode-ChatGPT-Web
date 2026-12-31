@@ -682,3 +682,104 @@ fn a_closed_opencode_ends_the_work_but_not_the_words() {
     reply(&mut mcp, &token, "xong").unwrap();
     host.wait(0, "xong");
 }
+
+#[test]
+fn a_skill_brings_its_references_only_when_asked_and_only_its_own() {
+    let env = Env::ready(&[]);
+    let dir = env.dir.join("nguon/dong-goi");
+    fs::create_dir_all(dir.join("references")).unwrap();
+    let head = "---\nname: dong-goi\ndescription: d\nmetadata:\n  ntl/version: \"1.0.0\"\n  ntl/triggers: \"đóng gói\"\n  ntl/needs: \"read\"\n---\n";
+    fs::write(dir.join("SKILL.md"), format!("{head}# Đóng gói\nLàm theo bảng.\n")).unwrap();
+    fs::write(dir.join("references/bang.md"), "dòng một\ndòng hai\n").unwrap();
+    assert_eq!(env.ntl(&["skills", "add", dir.to_str().unwrap(), "--yes"]).code, 0);
+    let pack = |request: &str| env.ntl(&["pack", "--yes", "--channel", "web-mcp", request]).json;
+    let mut mcp = Mcp::start(&env);
+    let task = pack("đóng gói calc.py");
+    let packet = fs::read_to_string(task["packet"].as_str().unwrap()).unwrap();
+    assert!(packet.contains("skill:references/bang.md") && !packet.contains("dòng một"), "named, not sent");
+    let read = |mcp: &mut Mcp, token: &str, path: &str| {
+        mcp.call("read_slice", json!({"task_token": token, "path": path, "line_count": 1}))
+    };
+    let token = common::token(&task);
+    let got = read(&mut mcp, &token, "skill:references/bang.md").unwrap();
+    assert_eq!((&got["text"], &got["next_line"]), (&json!("dòng một\n"), &json!(2)));
+    for path in ["skill:SKILL.md", "skill:references/../SKILL.md", "skill:../calc.py", "skill:/etc/hostname", "skill:"] {
+        assert_eq!(read(&mut mcp, &token, path), Err("NOT_FOUND".into()), "{path}");
+    }
+    // Changed behind the user's back: nothing of it is handed out.
+    fs::write(env.dir.join("config/ntl/skills/dong-goi/references/bang.md"), "khác").unwrap();
+    assert_eq!(read(&mut mcp, &token, "skill:references/bang.md"), Err("NOT_FOUND".into()));
+    env.ntl(&["cancel"]);
+    let other = common::token(&pack("sửa lỗi trong calc.py"));
+    assert_eq!(read(&mut mcp, &other, "skill:references/bang.md"), Err("NOT_FOUND".into()), "another request's skill");
+    mcp.close();
+}
+
+/// The hunk that puts another line in place of the one `return` of calc.py.
+fn returns(text: &str, to: &str) -> String {
+    let lines: Vec<_> = text.lines().collect();
+    let at = lines.iter().position(|l| l.trim().starts_with("return")).unwrap();
+    format!("@@ -{at},2 +{at},2 @@\n {}\n-{}\n+    {to}\n", lines[at - 1], lines[at])
+}
+
+#[test]
+fn a_first_patch_that_fails_is_followed_by_one_that_works_in_the_same_task() {
+    let env = Env::ready(&["--write", "auto"]);
+    let task = env.ntl(&["pack", "--yes", "--channel", "web-mcp", "sửa lỗi trong calc.py"]).json;
+    let token = common::token(&task);
+    let mut mcp = Mcp::start(&env);
+    let source = PathBuf::from(task["worktree"].as_str().map_or_else(|| env.worktree().display().to_string(), str::to_string));
+    let mut n = 0;
+    let mut round = |mcp: &mut Mcp, to: &str| -> Result<String, String> {
+        n += 1;
+        let text = fs::read_to_string(source.join("calc.py")).unwrap();
+        let (old, diff) = (sha(text.as_bytes()), returns(&text, to));
+        let changes = json!([{"path": "calc.py", "old_sha256": old, "diff": diff}]);
+        let patch = mcp.call(
+            "propose_patch",
+            json!({"task_token": token, "request_id": format!("p{n}"), "summary": "s", "changes": changes}),
+        )?;
+        let apply = json!({"task_token": token, "request_id": format!("a{n}"), "patch_sha256": patch["patch_sha256"]});
+        mcp.call("apply_approved_patch", apply)?;
+        let test = json!({"task_token": token, "request_id": format!("t{n}"), "test_id": "unit"});
+        Ok(mcp.call("run_named_test", test)?["outcome"].as_str().unwrap().into())
+    };
+    assert_eq!(round(&mut mcp, "return a * b"), Ok("failed".into()));
+    assert_eq!(round(&mut mcp, "return a + b"), Ok("passed".into()));
+    let report = env.ntl(&["report"]).json;
+    assert_eq!((&report["status"], &report["rounds"], &report["task_id"]), (&json!("DONE"), &json!(2), &task["task_id"]));
+    // Graded from outside, on the patch alone and not on what the task says of itself.
+    env.git(&["apply", report["patch_file"].as_str().unwrap()]);
+    let check = "from calc import add; assert add(2, 3) == 5 and add(-1, 1) == 0";
+    let grade = Command::new("python3").args(["-c", check]).current_dir(&env.repo).status().unwrap();
+    assert!(grade.success());
+    mcp.close();
+}
+
+#[test]
+fn three_rounds_are_all_a_task_gets() {
+    let env = Env::ready(&["--write", "auto"]);
+    let task = env.ntl(&["pack", "--yes", "--channel", "web-mcp", "sửa lỗi trong calc.py"]).json;
+    let token = common::token(&task);
+    let mut mcp = Mcp::start(&env);
+    let mut last = Ok(json!(null));
+    for n in 1..=4 {
+        let text = fs::read_to_string(env.worktree().join("calc.py")).unwrap();
+        let diff = returns(&text, &format!("return {n}00"));
+        let changes = json!([{"path": "calc.py", "old_sha256": sha(text.as_bytes()), "diff": diff}]);
+        last = mcp.call(
+            "propose_patch",
+            json!({"task_token": token, "request_id": format!("p{n}"), "summary": "s", "changes": changes}),
+        );
+        let Ok(patch) = &last else { break };
+        let apply = json!({"task_token": token, "request_id": format!("a{n}"), "patch_sha256": patch["patch_sha256"]});
+        last = mcp.call("apply_approved_patch", apply);
+        if last.is_err() {
+            break;
+        }
+        let _ = mcp.call("run_named_test", json!({"task_token": token, "request_id": format!("t{n}"), "test_id": "unit"}));
+    }
+    assert!(last.is_err(), "a fourth patch went in");
+    assert_eq!(env.ntl(&["status"]).json["round"], 3);
+    mcp.close();
+}

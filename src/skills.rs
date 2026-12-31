@@ -56,7 +56,12 @@ pub struct Chosen {
     pub version: String,
     pub why: String,
     pub body: String,
+    /// Files of the skill that ChatGPT may read when it needs them: `references/<name>.md`.
+    pub references: Vec<String>,
 }
+
+/// How ChatGPT names one of them in `read_slice`. No tracked file has such a path.
+pub const REFERENCE: &str = "skill:";
 
 macro_rules! builtin {
     ($($id:literal),*) => { &[$(($id, include_str!(concat!("../skills/", $id, "/SKILL.md")))),*] };
@@ -474,7 +479,8 @@ fn catalog(paths: &Paths, project: Option<&Project>) -> Vec<Entry> {
 fn pick(paths: &Paths, project: Option<&Project>, request: &str) -> Option<Chosen> {
     let chosen = |e: Entry, why: String| {
         let skill = e.skill.filter(|_| e.state == "enabled")?;
-        Some(Chosen { id: e.id, version: e.version, why, body: skill.body })
+        let references = files(paths, project, &e.id, e.scope).into_iter().map(|(name, _)| name).filter(|n| n != "SKILL.md");
+        Some(Chosen { references: references.collect(), id: e.id, version: e.version, why, body: skill.body })
     };
     // `@id` is a call by name; `@src/a.rs`, `@README.md` and addresses are not.
     let named = request.match_indices('@').find_map(|(at, _)| {
@@ -532,6 +538,24 @@ fn pick(paths: &Paths, project: Option<&Project>, request: &str) -> Option<Chose
         }
     }
     best.filter(|_| !tied).and_then(|(_, entry, why)| chosen(entry, why))
+}
+
+/// The files of an installed skill, as they were when the user agreed to it.
+fn files(paths: &Paths, project: Option<&Project>, id: &str, scope: &str) -> Vec<(String, String)> {
+    let root = match (scope, project) {
+        ("user", _) => user_root(paths),
+        ("project", Some(project)) => project_root(paths, project),
+        _ => return vec![],
+    };
+    let agreed = record(&root, id).map(|r| r.current.sha256);
+    bundle(&root.join(id)).ok().filter(|b| Some(&b.sha256) == agreed.as_ref()).map_or_else(Vec::new, |b| b.files)
+}
+
+/// One reference of the skill a task was given. `None`: there is no such file, or the skill was changed or turned off.
+pub fn reference(paths: &Paths, project: &Project, id: &str, name: &str) -> Option<String> {
+    let entry = catalog(paths, Some(project)).into_iter().find(|e| e.id == id && e.state == "enabled")?;
+    let found = files(paths, Some(project), id, entry.scope).into_iter().find(|(file, _)| file == name && name != "SKILL.md");
+    found.map(|(_, text)| text)
 }
 
 /// The skill to send along with a request, never more than one.

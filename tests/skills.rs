@@ -123,6 +123,11 @@ fn choose_picks_one_skill_or_none() {
         ("tự đánh giá và cải tiến ntl", Some("tu-danh-gia")),
         ("sửa lỗi trong @src/calc.py", Some("sua-loi")),
         ("xem giúp mình @qa nhé", Some("qa")),
+        // A word that names another skill's subject is not a request for that kind of work.
+        ("sửa lỗi hàm chia_trang cho đúng với tài liệu trong docstring", Some("sua-loi")),
+        ("test đang đỏ, sửa mã theo tài liệu và README", Some("sua-loi")),
+        ("đọc tài liệu rồi cho biết hàm nào tính thuế", None),
+        ("@sua-loi rồi cập nhật README", Some("sua-loi")),
         ("2 + 2 bằng mấy?", None),
         ("chào bạn, hôm nay thế nào", None),
         ("backend là gì", None),

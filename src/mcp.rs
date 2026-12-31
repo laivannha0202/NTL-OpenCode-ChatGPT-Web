@@ -9,6 +9,7 @@ use crate::patch::{Change, Root};
 use crate::policy;
 use crate::relay::{self, Caller, Link};
 use crate::session::{Status, Store, Task};
+use crate::skills;
 use crate::util::{NtlError, Res, clip, err, io, now, random_hex, sha256};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, Implementation, JsonObject,
@@ -517,6 +518,14 @@ impl Server {
             "read_slice" => {
                 let a: ReadSlice = args(value)?;
                 let task = store.authorize(&a.task_token)?;
+                if let Some(name) = a.path.strip_prefix(skills::REFERENCE) {
+                    // Only the skill this very request came with.
+                    let id = task.skill.as_deref().and_then(|s| s.split(' ').next()).unwrap_or_default();
+                    return match skills::reference(&self.paths, &store.project, id, name) {
+                        Some(text) => Ok(slice(&a, &text, &sha256(text.as_bytes()))),
+                        None => err("NOT_FOUND", format!("{}: skill của yêu cầu này không có tệp đó", a.path)),
+                    };
+                }
                 read_slice(&task, &a)
             }
             "search_text" => {
@@ -565,6 +574,10 @@ fn read_slice(task: &Task, a: &ReadSlice) -> Res<Value> {
         return err("NOT_FOUND", format!("{}: không phải tệp tracked được chia sẻ", a.path));
     }
     let (text, hash) = context::shareable(&Root::open(&task.worktree)?, &a.path)?;
+    Ok(slice(a, &text, &hash))
+}
+
+fn slice(a: &ReadSlice, text: &str, hash: &str) -> Value {
     let start = a.start_line.unwrap_or(1).max(1);
     let total = text.lines().count();
     let (mut out, mut taken) = (String::new(), 0);
@@ -576,7 +589,7 @@ fn read_slice(task: &Task, a: &ReadSlice) -> Res<Value> {
         taken += 1;
     }
     let next = (taken > 0 && start - 1 + taken < total).then_some(start + taken);
-    Ok(json!({"path": a.path, "sha256": hash, "start_line": start, "total_lines": total, "next_line": next, "text": out}))
+    json!({"path": a.path, "sha256": hash, "start_line": start, "total_lines": total, "next_line": next, "text": out})
 }
 
 /// Git picks the files that hold the text, and only those are read. So `files_not_searched` counts the withheld files

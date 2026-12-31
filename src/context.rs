@@ -316,6 +316,11 @@ pub fn mcp_prompt(
             skill.version,
             skill.body.trim()
         ));
+        if !skill.references.is_empty() {
+            let names =
+                skill.references.iter().map(|r| format!("{}{r}", crate::skills::REFERENCE)).collect::<Vec<_>>().join(", ");
+            text.push_str(&format!("Tài liệu kèm skill, chỉ đọc khi thật cần, bằng read_slice với path: {names}\n"));
+        }
     }
     if task.generation > 1 {
         text.push_str("Task này được tiếp tục: hãy gọi git_diff trước để xem phần đã sửa.\n");
