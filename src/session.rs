@@ -576,6 +576,13 @@ impl Store<'_> {
         let (_lock, mut task) = self.locked(Some(task_id), None)?;
         task.token_sha256 = None;
         let mut status = task.status;
+        if status.active() && status != Status::NeedsApproval && task.resting.is_some_and(|r| r != Status::Done) {
+            // Work that ended red may be green by now without a change, say because of a tool that was missing.
+            self.settle(&mut task)?;
+            if task.status == Status::Done {
+                status = Status::Done;
+            }
+        }
         if status.active() && status != Status::NeedsApproval {
             status = task.resting.unwrap_or(Status::Paused);
             task.reason = if status == Status::Done {
@@ -1419,7 +1426,8 @@ impl Store<'_> {
         // The tunnel drops any request older than 120 s, so answer before that.
         self.run_tests(&mut task, Some(test_id), Some(Duration::from_secs(100)), abort)?;
         let mut result = task.runs.last().map(full).unwrap_or_default();
-        if task.status != Status::Paused {
+        // Until a follow-up has changed something, green is where its work starts and must not lock the task.
+        if task.resting.is_none() {
             self.settle(&mut task)?;
         }
         result["task_status"] = json!(task.status);

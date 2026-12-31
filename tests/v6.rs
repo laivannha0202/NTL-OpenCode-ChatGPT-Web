@@ -221,3 +221,27 @@ fn a_new_repository_shows_what_it_would_allow_and_saves_nothing_unasked() {
         "the root of the repository, not the directory"
     );
 }
+
+#[test]
+fn a_follow_up_on_green_work_may_test_first_and_still_change_things() {
+    let env = Env::ready(&["--write", "auto"]);
+    let mut mcp = Mcp::start(&env);
+    let patch = |mcp: &mut Mcp, t: &str, n: &str, diff: &str| {
+        let old = mcp.call("read_slice", json!({"task_token": t, "path": "calc.py"})).unwrap()["sha256"].clone();
+        let change = json!({"task_token": t, "request_id": format!("p{n}"), "summary": "s", "changes": [{"path": "calc.py", "old_sha256": old, "diff": diff}]});
+        let hash = mcp.call("propose_patch", change)?["patch_sha256"].clone();
+        mcp.call("apply_approved_patch", json!({"task_token": t, "request_id": format!("a{n}"), "patch_sha256": hash}))
+    };
+    let test = |mcp: &mut Mcp, t: &str, n: &str| {
+        mcp.call("run_named_test", json!({"task_token": t, "request_id": n, "test_id": "unit"})).unwrap()["task_status"].clone()
+    };
+    let t = common::token(&web_task(&env));
+    patch(&mut mcp, &t, "1", FIX).unwrap();
+    assert_eq!(test(&mut mcp, &t, "t1"), "DONE");
+    let t = common::token(&env.ntl(&["follow", "thêm hàm trừ"]).json);
+    assert_eq!(test(&mut mcp, &t, "t2"), "RUNNING", "green before any change");
+    let more = "@@ -6 +6,5 @@\n-    return a + b\n+    return a + b\n+\n+\n+def tru(a, b):\n+    return a - b\n";
+    assert_eq!(patch(&mut mcp, &t, "2", more).map(|r| r["applied"].clone()), Ok(json!(true)));
+    assert_eq!(test(&mut mcp, &t, "t3"), "DONE");
+    mcp.close();
+}

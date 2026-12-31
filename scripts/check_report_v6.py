@@ -16,7 +16,7 @@ REPORT, MATRIX, CI = (ROOT / "docs" / n for n in ("v6-report.json", "v6-matrix.m
 STATUSES = {"PASS", "PARTIAL", "BLOCKED", "FAIL", "NOT_RUN"}
 KINDS = {"UNIT", "MOCK", "REAL_BROWSER_FIXTURE", "REAL_OPENCODE", "REAL_GPT_FREE", "USER_CONFIRMED"}
 KEEP = ("case", "mode", "result", "why", "evidence", "binary_sha256", "version", "at", "tools", "tests", "rounds", "retried_after_red", "files", "patch_in", "skill", "answer_s", "clicks", "sends", "card_alive_before",
-        "open_s", "recovery", "viewed", "unsupported", "overlapped", "remote_after_cancel", "late_reply_refused", "other_answer_s")
+        "open_s", "recovery", "viewed", "unsupported", "overlapped", "remote_after_cancel", "late_reply_refused", "other_answer_s", "verdict", "independent", "after_review", "before", "after")
 ITEMS = {*(f"P0-0{n}" for n in range(1, 5)), *(f"P1-0{n}" for n in range(1, 9))}
 LEVELS = {f"L{n}" for n in range(14)}
 DOCS = re.compile(r"docs/|[^/]+\.md$")

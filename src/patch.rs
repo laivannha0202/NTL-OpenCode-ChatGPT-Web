@@ -360,6 +360,7 @@ mod tests {
             "a\nB"
         );
         assert_eq!(run("a\nb", "@@ -2 +2 @@\n-b\n\\ No newline at end of file\n+B\n").unwrap(), "a\nB\n");
+        assert_eq!(run("a\nb\n", "@@ -2 +2 @@\n-b\n+B\n\\ No newline at end of file\n").unwrap(), "a\nB");
         assert_eq!(run("", "--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+a\n+b\n").unwrap(), "a\nb\n");
     }
 

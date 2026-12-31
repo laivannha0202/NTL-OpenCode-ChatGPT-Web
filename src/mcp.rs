@@ -406,7 +406,7 @@ impl Server {
         // The packet says it too, but by now that is many tool results ago, and an answer left in the chat never arrives.
         if link.is_some()
             && let Ok(done) = &mut result
-            && (matches!(name, "git_diff" | "task_status") || done["outcome"] == "passed")
+            && done["task_status"] == json!(Status::Done)
         {
             done["before_you_finish"] =
                 json!("Call submit_reply with your whole answer. The user reads OpenCode and never sees this chat.");

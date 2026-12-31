@@ -78,6 +78,22 @@ PAGE = {
 }
 PAGE_ASK = "Hai ảnh gửi kèm là trang trong thư mục trang/, chụp ở bề rộng 390 px rồi 1366 px. Nhìn ảnh, nêu từng lỗi bố cục bạn thấy, rồi sửa HTML và CSS: không cuộn ngang ở 390 px, chữ đọc rõ trên nền, nút và liên kết cao ít nhất 44 px, ở 1366 px ba thẻ nằm cùng một hàng. Không đổi nội dung chữ, không thêm script, không sửa test. Chạy lại test."
 RUST_ASK = "Đây là bản sao an toàn của ntl. Test unit đang đỏ. Đọc output test, tìm nguyên nhân gốc trong mã Rust và sửa tối thiểu. Không sửa test nào, kể cả test nằm trong tệp nguồn. Chạy lại unit và fmt rồi báo nguyên nhân."
+# Test có sẵn không bắt được ca này. Nó được giữ riêng để chấm bản vá, và chỉ nói cho ChatGPT khi bản vá trượt.
+RUST_CASE = '''
+    #[test]
+    fn doc_lap() {
+        for (old, diff, want) in [
+            ("a\\nb\\n", "@@ -2 +2 @@\\n-b\\n+B\\n\\\\ No newline at end of file\\n", "a\\nB"),
+            ("a\\nb", "@@ -2 +2 @@\\n-b\\n\\\\ No newline at end of file\\n+B\\n", "a\\nB\\n"),
+            ("a\\nb", "@@ -2 +2 @@\\n-b\\n\\\\ No newline at end of file\\n+B\\n\\\\ No newline at end of file\\n", "a\\nB"),
+            ("a\\nb", "@@ -1 +1 @@\\n-a\\n+A\\n", "A\\nb"),
+        ] {
+            assert_eq!(run(old, diff).unwrap(), want);
+        }
+    }
+}
+'''
+RUST_REVIEW = "Bản vá của bạn còn sai một ca mà test chưa có. Tệp cũ kết thúc bằng xuống dòng, và bản vá bỏ xuống dòng đó, nghĩa là dấu '\\ No newline at end of file' chỉ đứng sau dòng thêm. Khi đó kết quả phải không còn xuống dòng cuối, nhưng mã của bạn vẫn giữ. Sửa tối thiểu cho đúng cả ca này lẫn các ca đang đạt. Không sửa test. Chạy lại unit và fmt."
 CODE = {"auto": ("kho", SHOP, SHOP_CHECK, SHOP_ASK), "think": ("lich", TIME, TIME_CHECK, TIME_ASK)}
 
 
@@ -365,20 +381,38 @@ def ui(live, results):
         results.add("L10-ui", good, "" if good else report["reason"], before=before, after=after, files=report["changed_files"], viewed=tools.count("view_attachment"), rounds=report["rounds"], repo=live.repo.name, **seen)
 
 
+def graded(live, task):
+    """Áp bản vá lên một bản sao sạch rồi chạy bài chấm riêng. ChatGPT không thấy bài này."""
+    with tempfile.TemporaryDirectory(prefix="ntl-cham-") as tmp:
+        subprocess.run(["git", "clone", "-q", live.repo, f"{tmp}/ma"], check=True)
+        subprocess.run(["git", "-C", f"{tmp}/ma", "apply", live.call("report", "--task", task)["patch_file"]], check=True)
+        source = pathlib.Path(tmp, "ma/src/patch.rs")
+        source.write_text(source.read_text().rstrip().removesuffix("}") + RUST_CASE)
+        out = subprocess.run(["cargo", "test", "--offline", "--bins", "patch::tests"], cwd=f"{tmp}/ma", env={**os.environ, "CARGO_TARGET_DIR": str(STATE / "cham-target")}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if "doc_lap" not in out.stdout:
+            raise Stop("bài chấm riêng không chạy được: " + out.stderr[-400:])
+        return out.returncode == 0
+
+
 def rust(live, results):
     if not (live.repo / "Cargo.toml").exists():
         raise Stop("chưa có bản sao. Tạo bằng ntl improve workspace, rồi cài một lỗi và commit")
+    # Chạy lại sau một bản vá trượt bài chấm riêng: gửi nhận xét như người review, không làm lại từ đầu.
+    before = live.call("status")
+    reviewing = before.get("status") == "DONE" and not graded(live, before["task_id"])
     tui = Tui(live)
     try:
-        turn, _, seen = tui.ask(RUST_ASK)
+        turn, _, seen = tui.ask(RUST_REVIEW if reviewing else RUST_ASK)
     finally:
         tui.close()
     task = turn["task_id"]
     report, verdict = live.call("report", "--task", task), live.call("improve", "check", task)
     clean = not subprocess.run(["git", "-C", live.repo, "status", "--porcelain"], capture_output=True).stdout
     events = [json.loads(l) for l in (STATE.parent / "tasks" / task / "events.jsonl").read_text().splitlines()]
-    good = report["status"] == "DONE" and verdict.get("verdict") == "pass" and clean
-    results.add("L12-rust", good, "" if good else f"{report['status']}: {report['reason']}; {verdict.get('verdict')}: {verdict.get('reasons')}", verdict=verdict.get("verdict"), files=report["changed_files"], rounds=report["rounds"], patch_in=report["patch_in"],
+    # "review" nghĩa là người phải tự đọc. Ở đây luôn thế, vì lỗi được cài bằng một commit sau commit gốc của bản sao.
+    independent = report["status"] == "DONE" and graded(live, task)
+    good = independent and verdict.get("verdict") in ("pass", "review") and clean
+    results.add("L12-rust", good, "" if good else f"{report['status']}: {report['reason']}; bài chấm riêng: {independent}; {verdict.get('verdict')}: {verdict.get('reasons')}", verdict=verdict.get("verdict"), independent=independent, after_review=reviewing, files=report["changed_files"], rounds=report["rounds"], patch_in=report["patch_in"],
                 tests=[f"{e['detail']['id']} {e['detail']['outcome']}" for e in events if e["event"] == "test"], tools=[e["detail"]["tool"] for e in events if e["event"] == "call"], repo=live.repo.name, **seen)
 
 
