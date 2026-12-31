@@ -119,17 +119,20 @@ class Tui:
     def ask(self, text):
         """Gõ một yêu cầu, chờ câu trả lời của đúng lượt đó. Trả (lượt, màn hình)."""
         before = (self.link() or {}).get("last_turn") or {}
+        # Phiên mở lại còn hiện mã của lần ghép trước. Đó không phải lời mời ghép mới.
+        codes = lambda: re.findall(r"open_relayvớicode([0-9a-f]{16}\.[0-9a-f]{24})", re.sub(r"[│┃>`\s]", "", self.term.screen()))
+        shown = set(codes())
         self.type(text)
-        shown, end, last = None, time.time() + WAIT_S, None
+        end, last = time.time() + WAIT_S, None
         while time.time() < end:
             self.term.pump(1)
-            code = re.search(r"open_relay\s+với\s+code\s+([0-9a-f]{16}\.[0-9a-f]{24})", re.sub(r"[│┃>`]|\s+", " ", self.term.screen()))
+            code = next((c for c in codes() if c not in shown), None)
             link = self.link()
-            if code and code[1] != shown and link and link["card"] == "closed":
-                shown = code[1]
+            if code and link and link["card"] == "closed":
+                shown.add(code)
                 self.pairings += 1
                 think = "BẬT Think" if self.live.mode == "think" else "KHÔNG bật Think"
-                print(f"\nCẦN BẠN, một lần: trong cửa sổ ChatGPT của ntl, mở đoạn chat mới, {think}, rồi gửi:\n\n  @ntl Gọi open_relay với code {shown}\n", flush=True)
+                print(f"\nCẦN BẠN, một lần: trong cửa sổ ChatGPT của ntl, mở đoạn chat mới, {think}, rồi gửi:\n\n  @ntl Gọi open_relay với code {code}\n", flush=True)
             turn = (link or {}).get("last_turn")
             if not turn or turn["id"] == before.get("id"):
                 continue

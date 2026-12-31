@@ -1,0 +1,234 @@
+{
+  "observed_at": "2026-12-31",
+  "environment": "CaramOS 1.7 x86_64, OpenCode 2.7.0, Brave 159, tunnel-client 0.0.23, ChatGPT Free",
+  "binary": "0.5.2, build từ mã của `f9825d6`, SHA-256 `12a13a6f98d5d15a…`",
+  "turns": [
+    {
+      "mode": "auto",
+      "case": "ghép lại, chat cũ không khôi phục được",
+      "card_alive_before": false,
+      "pastes": 1,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.4,
+      "answer_s": 169,
+      "result": "PASS"
+    },
+    {
+      "mode": "think",
+      "case": "ghép lại, trước bản sửa 12 giây",
+      "card_alive_before": false,
+      "pastes": 1,
+      "clicks_to_send": 1,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.4,
+      "answer_s": null,
+      "result": "FAIL"
+    },
+    {
+      "mode": "think",
+      "case": "ghép lại, sau bản sửa 12 giây",
+      "card_alive_before": false,
+      "pastes": 1,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.6,
+      "answer_s": 209,
+      "result": "PASS"
+    },
+    {
+      "mode": "auto",
+      "case": "thẻ chết, tự mở đoạn chat đã lưu",
+      "card_alive_before": false,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.4,
+      "answer_s": 26,
+      "result": "PASS"
+    },
+    {
+      "mode": "auto",
+      "case": "mở lại",
+      "card_alive_before": true,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.4,
+      "answer_s": 10,
+      "result": "PASS"
+    },
+    {
+      "mode": "auto",
+      "case": "tiếp theo",
+      "card_alive_before": true,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": null,
+      "answer_s": 8,
+      "result": "PASS"
+    },
+    {
+      "mode": "think",
+      "case": "mở lại",
+      "card_alive_before": true,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.6,
+      "answer_s": 13,
+      "result": "PASS"
+    },
+    {
+      "mode": "think",
+      "case": "tiếp theo",
+      "card_alive_before": true,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": null,
+      "answer_s": 9,
+      "result": "PASS"
+    },
+    {
+      "mode": "think",
+      "case": "mở lại, đổi thứ tự repo",
+      "card_alive_before": true,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.4,
+      "answer_s": 12,
+      "result": "PASS"
+    },
+    {
+      "mode": "auto",
+      "case": "mở lại, đổi thứ tự repo",
+      "card_alive_before": true,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 0,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.4,
+      "answer_s": 9,
+      "result": "PASS"
+    }
+  ],
+  "turn_notes": [
+    "Hai lượt ghép lại mất lâu vì OpenCode chờ chat cũ đủ 2 phút rồi mới đưa mã. Mở hai cửa sổ chat mới để ghép không tính vào cột Cửa sổ mới.",
+    "Lượt Think trước bản sửa bị ChatGPT từ chối tin tự động và cần một lần bấm. Không bấm, lượt bị hủy, không gửi gì. Suy luận: ChatGPT còn đang viết nốt câu trả lời cho `open_relay`.",
+    "Trong sáu lượt có thẻ còn sống, không ai chạm vào cửa sổ ChatGPT. Số bấm gửi lấy từ nhật ký lượt, số cửa sổ đếm qua trình quản lý cửa sổ. Không có yêu cầu duyệt nào của ChatGPT; quyền plugin lần gần nhất được ghi là Allow all, ở V5.1.",
+    "Lúc ghép, thao tác dán, bấm Think và Enter do công cụ thử làm thay người dùng. Người dùng thật vẫn phải tự làm các bước đó."
+  ],
+  "modes": {
+    "auto": "PASS",
+    "think": "PASS"
+  },
+  "cases": [
+    {
+      "name": "Brave và tunnel cùng tắt",
+      "status": "PARTIAL",
+      "evidence": "Thật: `ntl go auto` gõ được sau 5,6 giây, tunnel và cửa sổ tự bật lại, OpenCode báo từng bước. Thẻ không tự sống lại vì phiên trình duyệt trước không còn đoạn chat đó. Yêu cầu bị hủy ở QUEUED, không gửi"
+    },
+    {
+      "name": "V5.1: mở lại sau khi tắt Brave",
+      "status": "FAIL",
+      "evidence": "Thật: sau 45 giây không thẻ nào sống lại. Đây là lý do có bước mở đoạn chat đã lưu"
+    },
+    {
+      "name": "Khôi phục các thẻ cũ của trình duyệt",
+      "status": "PASS",
+      "evidence": "Brave thật trên profile tạm: `--restore-last-session` đưa trang cũ trở lại sau cả TERM và KILL. `browser_test.py`"
+    },
+    {
+      "name": "Máy ngủ thật",
+      "status": "NOT_RUN",
+      "evidence": "Không tự cho máy ngủ. Thẻ im dưới 90 giây được thử với host giả: 20 giây không nghe thấy thì OpenCode báo CHỜ THẺ"
+    },
+    {
+      "name": "Thẻ bị cửa sổ khác che",
+      "status": "PARTIAL",
+      "evidence": "Thật: thẻ Auto bị che vẫn sống vài phút, rồi mất khoảng khi tunnel được thay và không tự về trong 9 phút. Mở đoạn chat đã lưu đưa nó về"
+    },
+    {
+      "name": "Tunnel lỗi, tunnel của bản khác, restart",
+      "status": "PASS",
+      "evidence": "`tunnel_test.py`: khóa bị từ chối, tunnel điếc, tunnel chết giữa phiên, tunnel do bản khác để lại"
+    },
+    {
+      "name": "Hai repo cùng chế độ, một repo nhiều phiên",
+      "status": "PASS",
+      "evidence": "`tests/v52.rs`, `web_test.py`, `live_web_test.py`. Bài thử script đỏ 11 ca trước khi sửa"
+    },
+    {
+      "name": "Xác nhận chế độ quá 7 ngày",
+      "status": "PASS",
+      "evidence": "`tests/v52.rs`: báo rõ, không bắt ghép lại, `--trial` vào đúng phiên cũ"
+    },
+    {
+      "name": "Tin cậy bị thu hồi, phiên bị xóa, bản clone",
+      "status": "PASS",
+      "evidence": "`tests/v52.rs`: không mở phiên nào của nơi khác, không tái dùng ID đã mất"
+    },
+    {
+      "name": "Yêu cầu trùng, trả lời muộn, hủy",
+      "status": "PASS",
+      "evidence": "`tests/v5.rs`, `tests/v51.rs`, `web_test.py`"
+    },
+    {
+      "name": "Provider bẫy",
+      "status": "PASS",
+      "evidence": "`opencode_test.py`, `web_test.py`: cấu hình độc hại của dự án không vào được phiên"
+    },
+    {
+      "name": "Tiến độ, tệp, test và diff trong OpenCode",
+      "status": "PARTIAL",
+      "evidence": "`web_test.py` với OpenCode thật và host giả. Chưa chạy lượt sửa mã với ChatGPT thật trên V5.2"
+    }
+  ],
+  "suites": {
+    "opencode": 89,
+    "web_auto": 136,
+    "web_think": 136,
+    "browser": 21,
+    "tunnel": 42,
+    "cargo": 91
+  },
+  "limits": [
+    "Lần đầu mỗi repo và mỗi chế độ vẫn phải ghép một đoạn chat và bật Think bằng tay. Đây không phải tự động hoàn toàn.",
+    "ChatGPT chỉ chạy thẻ đang nhìn thấy. Đoạn chat dài có thể cần cuộn tới thẻ. Hai đoạn chat đã thử đều ngắn.",
+    "Chọn `auto` hay `think` chỉ chọn đoạn chat. Chế độ thật do người dùng đặt trên web và xác nhận.",
+    "Thẻ đang mở từ trước bản này chỉ nhận phần sửa nút Gửi sau khi bấm **Refresh** ở plugin.",
+    "Mã mở thẻ hết hạn và chỉ dùng một lần, nhưng ghép lại một phiên thì đoạn chat mới chỉ biết phần tóm tắt do `ntl` ghi, không biết hội thoại cũ."
+  ]
+}

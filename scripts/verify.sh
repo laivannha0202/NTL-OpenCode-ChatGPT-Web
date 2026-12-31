@@ -10,6 +10,7 @@ cargo build --locked
 python3 scripts/check_report.py
 python3 scripts/check_report_v4.py
 python3 scripts/check_report_v51.py
+python3 scripts/check_report_v52.py
 python3 scripts/check_secrets.py
 python3 scripts/live_test_test.py
 python3 scripts/live_web_test.py target/release/ntl
