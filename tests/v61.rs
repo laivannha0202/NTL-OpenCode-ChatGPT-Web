@@ -528,3 +528,122 @@ fn a_file_chatgpt_never_opened_is_named_under_its_answer() {
     assert!(missed.contains("anh-1") && !missed.contains("anh-2"), "{missed}");
     assert_eq!(web.turn("s1")["viewed"], json!([ids[1]]));
 }
+
+/// A session whose chat is open, idle, and in a host that lets an app begin chats.
+fn carrier(web: &Web, mcp: &mut Mcp) -> String {
+    let host = web.host(json!([ask("s0", '0', text("mở đầu"))]), &[]);
+    let card = web.pair(mcp, "s0");
+    let (_, _, token) = receive(mcp, &card);
+    reply(mcp, &token, "xong").unwrap();
+    host.wait(0, "xong");
+    assert_eq!(host.exit(), 0);
+    assert_eq!(idle(mcp, &card)["pair"], Value::Null);
+    card
+}
+
+/// What an idle card of a capable host does every other second.
+fn idle(mcp: &mut Mcp, card: &str) -> Value {
+    mcp.call("relay_next", json!({"card": card, "view": "0123+new"})).unwrap()
+}
+
+fn taken(mcp: &mut Mcp, card: &str) -> Value {
+    until("a request to carry", || Some(idle(mcp, card)["pair"].clone()).filter(Value::is_object))
+}
+
+fn posted(mcp: &mut Mcp, card: &str, pair: &Value, outcome: &str) -> Value {
+    mcp.call("relay_sent", json!({"card": card, "turn_id": pair["id"], "outcome": outcome})).unwrap()["open"].clone()
+}
+
+fn tokens(pair: &Value) -> (String, String) {
+    let text = pair["text"].as_str().unwrap();
+    let word = |mark: &str| text.split_once(mark).unwrap().1.split_whitespace().next().unwrap().to_string();
+    (word("task_token: "), word("với turn_token "))
+}
+
+#[test]
+fn a_new_session_is_answered_without_pairing_when_another_chat_is_open() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    let second = json!({"pause": "go", "session": "s1", "model": "auto", "trace": "b".repeat(32),
+        "messages": [{"role": "user", "content": text("một")}, {"role": "user", "content": text("còn hai thì sao")}]});
+    let host = web.host(json!([ask("s1", 'a', text("một")), second]), &[]);
+    let pair = taken(&mut mcp, &card);
+    assert!(pair["text"].as_str().unwrap().contains("một"));
+    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null, "it leaves once");
+    assert_eq!(posted(&mut mcp, &card, &pair, "accepted"), true);
+    assert_eq!(posted(&mut mcp, &card, &pair, "accepted"), false, "and is reported once");
+    let (_, token) = tokens(&pair);
+    reply(&mut mcp, &token, "MỘT LÀ SỐ LẺ").unwrap();
+    let shown = host.wait(0, "MỘT LÀ SỐ LẺ");
+    assert!(!shown.contains("open_relay"), "nobody was asked to pair anything: {shown}");
+    assert!(host.wait(0, "UNKNOWN").contains("đoạn chat riêng"), "the mode is not claimed");
+    // The next question goes to yet another chat, which has seen nothing, so it takes the answer along.
+    host.go("go");
+    let pair = taken(&mut mcp, &card);
+    let said = pair["text"].as_str().unwrap();
+    assert!(said.contains("còn hai thì sao") && said.contains("MỘT LÀ SỐ LẺ") && said.contains("- Yêu cầu 1: một"), "{said}");
+    posted(&mut mcp, &card, &pair, "accepted");
+    let (_, token) = tokens(&pair);
+    let answered =
+        mcp.request("tools/call", json!({"name": "submit_reply", "arguments": {"turn_token": token, "text": "hai là số chẵn"}}));
+    host.wait(1, "hai là số chẵn");
+    drop(host);
+    // The user opens that chat after all. Its card is this session's from then on.
+    let own = answered["result"]["_meta"]["ntl/card"].as_str().unwrap().to_string();
+    idle(&mut mcp, &own);
+    let _host = web.host(json!([ask("s1", 'c', text("ba"))]), &[]);
+    let (message, _, _) = receive(&mut mcp, &own);
+    assert!(message.contains("ba"));
+    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
+}
+
+#[test]
+fn a_request_nobody_could_carry_waits_for_the_user_and_a_doubtful_one_is_not_repeated() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    let host = web.host(json!([ask("s1", 'a', text("bị từ chối"))]), &[]);
+    let pair = taken(&mut mcp, &card);
+    assert_eq!(posted(&mut mcp, &card, &pair, "refused"), true);
+    assert!(host.wait(0, "open_relay").contains("Chưa có gì được gửi"));
+    assert_eq!(web.turn("s1")["state"], "QUEUED");
+    let own = web.pair(&mut mcp, "s1");
+    let (message, _, token) = receive(&mut mcp, &own);
+    assert!(message.contains("bị từ chối"), "the very request that waited");
+    reply(&mut mcp, &token, "xong").unwrap();
+    // The host never said what became of it.
+    let host = web.host(json!([ask("s2", 'b', text("mất dấu"))]), &[]);
+    let pair = taken(&mut mcp, &card);
+    posted(&mut mcp, &card, &pair, "unknown");
+    host.wait(0, "DELIVERY_UNKNOWN");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null, "never a second time");
+    let (task, token) = tokens(&pair);
+    mcp.call("project_summary", json!({"task_token": task})).unwrap();
+    assert_eq!(web.turn("s2")["state"], "STARTED", "it had arrived");
+    reply(&mut mcp, &token, "vẫn tới nơi").unwrap();
+    host.wait(0, "vẫn tới nơi");
+}
+
+#[test]
+fn a_carried_request_that_is_called_off_blocks_nothing_and_think_is_never_carried() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    let host = web.host(json!([ask("s1", 'a', text("sẽ bỏ"))]), &[]);
+    let pair = taken(&mut mcp, &card);
+    posted(&mut mcp, &card, &pair, "accepted");
+    drop(host);
+    let _host = web.host(json!([ask("s1", 'b', text("tiếp theo"))]), &[]);
+    let next = taken(&mut mcp, &card);
+    assert!(next["text"].as_str().unwrap().contains("tiếp theo"));
+    let (task, token) = tokens(&pair);
+    assert!(reply(&mut mcp, &token, "muộn").is_err() && mcp.call("git_diff", json!({"task_token": task})).is_err());
+    let mut think = ask("s3", 'c', text("nghĩ kỹ"));
+    think["model"] = json!("think");
+    let host = web.host(json!([think]), &[]);
+    host.wait(0, "bật Think");
+    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
+    assert_eq!(web.turn("s3")["state"], "QUEUED");
+}

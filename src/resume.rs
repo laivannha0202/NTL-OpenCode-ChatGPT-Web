@@ -346,11 +346,6 @@ impl Recovery {
 
     fn invite(&self, paths: &Paths) {
         for link in relay::waiting(paths, &self.workspace_id) {
-            // Another chat's card may begin this one, and then nobody has to do anything in the browser.
-            if relay::launching(paths, &link.link_id, || browser::home(paths)).unwrap_or(false) {
-                let _ = relay::recovering(paths, &link.link_id, "launch");
-                continue;
-            }
             let Ok(Some(code)) = relay::take_invitation(paths, &link.link_id) else { continue };
             // With an address bar, because the user is to copy the chat's address from it.
             let how = match open_chat(paths, &link.link_id, &invitation(&code), false) {

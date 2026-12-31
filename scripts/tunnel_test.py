@@ -288,7 +288,7 @@ def managed(plane):
         plane.handshake()
         tools = plane.answer(plane.send("tools/list"))["resp_json"]["result"]["tools"]
         hidden = [t["name"] for t in tools if t.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]]
-        ok(len(tools) == 18 and hidden == ["relay_next", "relay_sent", "ntl_home"], "serve --web qua tunnel: 18 tool, ba tool model không thấy", tools)
+        ok(len(tools) == 17 and hidden == ["relay_next", "relay_sent"], "serve --web qua tunnel: 17 tool, hai tool chỉ dành cho thẻ", tools)
         card = plane.answer(plane.send("resources/read", {"uri": "ui://ntl/relay-3.html"}))["resp_json"]["result"]["contents"][0]
         ok(card["mimeType"] == "text/html;profile=mcp-app" and card["_meta"]["ui"]["csp"]["connectDomains"] == [], "thẻ đi qua tunnel, không gọi địa chỉ ngoài", card)
 

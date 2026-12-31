@@ -37,6 +37,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const HOLD_WAIT: Duration = Duration::from_secs(2);
 /// How long a paired chat may stay silent before OpenCode offers a new code. Until then the old one can still come back.
 const REPAIR_S: u64 = 120;
+/// How long a chat that was lost may take to come back before the request goes to a new one, when that can be done.
+const CARRY_AFTER_S: u64 = 60;
 /// ChatGPT sometimes writes its answer in the chat and never hands it in. Its tools have long been quiet by then.
 const UNSENT_S: u64 = 90;
 
@@ -301,7 +303,7 @@ impl Host {
         check_attachments(&text)?;
         let project = Project::find(&self.paths, &self.root)?;
         let link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
-        if self.batch && !link.card_alive() {
+        if self.batch && !link.card_alive() && !(mode == WebMode::Auto && relay::can_carry(&self.paths, &link.link_id)) {
             return Err(refuse(
                 "400 Bad Request",
                 "phiên này chưa có thẻ NTL đang mở. Mở nó trong TUI trước: ntl open --web, rồi dùng run với --session của phiên đó",
@@ -352,7 +354,9 @@ impl Host {
         turn: &Turn,
         project: Project,
     ) -> Result<(), Refusal> {
-        let code = if link.has_card() { None } else { Some(relay::new_code(&self.paths, &link.link_id, windows())?) };
+        // A session without a chat of its own: the card of another chat may post the request into a new one.
+        let mut carrying = !link.has_card() && relay::carry(&self.paths, &link.link_id)?;
+        let code = if link.has_card() || carrying { None } else { Some(relay::new_code(&self.paths, &link.link_id, windows())?) };
         let store = Store { paths: &self.paths, project: project.clone() };
         let mut work = Work::of(store.load(&turn.task_id).ok().as_ref());
         let began = work.clone();
@@ -360,7 +364,12 @@ impl Host {
         work.skill = None;
         let mut lost = Lost { asked: now(), told: link.has_card() && !link.card_alive(), ..Lost::default() };
         let mut reply = Reply::start(stream, &request.model);
-        if let Some(code) = code {
+        if carrying {
+            reply.note(
+                "ĐANG MỞ ĐOẠN CHAT MỚI: một thẻ NTL đang mở gửi yêu cầu này vào một đoạn chat riêng, chế độ mặc định của tài khoản. \
+                 Bạn không cần làm gì.",
+            );
+        } else if let Some(code) = code {
             let others = relay::paired(&self.paths, &link.workspace_id, link.mode).len();
             reply.note(&starter(&link, &code, others, windows()));
         } else if lost.told {
@@ -426,7 +435,13 @@ impl Host {
                     }
                     // Not worth failing an answer that is here already.
                     let _ = resume::remember(&self.paths, &link);
-                    if first && !resume::chat_saved(&self.paths, &link) {
+                    if link.turn.as_ref().is_some_and(|t| t.carried) {
+                        reply.text("\n\n");
+                        reply.note(
+                            "Lượt này chạy trong một đoạn chat riêng, đứng đầu danh sách của ChatGPT. Hỏi tiếp cứ gõ ở đây: ntl gửi kèm lịch sử \
+                             của việc này. Chế độ do trang quyết định, ntl ghi UNKNOWN.",
+                        );
+                    } else if first && !resume::chat_saved(&self.paths, &link) {
                         reply.text("\n\n");
                         reply.note(
                             "ĐÃ GHÉP. Một lần cho phiên này: trong cửa sổ ChatGPT bấm Ctrl+L, Ctrl+C rồi gõ /ntl-chat ở đây. Lần sau thẻ vắng, \
@@ -456,6 +471,13 @@ impl Host {
                     });
                 }
                 Some((TurnState::Queued, _)) => {
+                    if std::mem::replace(&mut carrying, link.offered()) && !carrying && !link.has_card() {
+                        let code = relay::new_code(&self.paths, &link.link_id, windows())?;
+                        reply.note(
+                            "Không thẻ nào gửi được yêu cầu vào đoạn chat mới. Chưa có gì được gửi, bạn không phải gõ lại.",
+                        );
+                        reply.note(&starter(&link, &code, 0, windows()));
+                    }
                     for news in lost.news(&self.paths, &link) {
                         reply.note(&news);
                     }
@@ -483,7 +505,12 @@ impl Host {
                     if std::mem::take(&mut lost.told) {
                         reply.note("ĐÃ NỐI LẠI. Đoạn chat đã nhận yêu cầu.");
                     } else if stage == TurnState::Queued {
-                        reply.note("ĐÃ GỬI: đoạn chat đã nhận yêu cầu.");
+                        let new = link.turn.as_ref().is_some_and(|t| t.carried);
+                        reply.note(if new {
+                            "ĐÃ GỬI vào đoạn chat mới."
+                        } else {
+                            "ĐÃ GỬI: đoạn chat đã nhận yêu cầu."
+                        });
                     }
                     if current == TurnState::Started && stage != current {
                         reply.note("CHATGPT ĐANG LÀM: đã gọi tool của ntl.");
@@ -609,8 +636,10 @@ impl Host {
             .into_iter()
             .find(|t| t.oc_session.as_deref() == session && t.channel == Channel::WebMcp && t.worktree.is_dir())
             .filter(|t| !store.behind(t));
+        // Everything a chat needs to know, unless this one goes to a chat that has seen the work before it.
+        let whole = mine.is_none() || !link.card_alive();
         let started = match mine {
-            Some(task) => store.follow(text, Some(link.mode), !link.card_alive(), Some(&task.task_id), session)?,
+            Some(task) => store.follow(text, Some(link.mode), whole, Some(&task.task_id), session)?,
             None => store.start(StartOptions {
                 request: text.into(),
                 channel: Channel::WebMcp,
@@ -632,8 +661,8 @@ impl Host {
         broken("queue")?;
         // ChatGPT's own words of the last request it finished here. One that was called off has none to offer.
         let before = link.last_answer().filter(|a| a.task_id == task_id).map(|a| a.text.as_str());
-        let packet = format!("{packet}{}{}", context::answered(before), context::attachments(&sent));
-        let new = relay::NewTurn { id: turn_id.into(), key, task_id, files: sent };
+        let packet = format!("{packet}{}{}", context::answered(before, whole), context::attachments(&sent));
+        let new = relay::NewTurn { id: turn_id.into(), key, task_id, files: sent, whole };
         relay::queue(&self.paths, &link.link_id, new, |token| context::web_message(&packet, token))
     }
 
@@ -698,6 +727,8 @@ struct Lost {
     code: bool,
     /// Said that the card took the request and went quiet.
     handed: bool,
+    /// Offered the request to the cards of other chats.
+    offered: bool,
 }
 
 impl Lost {
@@ -713,7 +744,6 @@ impl Lost {
                     self.code = true;
                     link.invite().map_or_else(String::new, |code| starter(link, code, 0, true))
                 }
-                "launch" => "ĐANG TỰ GHÉP: một thẻ NTL đang mở được nhờ bắt đầu đoạn chat mới. Bạn không cần làm gì. Không được thì ntl mở cửa sổ ghép.".into(),
                 "invite" => "ĐÃ MỞ cửa sổ ghép. Làm theo dòng hướng dẫn ở trên, một lần.".into(),
                 "chat" => "ĐANG NỐI LẠI: đã mở đoạn chat đã lưu của phiên này.".into(),
                 "wake" => {
@@ -744,8 +774,17 @@ impl Lost {
                 )
             });
         }
+        if quiet >= CARRY_AFTER_S && !link.card_alive() && !std::mem::replace(&mut self.offered, true) {
+            // Refused when the request was written for the old chat and would make no sense in another.
+            if relay::carry(paths, &link.link_id).unwrap_or(false) {
+                out.push(
+                    "Đoạn chat cũ chưa trở lại, nên một thẻ NTL khác đang gửi yêu cầu vào một đoạn chat mới, kèm lịch sử của việc này.".into(),
+                );
+            }
+        }
         if quiet >= REPAIR_S
             && !link.card_alive()
+            && !link.offered()
             && (!self.code || link.code_used())
             && let Ok(code) = relay::new_code(paths, &link.link_id, false)
         {

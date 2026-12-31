@@ -111,7 +111,7 @@ const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toSt
 let got = "", begins = false
 const next = () => tool("relay_next", { view: view + (begins ? "+new" : ""), got, hidden: document.hidden }, 20)
 
-/** Begins a new chat for another OpenCode session, the way the host documents for apps. ntl gave this to one card only. */
+/** Posts the request of another OpenCode session into a new chat, the way the host documents for apps. ntl gave it to one card only. */
 async function begin(pair) {
   say("Đang mở đoạn chat mới cho một phiên OpenCode khác. Nếu ChatGPT hỏi, bạn tự quyết định.")
   await report(pair.id, await send(pair.text, { "openai/message": { target: "new" } }))
@@ -133,9 +133,6 @@ async function run() {
       else if (turn.standby) {
         say("Thẻ khác của đoạn chat này đang nhận yêu cầu. Thẻ này trực thay khi cần.")
         await pause(8000)
-      } else if (turn.home) {
-        say("NTL đang trực để tự ghép phiên OpenCode mới ở chế độ Auto. Giữ trang này mở nếu muốn. Phiên Think cần bạn tự bật Think.")
-        if (document.hidden) await pause(3000)
       } else {
         say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")
         if (turn.busy) await pause(2000) // the tunnel carries one call at a time; leave it to ChatGPT's tools

@@ -685,7 +685,7 @@ def main():
 
     host = Host()
     names = [t["name"] for t in host.mcp.ask("tools/list", {})["tools"]]
-    ok(names[-5:] == ["open_relay", "submit_reply", "relay_next", "relay_sent", "ntl_home"], "serve --web thêm năm tool", names)
+    ok(names[-4:] == ["open_relay", "submit_reply", "relay_next", "relay_sent"], "serve --web thêm bốn tool", names)
     ok(host.mcp.call("open_relay", code="0" * 16 + ".x")["error"] == "UNAUTHORIZED", "mã mở thẻ sai bị từ chối")
     chat = tui(host)
     chat.hide()

@@ -1165,7 +1165,7 @@ mod tests {
         tray_remove(&paths, "s1", late[0]["id"].as_str().unwrap()).unwrap();
         let ids: Vec<String> = reserve(&paths, &link, "t3", &[]).unwrap().into_iter().map(|m| m.id).collect();
         let late = tray_add(&paths, "s1", vec![text("e.txt", "năm")]).unwrap();
-        let new = relay::NewTurn { id: "t3".into(), key: "k", task_id: "x", files: vec![] };
+        let new = relay::NewTurn { id: "t3".into(), key: "k", task_id: "x", files: vec![], whole: true };
         relay::queue(&paths, &link.link_id, new, |_| "tin".into()).unwrap();
         drop(hold);
         let left = tray_list(&paths, "s1").unwrap();

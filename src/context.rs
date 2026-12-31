@@ -240,9 +240,11 @@ fn render_run(run: &TestRun, mark: &str) -> String {
 
 /// ChatGPT's own last answer. It went out as an argument of a tool, which it may not see any more, and then a follow-up
 /// about "that" is about something older.
-pub fn answered(before: Option<&str>) -> String {
+/// A chat that has not seen it gets more of it.
+pub fn answered(before: Option<&str>, unseen: bool) -> String {
     before.map_or_else(String::new, |text| {
-        format!("\nCÂU TRẢ LỜI BẠN VỪA GỬI CHO YÊU CẦU NGAY TRƯỚC (có thể đã rút gọn)\n{}\n", clip(text.trim(), 1500))
+        let text = clip(text.trim(), if unseen { 12_000 } else { 1500 });
+        format!("\nCÂU TRẢ LỜI BẠN VỪA GỬI CHO YÊU CẦU NGAY TRƯỚC (có thể đã rút gọn)\n{text}\n")
     })
 }
 
