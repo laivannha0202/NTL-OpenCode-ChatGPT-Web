@@ -10,6 +10,7 @@ use crate::policy;
 use crate::probe;
 use crate::runner::{self, Outcome, TestRun};
 use crate::select::{self, Pick, Selection};
+use crate::skills;
 use crate::util::{Res, atomic_write, clip, err, git, git_text, io, now, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -484,7 +485,10 @@ impl Store<'_> {
                     evidence::Kind::Product
                 };
                 let nonce = evidence::issue(self.paths, &self.project.workspace_id, &task.task_id, task.generation, kind)?;
-                context::mcp_prompt(self, task, &requests, &format!("{}.{secret}", task.task_id), &nonce, full)?
+                let skill = skills::choose(self.paths, &self.project, requests.last().map_or("", String::as_str));
+                task.skill = skill.as_ref().map(|s| format!("{} {} ({})", s.id, s.version, s.why));
+                let token = format!("{}.{secret}", task.task_id);
+                context::mcp_prompt(self, task, &requests, &token, &nonce, full, skill.as_ref())?
             }
         };
         // A new message proves nothing about the mode the previous one ran in.

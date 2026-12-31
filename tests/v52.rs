@@ -183,7 +183,8 @@ fn an_old_confirmation_is_not_a_lost_card_and_lost_trust_ends_everything() {
     );
     fs::remove_file(go.env.dir.join("clock")).unwrap();
     fs::remove_file(go.env.dir.join(format!("config/ntl/projects/{}.json", workspace(&repo)))).unwrap();
-    assert_eq!(go.code(&repo, &["think"]), "NOT_TRUSTED");
+    assert_eq!(go.code(&repo, &["think"]), "NEEDS_CONFIRM", "asks again, as for a new repository");
+    assert!(!go.env.dir.join(format!("config/ntl/projects/{}.json", workspace(&repo))).exists());
     assert_eq!(go.env.ntl(&["modes"]).json["workspace_id"], Value::Null);
 }
 

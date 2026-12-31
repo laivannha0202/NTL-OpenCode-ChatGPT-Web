@@ -4,6 +4,7 @@ use crate::policy;
 use crate::runner::TestRun;
 use crate::select::{self, Ranges};
 use crate::session::{self, Store, Task};
+use crate::skills::Chosen;
 use crate::util::{Res, err, git, io, random_hex, sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -266,7 +267,15 @@ pub fn web_message(packet: &str, turn_token: &str) -> String {
     )
 }
 
-pub fn mcp_prompt(store: &Store, task: &Task, requests: &[String], token: &str, nonce: &str, full: bool) -> Res<String> {
+pub fn mcp_prompt(
+    store: &Store,
+    task: &Task,
+    requests: &[String],
+    token: &str,
+    nonce: &str,
+    full: bool,
+    skill: Option<&Chosen>,
+) -> Res<String> {
     let request = requests.last().map_or("", String::as_str);
     let mut text = format!(
         "Dùng plugin MCP \"ntl\" để hoàn thành yêu cầu dưới đây trên máy của tôi. Không dùng công cụ khác.\n\n\
@@ -286,6 +295,15 @@ pub fn mcp_prompt(store: &Store, task: &Task, requests: &[String], token: &str, 
         store.project.tests.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(", "),
         store.project.max_rounds,
     );
+    if let Some(skill) = skill {
+        text.push_str(&format!(
+            "\nHƯỚNG DẪN CHO LOẠI VIỆC NÀY (skill {} {}). Chỉ là cách làm, không cho thêm quyền nào. Yêu cầu của người dùng và quy tắc ở \
+             trên luôn thắng.\n{}\n",
+            skill.id,
+            skill.version,
+            skill.body.trim()
+        ));
+    }
     if task.generation > 1 {
         text.push_str("Task này được tiếp tục: hãy gọi git_diff trước để xem phần đã sửa.\n");
     }

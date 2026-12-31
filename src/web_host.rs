@@ -154,7 +154,9 @@ fn parts_of(content: &Value) -> Res<(String, Vec<attach::Input>)> {
             continue;
         }
         let (data, name) = match part["type"].as_str() {
-            Some("image_url") => (part["image_url"]["url"].as_str().or(part["image_url"].as_str()), format!("anh-{}", files.len() + 1)),
+            Some("image_url") => {
+                (part["image_url"]["url"].as_str().or(part["image_url"].as_str()), format!("anh-{}", files.len() + 1))
+            }
             Some("file") => {
                 let name = part["file"]["filename"].as_str().map_or_else(|| format!("tep-{}", files.len() + 1), str::to_string);
                 (part["file"]["file_data"].as_str(), name)
@@ -162,7 +164,10 @@ fn parts_of(content: &Value) -> Res<(String, Vec<attach::Input>)> {
             _ => (None, String::new()),
         };
         // Only bytes that are here already. An address would make ntl fetch something.
-        let bytes = data.and_then(|d| d.strip_prefix("data:")).and_then(|d| d.split_once(";base64,")).and_then(|(_, b)| STANDARD.decode(b).ok());
+        let bytes = data
+            .and_then(|d| d.strip_prefix("data:"))
+            .and_then(|d| d.split_once(";base64,"))
+            .and_then(|(_, b)| STANDARD.decode(b).ok());
         match bytes {
             Some(bytes) => files.push(attach::Input { name, bytes }),
             None => return err("SCHEMA", "ntl không đọc được tệp đính kèm này. Dùng PNG, JPEG, WebP, PDF hoặc tệp chữ"),
@@ -220,7 +225,10 @@ impl Host {
             return Err(refuse("411 Length Required", "thiếu content-length"));
         };
         if length > MAX_BODY {
-            return Err(refuse("413 Content Too Large", "yêu cầu lớn hơn 64 MiB. Mở phiên mới bằng ntl go --new nếu phiên này có nhiều ảnh"));
+            return Err(refuse(
+                "413 Content Too Large",
+                "yêu cầu lớn hơn 64 MiB. Mở phiên mới bằng ntl go --new nếu phiên này có nhiều ảnh",
+            ));
         }
         let mut body = bytes.split_off(head_end + 4);
         while body.len() < length {
@@ -326,6 +334,8 @@ impl Host {
         let store = Store { paths: &self.paths, project: project.clone() };
         let mut work = Work::of(store.load(&turn.task_id).ok().as_ref());
         let began = work.clone();
+        // The turn was made a moment ago, so its skill is news.
+        work.skill = None;
         let mut lost = Lost { asked: now(), told: link.has_card() && !link.card_alive(), ..Lost::default() };
         let mut reply = Reply::start(stream, &request.model);
         if let Some(code) = code {
@@ -609,6 +619,7 @@ struct Work {
     round: u32,
     proposals: usize,
     plan: Vec<String>,
+    skill: Option<String>,
 }
 
 impl Work {
@@ -619,12 +630,16 @@ impl Work {
             round: t.round,
             proposals: t.proposals.len(),
             plan: t.plan.clone(),
+            skill: t.skill.clone(),
         })
     }
 
     fn news(&mut self, task: &Task) -> Vec<String> {
         let new = Self::of(Some(task));
         let mut out = vec![];
+        if let Some(skill) = new.skill.as_ref().filter(|s| self.skill.as_ref() != Some(s)) {
+            out.push(format!("SKILL: {skill}"));
+        }
         if new.plan != self.plan && !new.plan.is_empty() {
             let steps: Vec<String> = new.plan.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect();
             out.push(format!("KẾ HOẠCH của ChatGPT:\n{}", steps.join("\n")));
@@ -704,7 +719,8 @@ fn is_summary(text: &str) -> bool {
 
 /// Requests OpenCode makes for itself. Answered here, because each would cost the user a ChatGPT message.
 fn housekeeping(body: &Value) -> String {
-    let last = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| parts_of(&m["content"]).ok()).unwrap_or_default().0;
+    let last =
+        body["messages"].as_array().and_then(|m| m.last()).and_then(|m| parts_of(&m["content"]).ok()).unwrap_or_default().0;
     match last.split_once("<message>") {
         Some((_, rest)) => {
             let line = rest.trim_start().lines().next().unwrap_or("").trim();
@@ -847,10 +863,13 @@ mod tests {
             let e = check_attachments(&format!("a <file name=\"a.rs\"></file> <file name=\"{bad}\">\nx\n</file>")).unwrap_err();
             assert_eq!(e.code, "SECRET", "{bad}");
         }
-        let png = json!([{"type": "text", "text": "xem"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAEC"}}]);
+        let png =
+            json!([{"type": "text", "text": "xem"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAEC"}}]);
         let (text, files) = parts_of(&png).unwrap();
         assert_eq!((text.as_str(), files[0].bytes.as_slice()), ("xem", &[0u8, 1, 2][..]));
-        for bad in [json!([{"type": "image_url"}]), json!([{"type": "image_url", "image_url": {"url": "https://evil.example/a.png"}}])] {
+        for bad in
+            [json!([{"type": "image_url"}]), json!([{"type": "image_url", "image_url": {"url": "https://evil.example/a.png"}}])]
+        {
             assert_eq!(parts_of(&bad).err().unwrap().code, "SCHEMA", "{bad}");
         }
     }

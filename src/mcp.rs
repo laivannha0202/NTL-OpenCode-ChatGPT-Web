@@ -10,9 +10,9 @@ use crate::relay::{self, Caller, Link};
 use crate::session::{Status, Store, Task};
 use crate::util::{NtlError, Res, clip, err, io, now, random_hex, sha256};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, Implementation, JsonObject, ListResourcesResult,
-    ListToolsResult, MetaObject, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
-    Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, Implementation, JsonObject,
+    ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
@@ -222,7 +222,8 @@ fn tools(web: bool) -> Vec<Tool> {
         tool(
             "set_plan",
             "Show the user the steps you will take before you change code. Call once per request that changes code.",
-            false,
+            // Notes something for the user and touches nothing of theirs.
+            true,
             &["task_token", "steps"],
             json!({"task_token": token, "steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": s("One short step")}}),
         ),
