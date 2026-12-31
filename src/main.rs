@@ -1,3 +1,4 @@
+mod attach;
 mod auth;
 mod browser;
 mod capability;
@@ -332,6 +333,13 @@ enum Cmd {
         #[command(subcommand)]
         command: improve::Cmd,
     },
+    /// Khay ảnh, PDF và tệp chữ bạn chủ động chọn để gửi ChatGPT, cho terminal không dán được
+    Attach {
+        #[arg(long, value_name = "ID")]
+        session: String,
+        #[command(subcommand)]
+        command: attach::Cmd,
+    },
     /// Xem hoặc đổi một lựa chọn: ntl settings parallel 3
     Settings {
         #[arg(requires = "value")]
@@ -354,6 +362,9 @@ enum Cmd {
     /// Một yêu cầu JSON từ plugin OpenCode qua stdin
     #[command(hide = true)]
     Rpc,
+    /// Giải mã tệp đính kèm bên trong bubblewrap
+    #[command(hide = true)]
+    AttachWorker { kind: String },
     /// Cầu nối bên trong ntl open --web
     #[command(hide = true)]
     WebHost {
@@ -813,6 +824,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Update { command } => update::run(paths, Project::find(paths, &dir), command),
         Cmd::Improve { command } => improve::run(paths, Project::find(paths, &dir), command),
         Cmd::Settings { name, value } => settings::run(paths, name.as_deref().zip(value.as_deref())),
+        Cmd::Attach { session, command } => attach::run(paths, &dir, &session, command),
         Cmd::Cost => Ok(guard::last_report(paths)),
         Cmd::Probe { command: ProbeCmd::Start } => probe::start(paths),
         Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
@@ -820,7 +832,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Clean => store()?.clean(),
         Cmd::Install { dry_run } => install::install(paths, dry_run),
         Cmd::Uninstall { dry_run, purge } => install::uninstall(paths, dry_run, purge),
-        Cmd::Mcp { .. } | Cmd::Rpc | Cmd::WebHost { .. } => unreachable!("handled in main"),
+        Cmd::Mcp { .. } | Cmd::Rpc | Cmd::WebHost { .. } | Cmd::AttachWorker { .. } => unreachable!("handled in main"),
     }
 }
 
@@ -907,6 +919,10 @@ fn main() -> ExitCode {
     let name = matches.subcommand_name().unwrap_or_default().to_string();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let as_json = cli.json;
+    // The sandbox has no home to load paths from, and the worker needs none.
+    if let Cmd::AttachWorker { kind } = &cli.command {
+        return attach::worker(kind);
+    }
     let result = Paths::load().and_then(|paths| {
         paths.ensure()?;
         match &cli.command {
