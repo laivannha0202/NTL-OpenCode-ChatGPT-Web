@@ -18,6 +18,8 @@
 ### Sửa
 
 - `scripts/live_web.py` có thể chọn thẻ của repo khác, thẻ thử hoặc phiên vừa hủy khi có nhiều phiên cùng chế độ. Nay nó chỉ nhận đúng repo và chế độ, và dừng lại khi có nhiều hơn một.
+- Đoạn chat Think mới ghép không còn từ chối yêu cầu đầu tiên chỉ vì ChatGPT đang viết nốt. Thẻ chờ 12 giây rồi mới nhận.
+- Hủy ở OpenCode khi thẻ đang hiện nút Gửi không còn làm thẻ kẹt ở nút đó. Cần bấm **Refresh** ở plugin sau khi nâng cấp.
 - Ma trận V5.1 ghi Think 0 lần bấm mỗi lượt. Đúng ra lượt đầu phải bấm một lần.
 
 ## 0.5.1 (chưa phát hành)

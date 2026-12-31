@@ -23,6 +23,9 @@ const IDLE_WAIT: Duration = Duration::from_millis(1500);
 const TICK: Duration = Duration::from_millis(100);
 /// A browser lets a hidden tab run its timers once a minute. Longer silence means the tab is gone.
 const CARD_SILENT_S: u64 = 90;
+/// With Think on, ChatGPT goes on writing for some seconds after it opened the card, and refuses a message meanwhile.
+/// Waiting here saves the user the click that a refusal costs.
+const THINK_SETTLES_S: u64 = 12;
 pub const TURN_TTL_S: u64 = 1500;
 const MAX_ANSWER: usize = 256 * 1024;
 const KEPT_LINKS: usize = 100;
@@ -103,6 +106,8 @@ struct Card {
     secret_sha256: String,
     mock: bool,
     seen_at: u64,
+    #[serde(default)]
+    opened_at: u64,
     #[serde(default)]
     conversation: Option<String>,
     #[serde(default)]
@@ -498,6 +503,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
             secret_sha256: sha256(secret.as_bytes()),
             mock: caller.mock,
             seen_at: now(),
+            opened_at: now(),
             conversation: caller.conversation.clone(),
             subject: caller.subject.clone(),
         });
@@ -535,11 +541,13 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
             let found = update(paths, id, |link| {
                 let Some(card) = link.card.as_mut().filter(|c| c.secret_sha256 == hash) else { return closed() };
                 card.seen_at = now();
+                let settling = link.mode == WebMode::Think && !card.mock && now() < card.opened_at + THINK_SETTLES_S;
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
                 }
                 let Some(turn) = link.turn.as_mut().filter(|t| t.open()) else { return Ok((true, None)) };
                 let found = match turn.state {
+                    TurnState::Queued if settling => return Ok((true, None)),
                     TurnState::Queued => {
                         turn.enter(TurnState::Delivered);
                         turn.view = asker.view.clone();

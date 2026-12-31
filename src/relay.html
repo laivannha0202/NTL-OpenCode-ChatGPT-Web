@@ -43,11 +43,18 @@ const pause = (ms) => new Promise((done) => {
 })
 addEventListener("online", () => wake())
 document.addEventListener("visibilitychange", () => document.hidden || wake())
-const click = async (label) => {
+// `still` is asked now and then whether the button makes sense any more: the user may have cancelled in OpenCode.
+const click = async (label, still) => {
   button.textContent = label
   button.hidden = false
-  await new Promise((done) => { button.onclick = done })
+  let pressed = false
+  const press = new Promise((done) => { button.onclick = () => { pressed = true; done() } })
+  while (!pressed) {
+    await Promise.race([press, pause(5000)])
+    if (!pressed && !(await still().catch(() => true))) break
+  }
   button.hidden = true
+  return pressed
 }
 const lost = (error) => error.code === "CLOSED" || error.code === "UNAUTHORIZED"
 
@@ -78,7 +85,8 @@ async function deliver(turn) {
   for (let asks = Boolean(turn.click); ;) {
     if (asks) {
       say("ChatGPT chưa nhận tin tự động. Bấm nút để gửi.")
-      await click("Gửi yêu cầu này vào đoạn chat")
+      const still = async () => (await tool("relay_next", { view, got }, 20)).turn_id === turn.turn_id
+      if (!(await click("Gửi yêu cầu này vào đoạn chat", still))) return
       if (!(await report(turn.turn_id, "clicked"))) return
     }
     say("Đang gửi yêu cầu. Nếu ChatGPT hỏi, bạn tự quyết định.")
@@ -104,8 +112,8 @@ async function run() {
       if (turn.turn_id) got = turn.turn_id
       if (turn.stopped) {
         say("Đã hủy trên máy. ChatGPT có thể vẫn đang trả lời. Bấm Dừng trên web nếu cần.")
-        await click("ChatGPT đã dừng, nhận yêu cầu mới")
-        await report(turn.stopped, "stopped")
+        const still = async () => (await tool("relay_next", { view, got }, 20)).stopped === turn.stopped
+        if (await click("ChatGPT đã dừng, nhận yêu cầu mới", still)) await report(turn.stopped, "stopped")
       } else if (turn.turn_id) await deliver(turn)
       else {
         say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")

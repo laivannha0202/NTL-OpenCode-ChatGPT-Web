@@ -128,6 +128,11 @@ fn a_mock_turn_proves_nothing_and_a_wrong_mode_is_not_verified() {
         queued(&env, "think");
         let mut mcp = Mcp::with(&env, &flags, "it");
         let card = open(&mut mcp);
+        if real {
+            // Think is still writing about the card it just opened, and would refuse a message.
+            assert_eq!(mcp.call("relay_next", json!({"card": card})).unwrap(), json!({"turn_id": null, "busy": false}));
+            fs::write(env.dir.join("clock"), "12").unwrap();
+        }
         mcp.call("relay_next", json!({"card": card})).unwrap();
         reply(&mut mcp, "x").unwrap();
         mcp.close();

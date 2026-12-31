@@ -312,6 +312,18 @@ def tui(host):
         ok(term.wait("Sau-khi-bam", 30) and chat.messages.empty(), "bấm một lần gửi đúng một lần", "\n" + term.screen())
         ok(last_turn()["clicks"] == 2, "số lần bấm được đếm đúng", last_turn())
 
+        # Người dùng hủy ở OpenCode trong khi thẻ còn hiện nút: nút tự biến mất, thẻ nhận yêu cầu sau.
+        chat.refuse = 1
+        ask(term, "Lượt bị từ chối rồi hủy")
+        ok(until(lambda: term.pump(0.2) or last_turn()["state"] == "NEEDS_CLICK", 30), "thẻ hiện nút cho lượt sắp hủy", last_turn())
+        interrupt(term)
+        ok(until(lambda: term.pump(0.1) or last_turn()["state"] == "CANCELLED"), "hủy khi thẻ đang chờ bấm")
+        ask(term, "Lượt sau nút cũ")
+        text, _, turn_after, _ = chat.receive()
+        ok("Lượt sau nút cũ" in text and last_turn()["clicks"] == 0, "nút cũ không giữ chân thẻ, không cần bấm", text)
+        mcp.call("submit_reply", turn_token=turn_after, text="Sau-nut-cu")
+        ok(term.wait("Sau-nut-cu", 30) and chat.messages.empty(), "yêu cầu đã hủy không bao giờ được gửi", "\n" + term.screen())
+
         # Host nhận tin rồi im lặng, và trang bị tải lại. Không ai biết đã gửi chưa nên không được gửi lại.
         chat.hang = True
         ask(term, "Lượt mất dấu")
