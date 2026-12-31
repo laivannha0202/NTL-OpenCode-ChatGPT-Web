@@ -37,10 +37,10 @@ cd dự-án
 ntl go auto                          # hoặc: ntl go think. Chỉ ntl go: chế độ vừa dùng thành công ở repo này
 ```
 
-Gõ yêu cầu, chờ câu trả lời ngay tại đó. Giữ mở đoạn chat đã ghép trong cửa sổ ChatGPT của `ntl` thì không phải dán hay bấm gì.
+Gõ yêu cầu, chờ câu trả lời ngay tại đó. Giữ mở đoạn chat đã ghép trong cửa sổ ChatGPT của `ntl` thì không phải dán hay bấm gì. Để cửa sổ khác che nó cũng được, nhưng đừng thu nhỏ: thẻ sẽ tắt sau khoảng 5 phút.
 
 - `ntl go` tự bật tunnel. Thẻ NTL vắng thì nó mở lại cửa sổ với các thẻ lần trước. ChatGPT chỉ chạy thẻ đang nhìn thấy, nên có lúc bạn phải đưa đoạn chat lên trước và cuộn tới thẻ. OpenCode nói rõ khi cần.
-- `ntl go auto --save-chat` lưu liên kết đoạn chat một lần, để lần sau `ntl` tự mở đúng đoạn đó.
+- `ntl go auto --save-chat` lưu liên kết đoạn chat một lần, để lần sau `ntl` tự mở đúng đoạn đó. Đoạn chat đã dài thì vẫn cần cuộn lên thẻ một lần.
 - `ntl go auto --new` mở phiên sạch, cần một đoạn chat mới. `ntl` không bao giờ nối phiên mới vào hội thoại cũ. `--pick` để chọn trong các phiên đã ghép.
 - Lời xác nhận chế độ hết hạn sau 7 ngày. `ntl go` in ra cách xác nhận lại, không phải ghép lại.
 

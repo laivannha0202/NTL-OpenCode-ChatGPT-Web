@@ -1,24 +1,24 @@
 {
-  "tested_sha": "e67f5b42403e40172d4adbaccc5ac758fe9ced4b",
-  "tested_tree": "003e02f78be28c4a5acfb9b7b729b50b82937871",
+  "tested_sha": "ab2df367bc7ee6f4824a5d2b3ccffb4ad12d7e04",
+  "tested_tree": "8fd1a4156521f106e6ac2e16141e0219d748c34c",
   "result": "PASS",
   "where": "máy của chủ repo, không phải GitHub Actions",
   "git_status": "sạch, clone riêng của tested_sha",
   "counts": {
-    "PASS": 468,
+    "PASS": 538,
     "FAIL": 0,
     "SKIPPED": 0
   },
   "suites": {
     "opencode": 89,
-    "web_auto": 110,
-    "web_think": 110,
-    "browser": 11,
-    "tunnel": 41,
-    "cargo": 85
+    "web_auto": 136,
+    "web_think": 136,
+    "browser": 21,
+    "tunnel": 42,
+    "cargo": 91
   },
-  "started_at": "2026-12-31T02:00:22Z",
-  "finished_at": "2026-12-31T02:14:23Z",
+  "started_at": "2026-12-31T03:28:27Z",
+  "finished_at": "2026-12-31T03:49:32Z",
   "system": "Linux 7.0.0-56-generic",
   "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
   "opencode": "opencode v2.7.0",
@@ -28,21 +28,21 @@
       "name": "msrv",
       "command": "cargo +1.89.0 check --locked",
       "exit_code": 0,
-      "seconds": 35,
+      "seconds": 36,
       "status": "PASS"
     },
     {
       "name": "verify",
       "command": "scripts/verify.sh",
       "exit_code": 0,
-      "seconds": 769,
+      "seconds": 1189,
       "status": "PASS"
     },
     {
       "name": "package",
       "command": "scripts/package-linux.sh",
       "exit_code": 0,
-      "seconds": 35,
+      "seconds": 38,
       "status": "PASS"
     },
     {

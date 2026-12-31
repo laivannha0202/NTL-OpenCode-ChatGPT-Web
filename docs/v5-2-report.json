@@ -1,7 +1,7 @@
 {
   "observed_at": "2026-12-31",
   "environment": "CaramOS 1.7 x86_64, OpenCode 2.7.0, Brave 159, tunnel-client 0.0.23, ChatGPT Free",
-  "binary": "0.5.2, build từ mã của `f9825d6`, SHA-256 `12a13a6f98d5d15a…`",
+  "binary": "0.5.2, build từ mã của `f9825d6`. Hàng cần một lần cuộn đo với `ab2df36`",
   "turns": [
     {
       "mode": "auto",
@@ -58,6 +58,20 @@
       "open_s": 3.4,
       "answer_s": 26,
       "result": "PASS"
+    },
+    {
+      "mode": "auto",
+      "case": "thẻ chết, chat đã dài, tự mở đoạn chat đã lưu",
+      "card_alive_before": false,
+      "pastes": 0,
+      "clicks_to_send": 0,
+      "scrolls": 1,
+      "approvals": 0,
+      "logins": 0,
+      "new_windows": 0,
+      "open_s": 3.8,
+      "answer_s": null,
+      "result": "PARTIAL"
     },
     {
       "mode": "auto",
@@ -148,7 +162,8 @@
     "Hai lượt ghép lại mất lâu vì OpenCode chờ chat cũ đủ 2 phút rồi mới đưa mã. Mở hai cửa sổ chat mới để ghép không tính vào cột Cửa sổ mới.",
     "Lượt Think trước bản sửa bị ChatGPT từ chối tin tự động và cần một lần bấm. Không bấm, lượt bị hủy, không gửi gì. Suy luận: ChatGPT còn đang viết nốt câu trả lời cho `open_relay`.",
     "Trong sáu lượt có thẻ còn sống, không ai chạm vào cửa sổ ChatGPT. Số bấm gửi lấy từ nhật ký lượt, số cửa sổ đếm qua trình quản lý cửa sổ. Không có yêu cầu duyệt nào của ChatGPT; quyền plugin lần gần nhất được ghi là Allow all, ở V5.1.",
-    "Lúc ghép, thao tác dán, bấm Think và Enter do công cụ thử làm thay người dùng. Người dùng thật vẫn phải tự làm các bước đó."
+    "Lúc ghép, thao tác dán, bấm Think và Enter do công cụ thử làm thay người dùng. Người dùng thật vẫn phải tự làm các bước đó.",
+    "Hàng cần cuộn không gửi yêu cầu nào: chỉ đo thẻ có trở lại không. Trang mở ở cuối đoạn chat, thẻ NTL nằm phía trên nên chưa chạy, và sống lại ngay sau một lần cuộn."
   ],
   "modes": {
     "auto": "PASS",
@@ -176,9 +191,9 @@
       "evidence": "Không tự cho máy ngủ. Thẻ im dưới 90 giây được thử với host giả: 20 giây không nghe thấy thì OpenCode báo CHỜ THẺ"
     },
     {
-      "name": "Thẻ bị cửa sổ khác che",
+      "name": "Thẻ sống bao lâu khi không ai nhìn cửa sổ",
       "status": "PARTIAL",
-      "evidence": "Thật: thẻ Auto bị che vẫn sống vài phút, rồi mất khoảng khi tunnel được thay và không tự về trong 9 phút. Mở đoạn chat đã lưu đưa nó về"
+      "evidence": "Thật, với `ab2df36`: bị cửa sổ khác che suốt 8 phút, thẻ vẫn hỏi đều, nhịp dưới 6 giây. Khi cửa sổ bị thu nhỏ, thẻ tắt sau 5 phút và cần cuộn lại"
     },
     {
       "name": "Tunnel lỗi, tunnel của bản khác, restart",
@@ -225,8 +240,9 @@
     "cargo": 91
   },
   "limits": [
+    "Đừng thu nhỏ cửa sổ ChatGPT của `ntl`. Để nó nằm dưới cửa sổ khác thì được.",
     "Lần đầu mỗi repo và mỗi chế độ vẫn phải ghép một đoạn chat và bật Think bằng tay. Đây không phải tự động hoàn toàn.",
-    "ChatGPT chỉ chạy thẻ đang nhìn thấy. Đoạn chat dài có thể cần cuộn tới thẻ. Hai đoạn chat đã thử đều ngắn.",
+    "ChatGPT chỉ chạy thẻ đang nhìn thấy. `ntl` mở đúng đoạn chat đã lưu nhưng trang mở ở cuối, nên đoạn chat đã dài cần một lần cuộn lên tới thẻ. `ntl` không cuộn thay được vì nó không điều khiển trang.",
     "Chọn `auto` hay `think` chỉ chọn đoạn chat. Chế độ thật do người dùng đặt trên web và xác nhận.",
     "Thẻ đang mở từ trước bản này chỉ nhận phần sửa nút Gửi sau khi bấm **Refresh** ở plugin.",
     "Mã mở thẻ hết hạn và chỉ dùng một lần, nhưng ghép lại một phiên thì đoạn chat mới chỉ biết phần tóm tắt do `ntl` ghi, không biết hội thoại cũ."

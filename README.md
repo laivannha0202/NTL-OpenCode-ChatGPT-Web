@@ -37,10 +37,10 @@ cd project
 ntl go auto                          # or: ntl go think. Plain ntl go repeats the mode that last worked here
 ```
 
-Type your request and wait for the answer right there. While the paired chat stays open in `ntl`'s ChatGPT window, there is nothing to paste or press.
+Type your request and wait for the answer right there. While the paired chat stays open in `ntl`'s ChatGPT window, there is nothing to paste or press. Other windows may cover it, but do not minimise it: the card stops after about 5 minutes.
 
 - `ntl go` turns the tunnel on. If the NTL card is gone it reopens the window with last time's tabs. ChatGPT only runs a card that is on screen, so you may have to bring the chat to the front and scroll to the card; OpenCode tells you when.
-- `ntl go auto --save-chat` stores the chat's address once, so `ntl` can reopen exactly that chat.
+- `ntl go auto --save-chat` stores the chat's address once, so `ntl` can reopen exactly that chat. In a long chat you still scroll up to the card once.
 - `ntl go auto --new` opens a clean session and needs a new chat. A new session is never joined to an old conversation. `--pick` lists the paired sessions.
 - Your word about the mode expires after 7 days. `ntl go` prints how to renew it, without pairing again.
 
