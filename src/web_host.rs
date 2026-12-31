@@ -688,8 +688,15 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let dir = std::env::temp_dir().join(format!("ntl-host-{}-{port}", std::process::id()));
         let at = |name: &str| dir.join(name).join("ntl");
-        let paths =
-            Paths { config: at("c"), state: at("s"), cache: at("h"), data: at("d"), opencode: dir.join("o"), home: dir.clone() };
+        let paths = Paths {
+            config: at("c"),
+            state: at("s"),
+            cache: at("h"),
+            data: at("d"),
+            opencode: dir.join("o"),
+            home: dir.clone(),
+            profile: "default".into(),
+        };
         paths.ensure().unwrap();
         let (modes, waiting) = (vec![WebMode::Auto], Mutex::default());
         let host = Host { paths, root: dir.clone(), token: "right".into(), port, modes, batch: false, waiting };

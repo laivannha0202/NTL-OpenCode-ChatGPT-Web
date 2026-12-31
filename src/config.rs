@@ -2,6 +2,7 @@
 //! patch can change which root is trusted, which tests exist, or whether writes need approval.
 use crate::util::{Res, atomic_write, err, git_text, io, private_dir, sha256};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub struct Paths {
@@ -12,18 +13,63 @@ pub struct Paths {
     pub data: PathBuf,
     pub opencode: PathBuf,
     pub home: PathBuf,
+    /// Which account profile these belong to. `default` uses the directories every version before 0.6 used.
+    pub profile: String,
+}
+
+pub const DEFAULT_PROFILE: &str = "default";
+
+/// The profile the user chose last, unless this process was told another one.
+fn active_profile(config: &Path) -> String {
+    let told = std::env::var("NTL_PROFILE").ok().filter(|p| valid_profile(p));
+    let chosen = || std::fs::read_to_string(config.join("active-profile")).ok().map(|p| p.trim().to_string());
+    told.or_else(|| chosen().filter(|p| valid_profile(p))).unwrap_or_else(|| DEFAULT_PROFILE.into())
+}
+
+/// Profile ids are made by ntl. The names users give them are only labels.
+pub fn valid_profile(id: &str) -> bool {
+    id == DEFAULT_PROFILE || (id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 impl Paths {
     /// `ntl open` points XDG_* at a private OpenCode profile. These carry the real locations to the `ntl` it spawns.
-    pub fn inherited(&self) -> [(&'static str, &Path); 4] {
+    pub fn inherited(&self) -> [(&'static str, &OsStr); 5] {
+        // <base>/ntl, or <base>/ntl/profiles/<id>.
+        let up = if self.profile == DEFAULT_PROFILE { 1 } else { 3 };
+        fn at(path: &Path, up: usize) -> &OsStr {
+            path.ancestors().nth(up).expect("made by for_profile").as_os_str()
+        }
         [
-            ("NTL_XDG_CONFIG_HOME", self.config.parent().expect("ends in ntl")),
-            ("NTL_XDG_STATE_HOME", self.state.parent().expect("ends in ntl")),
-            ("NTL_XDG_CACHE_HOME", self.cache.parent().expect("ends in ntl")),
-            ("NTL_XDG_DATA_HOME", self.data.parent().expect("ends in ntl")),
+            ("NTL_XDG_CONFIG_HOME", at(&self.config, up)),
+            ("NTL_XDG_STATE_HOME", at(&self.state, up)),
+            ("NTL_XDG_CACHE_HOME", at(&self.cache, up)),
+            ("NTL_XDG_DATA_HOME", at(&self.data, up)),
+            ("NTL_PROFILE", self.profile.as_ref()),
         ]
     }
+
+    /// The directories of the default profile, which also hold what all profiles share.
+    pub fn shared(&self) -> Self {
+        self.for_profile(DEFAULT_PROFILE)
+    }
+
+    pub fn for_profile(&self, id: &str) -> Self {
+        let up = if self.profile == DEFAULT_PROFILE { 0 } else { 2 };
+        let at = |path: &Path| {
+            let shared = path.ancestors().nth(up).expect("made by for_profile");
+            if id == DEFAULT_PROFILE { shared.to_path_buf() } else { shared.join("profiles").join(id) }
+        };
+        Self {
+            config: at(&self.config),
+            state: at(&self.state),
+            cache: at(&self.cache),
+            data: at(&self.data),
+            opencode: self.opencode.clone(),
+            home: self.home.clone(),
+            profile: id.into(),
+        }
+    }
+
     pub fn load() -> Res<Self> {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) else {
             return err("IO", "HOME không hợp lệ");
@@ -35,14 +81,17 @@ impl Paths {
                 .unwrap_or_else(|| home.join(fallback))
         };
         let config = dir("XDG_CONFIG_HOME", ".config");
-        Ok(Self {
+        let profile = active_profile(&config.join("ntl"));
+        let shared = Self {
             opencode: config.join("opencode"),
             config: config.join("ntl"),
             state: dir("XDG_STATE_HOME", ".local/state").join("ntl"),
             cache: dir("XDG_CACHE_HOME", ".cache").join("ntl"),
             data: dir("XDG_DATA_HOME", ".local/share").join("ntl"),
             home,
-        })
+            profile: DEFAULT_PROFILE.into(),
+        };
+        Ok(shared.for_profile(&profile))
     }
 
     pub fn ensure(&self) -> Res<()> {

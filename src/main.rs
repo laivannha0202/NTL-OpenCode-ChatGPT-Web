@@ -3,20 +3,26 @@ mod browser;
 mod capability;
 mod config;
 mod context;
+mod dashboard;
 mod evidence;
 mod guard;
+mod improve;
 mod install;
 mod mcp;
 mod modes;
 mod patch;
 mod policy;
 mod probe;
+mod profile;
 mod relay;
 mod resume;
 mod runner;
 mod select;
 mod session;
+mod settings;
+mod skills;
 mod tunnel;
+mod update;
 mod util;
 mod web_host;
 
@@ -278,6 +284,37 @@ enum Cmd {
     Mcp {
         #[command(subcommand)]
         command: McpCmd,
+    },
+    /// Hồ sơ tài khoản: mỗi hồ sơ có trình duyệt, tunnel, khóa, phiên và dự án riêng
+    Profile {
+        #[command(subcommand)]
+        command: profile::Cmd,
+    },
+    /// Trang quản trị trên 127.0.0.1, chỉ chạy khi bạn mở
+    Dashboard {
+        #[command(subcommand)]
+        command: dashboard::Cmd,
+    },
+    /// Hướng dẫn theo loại việc cho ChatGPT
+    Skills {
+        #[command(subcommand)]
+        command: skills::Cmd,
+    },
+    /// Bản mới đặt cạnh bản đang dùng, kiểm chứng rồi mới đổi
+    Update {
+        #[command(subcommand)]
+        command: update::Cmd,
+    },
+    /// Số đo cục bộ và tự đánh giá
+    Improve {
+        #[command(subcommand)]
+        command: improve::Cmd,
+    },
+    /// Xem hoặc đổi một lựa chọn: ntl settings parallel 3
+    Settings {
+        #[arg(requires = "value")]
+        name: Option<String>,
+        value: Option<String>,
     },
     /// Cài ntl vào ~/.local/bin và plugin vào OpenCode của user hiện tại
     Install {
@@ -716,6 +753,12 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
                 |what| Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?)),
             )
         }
+        Cmd::Profile { command } => profile::run(paths, Project::find(paths, &dir), command),
+        Cmd::Dashboard { command } => dashboard::run(paths, Project::find(paths, &dir), command),
+        Cmd::Skills { command } => skills::run(paths, Project::find(paths, &dir), command),
+        Cmd::Update { command } => update::run(paths, Project::find(paths, &dir), command),
+        Cmd::Improve { command } => improve::run(paths, Project::find(paths, &dir), command),
+        Cmd::Settings { name, value } => settings::run(paths, name.as_deref().zip(value.as_deref())),
         Cmd::Cost => Ok(guard::last_report(paths)),
         Cmd::Probe { command: ProbeCmd::Start } => probe::start(paths),
         Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
