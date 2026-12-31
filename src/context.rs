@@ -5,7 +5,7 @@ use crate::runner::TestRun;
 use crate::select::{self, Ranges};
 use crate::session::{self, Store, Task};
 use crate::skills::Chosen;
-use crate::util::{Res, err, git, io, random_hex, sha256};
+use crate::util::{Res, clip, err, git, io, random_hex, sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -236,6 +236,14 @@ fn render_run(run: &TestRun, mark: &str) -> String {
         "test_id={} kết quả={:?} exit={:?}\n<<<OUTPUT {mark}\n{}\nOUTPUT {mark}>>>\n",
         run.test_id, run.outcome, run.exit_code, run.output
     )
+}
+
+/// ChatGPT's own last answer. It went out as an argument of a tool, which it may not see any more, and then a follow-up
+/// about "that" is about something older.
+pub fn answered(before: Option<&str>) -> String {
+    before.map_or_else(String::new, |text| {
+        format!("\nCÂU TRẢ LỜI BẠN VỪA GỬI CHO YÊU CẦU NGAY TRƯỚC (có thể đã rút gọn)\n{}\n", clip(text.trim(), 1500))
+    })
 }
 
 /// The files the user attached to this request. The model sees nothing of them until it asks, so it has to be told to.

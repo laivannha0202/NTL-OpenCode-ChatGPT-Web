@@ -490,7 +490,8 @@ impl Host {
                 attach::store(&store.dir(&task_id).join("attach"), &media)
             })
             .and_then(|sent| {
-                let packet = format!("{packet}{}", context::attachments(&sent));
+                let before = link.turn.as_ref().and_then(|t| t.answer.as_deref());
+                let packet = format!("{packet}{}{}", context::answered(before), context::attachments(&sent));
                 relay::queue(&self.paths, &link.link_id, key, &task_id, |token| context::web_message(&packet, token))
             });
         if queued.is_err() {

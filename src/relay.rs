@@ -629,7 +629,9 @@ impl Asker {
 /// The card's question: is there something to post? Answers at once if so, or if a turn is under way.
 pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) -> Res<Value> {
     let (id, hash) = split(card)?;
-    let end = Instant::now() + IDLE_WAIT;
+    // Every open chat gets its turn in the tunnel, however many there are.
+    let open = all(paths).iter().filter(|l| l.card_alive()).count().max(1) as u32;
+    let end = Instant::now() + IDLE_WAIT / open;
     let mut first = true;
     loop {
         // Look without the lock; take it only when there is something to change.

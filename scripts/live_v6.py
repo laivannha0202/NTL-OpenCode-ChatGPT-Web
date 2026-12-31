@@ -6,6 +6,7 @@
   live_v6.py --ntl NTL --mode auto|think image    L10: hai ảnh sinh ngẫu nhiên và một PDF, đáp án không nằm trong repo hay yêu cầu
   live_v6.py --ntl NTL --mode auto|think pdf      L10: PDF một trang chỉ có hình, không trích được chữ nào
   live_v6.py --ntl NTL --mode auto two            L6, L11: hai phiên cùng repo sửa cùng tệp, rồi hủy một phiên trong khi phiên kia chạy
+  live_v6.py --ntl NTL --mode auto|think models  L5: mở cả hai chế độ, chọn trong /models. Chế độ kia chưa ghép thì không được rơi vào đoạn chat này
   live_v6.py --ntl NTL status                     các ca đã có kết quả với đúng binary này
 
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Ca đã PASS với cùng binary thì được bỏ qua, thêm --again để chạy lại.
@@ -122,13 +123,13 @@ class Results:
 
 
 class Tui:
-    def __init__(self, live, *args):
+    def __init__(self, live, *args, command=None):
         self.live = live
         self.known = {l["session"] for l in live.links()}
         # Trong 15 giây, vì thẻ hỏi vài giây một lần. "open" của ntl còn tính cả thẻ vừa mất.
         self.alive = any(l["mock"] is False and (l["card_seen_at"] or 0) > time.time() - 15 for l in live.links())
         began = time.time()
-        self.term = Terminal([live.ntl, "go", live.mode, *args], live.repo, {**os.environ, "TERM": "xterm-256color"})
+        self.term = Terminal([live.ntl, *(command or ["go", live.mode]), *args], live.repo, {**os.environ, "TERM": "xterm-256color"})
         end = time.time() + 90
         while "GPT Web Free" not in self.term.screen() and time.time() < end:
             self.term.pump(0.2)
@@ -226,7 +227,7 @@ def ask(live, results):
         _, screen, seen = tui.ask(f"Không cần đọc mã. Tính {a} + {b}. Trả lời đúng một dòng: {tag}-<kết quả>", 600)
         results.add("L2", f"{tag}-{a + b}" in flat(screen), **seen)
         tui.alive = True
-        _, screen, seen = tui.ask("Lấy kết quả ở câu ngay trước, cộng thêm 7. Trả lời đúng một dòng: tiep-<kết quả>", 600)
+        _, screen, seen = tui.ask("Lấy kết quả phép tính bạn vừa trả lời, cộng thêm 7. Trả lời đúng một dòng: tiep-<kết quả>", 600)
         results.add("L3", f"tiep-{a + b + 7}" in flat(screen), **seen)
     finally:
         tui.close()
@@ -297,6 +298,46 @@ def together(*jobs):
     """Hai terminal thật cùng lúc. Lỗi của một bên được ném lại sau khi bên kia xong."""
     with concurrent.futures.ThreadPoolExecutor() as pool:
         return [f.result() for f in [pool.submit(*job) for job in jobs]]
+
+
+def models(live, results):
+    link = max((l for l in live.links() if l["mock"] is False and l["card"] == "open"), key=lambda l: l["card_seen_at"], default=None)
+    if not link:
+        raise Stop("chưa có thẻ nào đang mở, chạy ca ask trước")
+    tui = Tui(live, "--no-browser", "--", "--session", link["session"], command=["open", "--web"])
+    tui.session = link["session"]
+    names = {m: f"GPT Web Free {m.capitalize()}" for m in ("auto", "think")}
+
+    def choose(mode):
+        tui.term.keys("\x1b", 0.6)
+        for char in "/models":
+            tui.term.keys(char, 0.03)
+        tui.term.pump(0.8)
+        tui.term.keys("\r", 1.2)
+        both = all(n in tui.term.screen() for n in names.values())
+        for char in names[mode]:
+            tui.term.keys(char, 0.02)
+        tui.term.pump(0.8)
+        tui.term.keys("\r", 1.5)
+        return both
+    try:
+        other = "think" if live.mode == "auto" else "auto"
+        both = choose(other)
+        for char in "Yêu cầu này không được gửi đi":
+            tui.term.keys(char, 0.01)
+        tui.term.keys("\r", 6)
+        unpaired = "chưaghépvớiđoạnchatnào" in flat(tui.term.screen()) or "chưaghép,khôngbiết" in flat(tui.term.screen())
+        kept = tui.link()["last_turn"] == link["last_turn"]
+        for _ in range(2):
+            tui.term.keys("\x1b", 0.5)
+        tui.term.pump(2)
+        choose(live.mode)
+        tag, a, b = secrets.token_hex(3), secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
+        _, screen, seen = tui.ask(f"Không cần đọc mã. Tính {a} + {b}. Trả lời đúng một dòng: {tag}-<kết quả>", 600)
+        good = both and unpaired and kept and f"{tag}-{a + b}" in flat(screen)
+        results.add("L5", good, "" if good else str([both, unpaired, kept]), both_in_models=both, other_mode_kept_out=unpaired and kept, **seen)
+    finally:
+        tui.close()
 
 
 def two(live, results):
@@ -370,7 +411,7 @@ def main():
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
     parser.add_argument("--again", action="store_true")
-    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "status"])
+    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "models", "status"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
@@ -380,12 +421,12 @@ def main():
         for row in results.all:
             print(row["result"], row["case"], row["mode"], row["version"], "bản này" if row["binary_sha256"] == live.sha else "bản khác", row["why"])
         return
-    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6"}[args.command]
+    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6", "models": "L5"}[args.command]
     if results.done(case) and not args.again:
         print("BỎ QUA", case, args.mode, "đã PASS với đúng binary này")
         return
     try:
-        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two}[args.command](live, results)
+        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two, "models": models}[args.command](live, results)
     except Stop as why:
         results.add(case, False, f"DỪNG: {why}")
         raise SystemExit(6)
