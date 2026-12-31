@@ -115,6 +115,9 @@ pub struct Turn {
     /// Its message says everything a chat needs that has seen nothing before.
     #[serde(default)]
     whole: bool,
+    /// OpenCode went away before the answer came. The work ends as if it was called off; the words are still the user's.
+    #[serde(default)]
+    pub left: bool,
     /// The card of another chat posted it into a new one.
     #[serde(default)]
     pub carried: bool,
@@ -795,6 +798,7 @@ pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str)
         files: new.files,
         viewed: vec![],
         whole: new.whole,
+        left: false,
         carried: false,
     };
     turn.enter(TurnState::Queued);
@@ -818,6 +822,18 @@ pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str)
 /// chat gets nothing new until it is known to be free.
 pub fn cancel(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
     end(paths, link_id, turn_id, TurnState::Cancelled)
+}
+
+/// The same for a turn whose OpenCode is gone. Nobody called it off, so what ChatGPT says is kept for `ntl report`.
+pub fn leave(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
+    let ended = cancel(paths, link_id, turn_id)?;
+    if ended {
+        update(paths, link_id, |link| {
+            let turn = link.turn.as_mut().filter(|t| t.id == turn_id);
+            Ok((true, turn.map_or((), |t| t.left = true)))
+        })?;
+    }
+    Ok(ended)
 }
 
 /// The same for a turn whose time ran out.
@@ -1123,7 +1139,8 @@ pub fn reply(
     };
     let outcome = update(paths, id, |link| {
         // The last thing ChatGPT does with a turn is this call, so the chat is free again.
-        if link.stopping.take_if(|s| s.token_sha256 == hash).is_some() {
+        let left = link.turn.as_ref().is_some_and(|t| t.left && t.token_sha256 == hash);
+        if link.stopping.take_if(|s| s.token_sha256 == hash).is_some() && !left {
             return Ok((true, Err(late())));
         }
         let snapshot = link.clone();
@@ -1178,6 +1195,7 @@ pub fn reply(
                 return Ok((true, Ok((accepted(true), None))));
             }
             TurnState::Answered => return err("ID_REUSE", "lượt này đã có câu trả lời khác"),
+            TurnState::Cancelled if left => {}
             TurnState::Cancelled => return Err(late()),
             TurnState::Expired => return err("EXPIRED", "lượt này đã hết hạn. Dừng lại, không gọi thêm tool"),
             // The card never fetched it, so nobody can know this token.
@@ -1186,7 +1204,7 @@ pub fn reply(
             _ => {}
         }
         // Its task ended with the wait, and may have been opened again since for the other mode of this session.
-        let late = turn.state == TurnState::ReplyMissing;
+        let late = left || turn.state == TurnState::ReplyMissing;
         let done = !late && close(&snapshot, &turn.task_id)?;
         turn.enter(TurnState::Answered);
         let text = policy::redact(&printable(text));

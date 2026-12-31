@@ -13,7 +13,7 @@ const MOCK: &[&str] = &["mcp", "serve", "--web", "--mock"];
 
 /// Sends each request of `plan.json` in turn and writes what comes back, as it comes, to `out-<n>`.
 const OPENCODE: &str = r#"
-import http.client, json, os, pathlib, sys, time
+import http.client, json, os, pathlib, socket, sys, threading, time
 here = pathlib.Path(sys.argv[1])
 settings = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])["providers"]["ntl-web"]["settings"]
 port = int(settings["baseURL"].split(":")[2].split("/")[0])
@@ -24,6 +24,11 @@ for n, ask in enumerate(json.loads((here / "plan.json").read_text())):
     head = {"Authorization": "Bearer " + settings["apiKey"], "x-opencode-session": ask["session"], "traceparent": "00-" + ask["trace"] + "-0123456789abcdef-01"}
     body = {"model": ask["model"], "tools": [{}], "messages": ask["messages"]}
     c.request("POST", "/v1/chat/completions", json.dumps(body), head)
+    if ask.get("esc"):
+        def esc(line=c.sock, file=here / ask["esc"]):
+            while not file.exists(): time.sleep(.02)
+            line.shutdown(socket.SHUT_RDWR)
+        threading.Thread(target=esc, daemon=True).start()
     r = c.getresponse()
     with open(here / f"out-{n}", "w") as out:
         out.write(f"{r.status}\n")
@@ -435,10 +440,11 @@ fn a_request_called_off_does_not_cost_the_answer_before_it() {
     reply(&mut mcp, &token, "CÂU TRẢ LỜI MỘT").unwrap();
     host.wait(0, "CÂU TRẢ LỜI MỘT");
     drop(host);
-    let host = web.host(json!([ask("s1", 'b', text("hai"))]), &[]);
+    let mut called_off = ask("s1", 'b', text("hai"));
+    called_off["esc"] = json!("esc");
+    let host = web.host(json!([called_off, ask("s1", 'c', text("ba"))]), &[]);
     let (_, _, second) = receive(&mut mcp, &card);
-    drop(host);
-    let host = web.host(json!([ask("s1", 'c', text("ba"))]), &[]);
+    host.go("esc");
     // The answer to what was called off comes late. It is refused, and says that the chat is free again.
     until("the second turn to end", || (web.turn("s1")["state"] != "SENT").then_some(()));
     assert_eq!(reply(&mut mcp, &second, "CÂU TRẢ LỜI HAI"), Err("STALE".into()));
@@ -448,7 +454,7 @@ fn a_request_called_off_does_not_cost_the_answer_before_it() {
     reply(&mut mcp, &third, "ba").unwrap();
     assert_eq!(reply(&mut mcp, &third, "ba").unwrap()["replayed"], true);
     assert_eq!(reply(&mut mcp, &third, "bốn"), Err("ID_REUSE".into()));
-    assert!(!host.wait(0, "ba").contains("HAI"));
+    assert!(!host.wait(1, "ba").contains("HAI"));
 }
 
 #[test]
@@ -646,4 +652,33 @@ fn a_carried_request_that_is_called_off_blocks_nothing_and_think_is_never_carrie
     host.wait(0, "bật Think");
     assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
     assert_eq!(web.turn("s3")["state"], "QUEUED");
+}
+
+#[test]
+fn a_closed_opencode_ends_the_work_but_not_the_words() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(json!([ask("s1", 'a', text("đang làm dở"))]), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, task, token) = receive(&mut mcp, &card);
+    mcp.call("project_summary", json!({"task_token": task})).unwrap();
+    drop(host);
+    // The card asks on, and so ntl learns that nobody waits.
+    until("the end of the turn", || {
+        mcp.call("relay_next", json!({"card": card})).unwrap();
+        (web.turn("s1")["state"] == "CANCELLED").then_some(())
+    });
+    assert!(mcp.call("git_diff", json!({"task_token": task})).is_err(), "no work without a user");
+    assert_eq!(reply(&mut mcp, &token, "lời còn lại").unwrap()["accepted"], true);
+    assert_eq!(reply(&mut mcp, &token, "lời khác"), Err("ID_REUSE".into()));
+    let told = web.env.ntl(&["report"]).json["turn"].clone();
+    assert_eq!(
+        (&told["answer"], &told["late"], &told["answers_this_request"]),
+        (&json!("lời còn lại"), &json!(true), &json!(true))
+    );
+    // The chat is free for the next request.
+    let host = web.host(json!([ask("s1", 'b', text("việc sau"))]), &[]);
+    let (_, _, token) = receive(&mut mcp, &card);
+    reply(&mut mcp, &token, "xong").unwrap();
+    host.wait(0, "xong");
 }

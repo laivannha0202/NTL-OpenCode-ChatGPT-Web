@@ -345,7 +345,7 @@ impl Server {
     /// Ends a turn whose OpenCode is gone, together with its task. Returns whether it did.
     fn drop_orphan(&self, link: &Link) -> Res<bool> {
         let Some(turn) = relay::orphan(&self.paths, link) else { return Ok(false) };
-        relay::cancel(&self.paths, &link.link_id, &turn.id)?;
+        relay::leave(&self.paths, &link.link_id, &turn.id)?;
         let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
         store.cancel(Some(&turn.task_id), Some(&link.session))?;
         Ok(true)

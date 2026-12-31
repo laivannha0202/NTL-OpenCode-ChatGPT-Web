@@ -97,7 +97,7 @@ pub fn run(paths: Paths, root: &Path, command: &[String]) -> Res<u8> {
     // A killed OpenCode leaves its turn open. With no card to ask about it, nobody else would end it.
     for (link, turn) in relay::orphans(&host.paths) {
         if let Ok(project) = Project::load_id(&host.paths, &link.workspace_id) {
-            host.stop(&link, &turn, project);
+            leave_turn(&host.paths, &link, &turn, project);
         }
     }
     let shared = host.clone();
@@ -109,10 +109,10 @@ pub fn run(paths: Paths, root: &Path, command: &[String]) -> Res<u8> {
     });
     let status =
         Command::new(program).args(args).env("OPENCODE_CONFIG_CONTENT", config.to_string()).status().map_err(io("opencode"))?;
-    // Leaving OpenCode in the middle of a turn cancels it like Esc does.
+    // Leaving OpenCode in the middle of a turn ends its work like Esc does. Words that come later are kept.
     let left = std::mem::take(&mut *host.waiting.lock().expect("no panic while held"));
     for (link, turn, project) in left {
-        host.stop(&link, &turn, project);
+        leave_turn(&host.paths, &link, &turn, project);
     }
     use std::os::unix::process::ExitStatusExt;
     Ok(status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1) as u8)
@@ -123,6 +123,13 @@ pub fn stop_turn(paths: &Paths, link: &Link, turn: &Turn, project: Option<Projec
     if relay::cancel(paths, &link.link_id, &turn.id).unwrap_or(true)
         && let Some(project) = project
     {
+        let _ = Store { paths, project }.cancel(Some(&turn.task_id), Some(&link.session));
+    }
+}
+
+/// The same for a turn whose OpenCode is gone.
+fn leave_turn(paths: &Paths, link: &Link, turn: &Turn, project: Project) {
+    if relay::leave(paths, &link.link_id, &turn.id).unwrap_or(true) {
         let _ = Store { paths, project }.cancel(Some(&turn.task_id), Some(&link.session));
     }
 }
