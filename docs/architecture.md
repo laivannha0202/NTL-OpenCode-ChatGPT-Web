@@ -14,6 +14,7 @@ Một binary Rust `ntl` và một plugin TUI mỏng. Không có dịch vụ nề
 | `browser.rs` | Cửa sổ trình duyệt riêng, điều người dùng xác nhận về tài khoản |
 | `tunnel.rs` | Khóa và tiến trình tunnel-client |
 | `relay.rs`, `relay.html` | Một phiên OpenCode ↔ một đoạn chat, lượt đang chạy, bằng chứng từng chế độ |
+| `resume.rs` | `ntl go`: chọn phiên đã ghép, nhớ phiên vừa dùng, đưa thẻ vắng trở lại |
 | `web_host.rs` | Cầu nối Chat Completions trên loopback của OpenCode |
 | `select.rs` | Xếp hạng tệp theo yêu cầu, chọn đoạn của tệp dài |
 | `auth.rs` | Đọc danh sách đăng nhập của OpenCode, từ chối điều không nhận ra |
@@ -54,7 +55,11 @@ OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền c�
 - ChatGPT trả lời xong thì task đóng với nó. Yêu cầu tiếp theo mở lại cùng task với token mới.
 - Hết 25 phút thì lượt bị hủy, không tự gửi lại.
 
-Tiến độ do Rust ghi hiện ở `/ntl-status`. Câu trả lời về OpenCode một khối, đúng như lúc nó tới. Lời của `ntl` trong đó được đánh dấu **ntl:**.
+`ntl go` chỉ xét liên kết của đúng workspace, chế độ và tài khoản, đã từng có thẻ thật, và phiên còn trong OpenCode ở đúng thư mục. OpenCode tự tạo phiên rỗng cho ID lạ, nên ID không còn thì bị bỏ. Phiên vừa nhận được câu trả lời được ghi vào `go.json`. Nhiều phiên mà chưa có phiên nào được nhớ thì hỏi.
+
+Thẻ vắng được đưa về theo thứ tự: chờ, mở lại cửa sổ với các thẻ cũ, mở đoạn chat đã lưu, chỉ dẫn, cuối cùng mới là mã mới. Mỗi bước một lần. Yêu cầu nằm ở `QUEUED` suốt thời gian đó và chỉ rời máy một lần.
+
+Tiến độ do Rust ghi hiện trong lượt và ở `/ntl-status`. Câu trả lời về OpenCode một khối, đúng như lúc nó tới. Lời của `ntl` trong đó được đánh dấu **ntl:**.
 
 ## ChatGPT → MCP → executor
 

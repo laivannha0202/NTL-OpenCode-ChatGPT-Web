@@ -12,6 +12,7 @@ mod patch;
 mod policy;
 mod probe;
 mod relay;
+mod resume;
 mod runner;
 mod select;
 mod session;
@@ -213,6 +214,29 @@ enum Cmd {
         /// Tham số chuyển cho opencode, đặt sau --
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Tiếp tục phiên đã ghép với ChatGPT của repo này, gõ được ngay. Không ghi chế độ thì dùng lại chế độ lần trước
+    Go {
+        /// auto hoặc think. Đây là đoạn chat sẽ nhận yêu cầu, ntl không đổi được chế độ trên web
+        mode: Option<WebMode>,
+        /// Phiên sạch và đoạn chat mới, không nối gì với phiên cũ
+        #[arg(long, conflicts_with_all = ["pick", "session", "save_chat"])]
+        new: bool,
+        /// Hiện danh sách phiên đã ghép để chọn lại
+        #[arg(long, conflicts_with = "session")]
+        pick: bool,
+        /// Đúng phiên này của repo này
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// Dùng khi lời xác nhận chế độ thiếu hoặc đã quá 7 ngày. Vẫn trong đoạn chat cũ
+        #[arg(long)]
+        trial: bool,
+        /// Dán liên kết đoạn chat của phiên này một lần, để ntl tự mở lại khi thẻ vắng. Không mở OpenCode
+        #[arg(long)]
+        save_chat: bool,
+        /// Không bao giờ tự mở cửa sổ hay thẻ trình duyệt
+        #[arg(long)]
+        no_browser: bool,
     },
     /// Đăng nhập nằm trong profile OpenCode riêng của ntl. Không đụng OpenCode thường
     Auth {
@@ -656,12 +680,17 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         // OpenCode owned the terminal; its exit code is the whole answer.
         Cmd::Open { web, trial, yes, no_browser, chatgpt, credits_off, args } => {
             let access = match (web, chatgpt) {
-                (true, _) => Access::Web { trial, browser: !no_browser },
+                (true, _) => Access::Web { trial, browser: !no_browser, go: None },
                 (_, true) => Access::Plan { credits_off },
                 _ => Access::Strict,
             };
             let agree = |what: &str| Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?));
             std::process::exit(guard::open(paths, &dir, access, &args, agree)?.into())
+        }
+        Cmd::Go { mode, new, pick, session, trial, save_chat, no_browser } => {
+            let agree = |what: &str| Ok(std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?);
+            let options = resume::Options { mode, new, pick, session, trial, save_chat, browser: !no_browser };
+            std::process::exit(resume::go(paths, &dir, &options, cli.json, agree)?.into())
         }
         Cmd::Auth { command: AuthCmd::Status { profile } } => guard::auth_status(paths, profile),
         Cmd::Auth { command: AuthCmd::Login } => guard::auth_login(paths),

@@ -16,8 +16,11 @@ Ngày 2026-12-31, trên CaramOS 1.7 x86_64, i9-8950HK, OpenCode 2.7.0, Brave 159
 | FULL_WEB_REAL | PASS | PASS |
 | Ai xác nhận chế độ | MODE_USER_CONFIRMED | MODE_USER_CONFIRMED |
 | Lượt ChatGPT thật | 6 | 5 |
-| Số lần bấm để gửi mỗi lượt | 0 | 0 |
-| Số lần duyệt quyền mỗi lượt | 0 | 0 |
+| Tổng số lần bấm để gửi | 0 | 1 |
+| Trong đó, lượt đầu | 0 | 1 |
+| Trong đó, mọi lượt sau | 0 | 0 |
+| Tổng số lần duyệt quyền | 0 | 0 |
+| Quyền của plugin trên web lúc đo | Allow all | Allow all |
 
 Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tính lượt thật.
 
@@ -105,7 +108,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Nguyên nhân: Không có kiểm tra nào so báo cáo với lịch sử Git.
 - Đã sửa: `ci-local.sh` ghi SHA, tree, giờ UTC, số PASS, FAIL, SKIPPED từng bộ. `check_report_v51.py --ci`, `check_secrets.py`.
 - Kiểm thử: `verify.sh` trên clone sạch
-- Bằng chứng (local_integration): Xem `ci-local.json`. Báo cáo CI được commit sau, và `--ci` xác minh phần đổi sau SHA đó chỉ là tài liệu.
+- Bằng chứng (local_integration): Xem `ci-local-v5-1.json`. Báo cáo CI được commit sau, và `--ci` xác minh phần đổi sau SHA đó chỉ là tài liệu.
 - Còn thiếu: không
 
 ## Số kiểm tra tự động
@@ -119,7 +122,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 | `tunnel_test.py` | 41 |
 | `browser_test.py` | 11 |
 
-Lần CI: `docs/ci-local.json`, chạy trên máy của chủ repo, không phải GitHub Actions.
+Lần CI: `docs/ci-local-v5-1.json`, chạy trên máy của chủ repo, không phải GitHub Actions.
 
 ## Hiệu năng
 

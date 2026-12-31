@@ -55,6 +55,8 @@ Trong phiên đó `/connect` bị khóa, nên không thêm được API key sau 
 | Client thử giả làm ChatGPT | `--mock` không bao giờ tạo bằng chứng cho `/models` |
 | Bằng chứng cũ dùng cho lượt, chế độ hay tài khoản khác | Lời xác nhận gắn với đúng một lượt, hết hạn sau 7 ngày. Mất ngay khi đăng xuất, đổi tài khoản, đổi tunnel, xóa profile, hoặc khi ChatGPT gửi mã người dùng ẩn danh khác |
 | Lẫn đoạn chat | Khi ChatGPT gửi mã hội thoại ẩn danh, câu trả lời chỉ được nhận từ đoạn chat có thẻ, và một đoạn chat chỉ nối một phiên. Chỉ lưu hash |
+| Mở nhầm phiên hoặc trộn hội thoại | `ntl go` lọc theo dự án, chế độ, tài khoản và thẻ thật. Phiên mới không bao giờ nhận đoạn chat cũ. Mã mở thẻ dùng một lần, trong 25 phút |
+| Liên kết đoạn chat dẫn tới nơi khác | Chỉ nhận từ terminal, đúng dạng `https://chatgpt.com/c/<id>`, không query hay fragment. Tệp 0600, không vào nhật ký, không in ra. Bỏ khi thẻ sang đoạn chat khác |
 | Gửi trùng | Không rõ đã gửi chưa thì không gửi lại. Bị từ chối thì chỉ gửi khi bạn bấm |
 | OpenCode chết giữa lượt | Nhân Linux nhả khóa của nó, lượt bị hủy ở lần gọi kế tiếp, test dừng, token mất hiệu lực |
 | Hai phiên sửa cùng một tệp | Mỗi phiên một worktree. `report` ghi `CONFLICT` và không in lệnh merge |

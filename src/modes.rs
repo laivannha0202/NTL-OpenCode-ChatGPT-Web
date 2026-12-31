@@ -150,7 +150,7 @@ pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -
         })
         .collect();
     json!({
-        "modes": modes, "dimensions": dimensions(paths, project),
+        "workspace_id": project.map(|p| &p.workspace_id), "modes": modes, "dimensions": dimensions(paths, project),
         "relay": relay::describe(paths, session),
         "reason": "/models chỉ có một chế độ sau khi một lượt thật từ OpenCode đi và về, và bạn xác nhận chế độ đã thấy ở đúng lượt đó, \
                    trong 7 ngày. ntl không chọn hay đọc được chế độ trên chatgpt.com. Chọn trong /models chỉ đưa yêu cầu tới đoạn chat \

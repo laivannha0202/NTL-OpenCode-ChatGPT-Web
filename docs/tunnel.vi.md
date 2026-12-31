@@ -66,7 +66,9 @@ ntl open --web --trial auto
 
 Làm tương tự với `--trial think`, sau khi bật Think trong đoạn chat.
 
-Mặc định mỗi bản vá cần `/ntl-approve hash`, rồi bảo ChatGPT tiếp tục. Để tự áp dụng trong worktree riêng: `ntl init --write auto`, giới hạn thêm bằng `--auto-path docs`. Repo gốc không bao giờ bị ghi. `/ntl-report` in lệnh `git apply` để bạn tự đưa vào.
+Từ lần thứ hai: `ntl go auto` hoặc `ntl go think` trong dự án. Nó mở lại đúng phiên đã ghép, nên không có bước 1 đến 4.
+
+Mặc định mỗi bản vá cần `/ntl-approve hash`, rồi bảo ChatGPT tiếp tục. OpenCode hiện lệnh duyệt ngay trong lượt. Để tự áp dụng trong worktree riêng: `ntl init --write auto`, giới hạn thêm bằng `--auto-path docs`. Repo gốc không bao giờ bị ghi. `/ntl-report` in lệnh `git apply` để bạn tự đưa vào.
 
 Auto và Think là hai đoạn chat riêng. Chọn model trong `/models` chỉ đưa yêu cầu tới đoạn chat đã nối cho chế độ đó. `ntl` không đổi được chế độ trên web, nên đừng đổi chế độ trong đoạn chat đã nối.
 
@@ -92,7 +94,10 @@ Dán tệp `packet` vào một đoạn chat, duyệt hash khi được hỏi, r�
 | `BLOCKED` có mã 401 hoặc 404 | 401: khóa sai hoặc đã xóa. 404: tunnel không thuộc tổ chức của khóa |
 | Tunnel không hiện trong ChatGPT | Tunnel chưa gắn workspace cá nhân |
 | Thẻ không hiện sau khi dán | Plugin chưa cài, hoặc cần Refresh. Gõ `@` và chọn `ntl` |
-| Thẻ báo mất kết nối, hay gặp sau khi máy ngủ | Mở OpenCode bằng `ntl open --web`: nó tự thay tunnel đã điếc. Hoặc `ntl tunnel start`. Thẻ tự nối lại |
+| `CHỜ THẺ` trong OpenCode | Đoạn chat đã ghép không trả lời trong 20 giây. Đưa nó lên trước trong cửa sổ ChatGPT của `ntl` và cuộn tới thẻ. Yêu cầu còn ở trên máy và tự gửi một lần khi thẻ trở lại |
+| `CẦN GHÉP LẠI` | Sau 2 phút vẫn không thấy thẻ. Mở lại đoạn chat cũ vẫn được. Nếu nó đã mất thì dán mã mới vào một đoạn chat mới |
+| Không muốn tìm lại đoạn chat | `ntl go auto --save-chat` một lần. Chỉ nhận địa chỉ `https://chatgpt.com/c/…` bạn dán vào terminal |
+| Thẻ báo mất kết nối, hay gặp sau khi máy ngủ | Mở OpenCode bằng `ntl go` hoặc `ntl open --web`: nó tự thay tunnel đã điếc. Hoặc `ntl tunnel start`. Thẻ tự nối lại |
 | Mở lại đoạn chat mà thẻ đứng im | Cuộn lên tới thẻ: ChatGPT chỉ chạy thẻ đang nhìn thấy. Vẫn đứng im thì bấm **Refresh** ở plugin rồi tải lại trang. Vẫn vậy thì gõ yêu cầu ở OpenCode và dán dòng mới vào chính đoạn chat đó |
 | `USER_ACTION_REQUIRED` | ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ |
 | `DELIVERY_UNKNOWN` | Không rõ tin đã vào đoạn chat chưa. Có rồi thì chờ. Chưa có thì Esc và gõ lại. `ntl` không tự gửi lại |

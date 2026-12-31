@@ -17,11 +17,13 @@ use crate::context;
 use crate::evidence;
 use crate::install;
 use crate::relay;
+use crate::resume::Recovery;
 use crate::tunnel;
 use crate::util::{Res, atomic_write, err, io, now, now_ms, private_dir, random_hex};
 use crate::web_host;
 use clap::ValueEnum;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -61,6 +63,7 @@ pub const KEEP_NETWORK_ENV: &[&str] =
 const MAX_ANSWER: u64 = 1024 * 1024;
 /// How often an open `--web` session looks whether its tunnel still hears OpenAI.
 const TUNNEL_CHECK: Duration = Duration::from_secs(15);
+const CARD_CHECK: Duration = Duration::from_secs(1);
 const KEPT_ATTEMPTS: usize = 20;
 /// The sign-in OpenAI documents for other programs. The two older Codex methods talk to an unpublished endpoint.
 const SIGN_IN_METHOD: &str = "chatgpt-token-sharing";
@@ -83,15 +86,22 @@ impl Profile {
     }
 }
 
+/// `ntl go`: one mode, and the paired link to go on with, if any.
+#[derive(Clone)]
+pub struct Go {
+    pub mode: WebMode,
+    pub link: Option<String>,
+}
+
 /// How the user asked to open OpenCode.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Access {
     /// No provider at all.
     Strict,
     /// `credits_off` is the user's word that ChatGPT may not spend credits for other apps.
     Plan { credits_off: bool },
     /// `trial` adds one mode that has not been verified yet.
-    Web { trial: Option<WebMode>, browser: bool },
+    Web { trial: Option<WebMode>, browser: bool, go: Option<Go> },
 }
 
 /// What one OpenCode process is allowed to be for.
@@ -199,6 +209,9 @@ impl<'a> Guard<'a> {
         if self.profile == Profile::Web {
             config["providers"] = web_host::provider(&self.web);
             config["compaction"] = json!({"auto": false});
+            if let [(mode, _)] = self.web[..] {
+                config["model"] = json!(format!("{}/{}", web_host::PROVIDER, mode.name()));
+            }
         }
         config.to_string()
     }
@@ -438,6 +451,7 @@ fn web_ready(
     paths: &Paths,
     dir: &Path,
     trial: Option<WebMode>,
+    only: Option<WebMode>,
     agree: impl FnOnce(&str) -> Res<bool>,
 ) -> Res<Vec<(WebMode, bool)>> {
     let mut project = Project::find(paths, dir)?;
@@ -449,6 +463,7 @@ fn web_ready(
     }
     let modes: Vec<(WebMode, bool)> = [WebMode::Auto, WebMode::Think]
         .into_iter()
+        .filter(|mode| only.is_none_or(|o| o == *mode))
         .map(|mode| (mode, relay::missing(paths, mode).is_none()))
         .filter(|(mode, verified)| *verified || trial == Some(*mode))
         .collect();
@@ -480,6 +495,21 @@ fn web_ready(
     Ok(modes)
 }
 
+/// The sessions OpenCode itself still has for this project, with their titles. Asked without a network. OpenCode counts
+/// every clone of a repository as one project, so the directory decides.
+pub fn sessions(paths: &Paths, project: &Project) -> Res<BTreeMap<String, String>> {
+    let guard = Guard::new(paths, &project.root, Profile::Web)?;
+    guard.prepare()?;
+    guard.no_foreign_config()?;
+    let listed = guard.ask(Purpose::Session, &["session", "list", "--format", "json", "--max-count", "1000", "--standalone"])?;
+    let Ok(listed) = serde_json::from_slice::<Vec<Value>>(&listed) else {
+        return err(UNVERIFIED, "không đọc được danh sách phiên của OpenCode, ntl không đoán phiên nào còn");
+    };
+    let here = |s: &Value| s["directory"].as_str().is_some_and(|d| Path::new(d).starts_with(&project.root));
+    let row = |s: &Value| Some((s["id"].as_str()?.to_string(), s["title"].as_str().unwrap_or("").to_string()));
+    Ok(listed.iter().filter(|s| here(s)).filter_map(row).collect())
+}
+
 /// Returns OpenCode's exit code. `agree` asks the user about sharing, the first time.
 pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: impl FnOnce(&str) -> Res<bool>) -> Res<u8> {
     let profile = match access {
@@ -502,18 +532,22 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
             attempt.set("credit_policy", json!("user_observed: đã tắt"));
         }
         let mut guard = Guard::new(paths, dir, profile)?;
-        if let Access::Web { trial, .. } = access {
-            guard.web = web_ready(paths, dir, trial, agree)?;
+        if let Access::Web { trial, go, .. } = &access {
+            guard.web = web_ready(paths, dir, *trial, go.as_ref().map(|g| g.mode), agree)?;
         }
         guard.prepare()?;
         guard.verify(&mut attempt)?;
-        if let Access::Web { browser, .. } = access {
+        if let Access::Web { browser, go, .. } = &access {
             // Without a tunnel of ntl's own, the user may run tunnel-client by hand.
             if tunnel::configured(paths) {
                 tunnel::start(paths, false)?;
             }
-            if browser {
-                browser::open(paths, false)?;
+            match go {
+                _ if !browser => {}
+                None => browser::open(paths, false).map(|_| ())?,
+                // A new chat needs the window. A paired one may be open already; `Recovery` sees to it if not.
+                Some(Go { link: None, .. }) => browser::restore(paths, true).map(|_| ())?,
+                Some(_) => {}
             }
         }
         Ok(guard)
@@ -547,12 +581,20 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
     let _ = attempt.launched(profile);
     // Outside the namespace, so this is the one process of the session that can look after the tunnel.
     // Never joined: bringing a tunnel back can take a while, and leaving OpenCode must not wait for that.
-    if let (Access::Web { .. }, Ok(own)) = (access, Paths::load()) {
+    if let (Access::Web { browser, go, .. }, Ok(own), Ok(project)) = (access, Paths::load(), Project::find(paths, dir)) {
+        let mut recovery = browser.then(|| Recovery::new(project.workspace_id, go.and_then(|g| g.link)));
         std::thread::spawn(move || {
+            let mut checked = Instant::now();
             loop {
-                std::thread::sleep(TUNNEL_CHECK);
+                if let Some(recovery) = &mut recovery {
+                    recovery.tick(&own);
+                }
+                std::thread::sleep(CARD_CHECK);
                 // OpenCode owns the terminal. A failure shows in `ntl tunnel status`, and the next round tries again.
-                let _ = tunnel::revive(&own);
+                if checked.elapsed() >= TUNNEL_CHECK {
+                    let _ = tunnel::revive(&own);
+                    checked = Instant::now();
+                }
             }
         });
     }

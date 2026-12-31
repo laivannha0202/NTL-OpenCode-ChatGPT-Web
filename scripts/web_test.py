@@ -213,6 +213,14 @@ def code_on(screen):
     return re.search(r"open_relay\s+với\s+code\s+([0-9a-f]{16}\.[0-9a-f]{24})", re.sub(r"[│┃>`]|\s+", " ", screen))
 
 
+def codes(screen):
+    return set(re.findall(r"withcode([0-9a-f]{16}\.[0-9a-f]{24})".replace("with", "với"), flat(screen)))
+
+
+def flat(screen):
+    return re.sub(r"[│┃>`]|\s+", "", screen)
+
+
 def ask(term, text):
     for char in text:
         term.keys(char, 0.01)
@@ -255,10 +263,12 @@ def tui(host):
         START["trình duyệt, tới khi thẻ gửi được"] = round(time.time() - began, 2)
         ok("Sửa lỗi hàm cộng" in text, "thẻ trong trình duyệt thật gửi đúng yêu cầu gõ ở OpenCode", text)
         ok("return a + b" in fix(mcp, REPO, task, nonce), "diff thật qua MCP")
+        ok(term.wait("ĐANG SỬA", 10) and "testunitĐỎ" in flat(term.screen()), "tiến độ hiện trong OpenCode trước khi có câu trả lời", "\n" + term.screen())
         first = f"ket-qua-{secrets.token_hex(4)}"
         ok(mcp.call("submit_reply", turn_token=turn, text=f"Đã sửa **abs**. {first}\x1b]0;x\x07")["accepted"] is True, "submit_reply được nhận")
         ok(term.wait(first, 30), "câu trả lời hiện đúng phiên OpenCode", "\n" + term.screen())
         ok("]0;x" in term.screen() and ntl("status")["status"] == "DONE", "ký tự điều khiển terminal bị gỡ, task DONE", term.screen())
+        ok(term.wait("CÒN Ở WORKTREE", 10) and all(w in flat(term.screen()) for w in ("XONG:", "testunitĐẠT", "Tệpđãđổi:calc.py", "final.patch")), "dưới câu trả lời có tệp, test, đường dẫn diff và nơi bản vá đang nằm", "\n" + term.screen())
         again = mcp.call("submit_reply", turn_token=turn, text=f"Đã sửa **abs**. {first}\x1b]0;x\x07")
         ok(again["replayed"] is True and mcp.call("submit_reply", turn_token=turn, text="khác")["error"] == "ID_REUSE", "gọi lại không tạo câu trả lời thứ hai")
         ok(mcp.call("read_slice", task_token=task, path="calc.py")["error"] == "UNAUTHORIZED", "token của lượt đã xong bị thu hồi")
@@ -483,14 +493,85 @@ def normal(host):
         ok(term.wait("xong-tu-danh-sach", 30), "lượt từ danh sách /models đi và về", "\n" + term.screen())
     finally:
         term.close()
-        if chat:
-            chat.hide()
+    try:
+        resumes(host, chat)
+    finally:
+        chat.hide()
     ok(ntl("setup", "--account", "signed-out").get("error") == "STATE", "chưa mở cửa sổ thì không nhận lời khai đăng xuất")
     ntl("browser", "forget", "--yes")
     ok(ntl("open", "--web", "--no-browser")["error"] == "MODE_UNVERIFIED", "xóa đăng nhập: chế độ rời khỏi danh sách")
     host.mcp = mock
     real.p.stdin.close()
     real.p.wait(10)
+
+
+def resumes(host, chat):
+    """ntl go: mở lại là gõ được, không mã. Thẻ mất thì chờ, chỉ dẫn, rồi mới xin ghép lại. Mỗi yêu cầu chỉ đi một lần."""
+    sessions = lambda: {l["session"]: l for l in relay() if l["mode"] == MODE and l["mock"] is False}
+    before = set(sessions())
+
+    def go(*args):
+        term = Terminal([NTL, "go", "--no-browser", *args], REPO, ENV)
+        ok(term.wait(NAME, 60), f"ntl go {' '.join(args)} mở được", "\n" + term.screen())
+        term.pump(2)
+        return term
+
+    def turn(term, chat, said, answer):
+        ask(term, said)
+        text, _, token, _ = chat.receive()
+        ok(said in text, f"{said}: tới đúng đoạn chat đã ghép", text)
+        host.mcp.call("submit_reply", turn_token=token, text=answer)
+        ok(term.wait(answer, 30) and chat.messages.empty(), f"{said}: trả lời về, không gửi trùng", "\n" + term.screen())
+
+    began = time.time()
+    term = go()
+    START["ntl go, tới khi gõ được"] = round(time.time() - began - 2, 2)
+    try:
+        old = codes(term.screen())  # của lượt ghép đầu, còn trong lịch sử phiên
+        ok("xong-tu-danh-sach" in term.screen(), "không ghi chế độ: vào đúng phiên đã dùng gần nhất", "\n" + term.screen())
+        turn(term, chat, "luot-mo-lai", "tra-loi-mo-lai")
+        ok(codes(term.screen()) <= old and set(sessions()) == before, "thẻ còn sống: không mã, không phiên mới", "\n" + term.screen())
+        turn(term, chat, "luot-tiep", "tra-loi-tiep")
+        # Đoạn chat bị đóng rồi được mở lại trong lúc yêu cầu đang chờ.
+        chat.hide()
+        time.sleep(3)  # lần hỏi cuối của thẻ còn treo ở máy chủ tới 1,5 giây
+        ask(term, "luot-cho-the")
+        ok(term.wait("CHỜ THẺ", 40) and codes(term.screen()) <= old and last(sessions())["state"] == "QUEUED", "mất thẻ: chỉ dẫn mở lại, chưa sinh mã", "\n" + term.screen())
+        chat.show()
+        text, _, token, _ = chat.receive()
+        ok(term.wait("ĐÃ NỐI LẠI", 15), "thẻ trở lại: OpenCode báo đã nối lại", "\n" + term.screen())
+        host.mcp.call("submit_reply", turn_token=token, text="tra-loi-cho-the")
+        ok("luot-cho-the" in text and term.wait("tra-loi-cho-the", 30) and chat.messages.empty(), "thẻ trở lại: yêu cầu đi đúng một lần, không ghép lại", "\n" + term.screen())
+        # Đoạn chat mất hẳn.
+        chat.hide()
+        ask(term, "luot-ghep-lai")
+        shown = until(lambda: term.pump(0.5) or ("CẦNGHÉPLẠI" in flat(term.screen()) and codes(term.screen()) - old), 180)
+        ok(shown, "hết cách khôi phục mới sinh mã mới", "\n" + term.screen())
+        again = Chat(host, shown.pop())
+        again.show()
+        try:
+            text, _, token, _ = again.receive()
+            host.mcp.call("submit_reply", turn_token=token, text="tra-loi-ghep-lai")
+            ok("luot-ghep-lai" in text and term.wait("tra-loi-ghep-lai", 30) and again.messages.empty() and chat.messages.empty(), "ghép lại: yêu cầu đang chờ đi đúng một lần, vẫn phiên cũ", "\n" + term.screen())
+        finally:
+            again.hide()
+        ok(set(sessions()) == before, "không phiên nào bị tạo thêm")
+    finally:
+        term.close()
+        if chat.page.poll() is not None:
+            chat.show()
+    term = go(MODE, "--new")
+    try:
+        ok("Ask anything" in term.screen() and "tra-loi" not in term.screen(), "--new: phiên sạch", "\n" + term.screen())
+        ask(term, "luot-phien-sach")
+        ok(until(lambda: term.pump(0.3) or code_on(term.screen()), 40) and f"ntlgo{MODE}" in flat(term.screen()), "--new: xin ghép đoạn chat mới và chỉ cách quay lại phiên cũ", "\n" + term.screen())
+        ok(len(relay()) and chat.messages.empty(), "phiên sạch không gửi gì vào đoạn chat cũ")
+    finally:
+        term.close()
+
+
+def last(sessions):
+    return max((l["last_turn"] for l in sessions.values() if l["last_turn"]), key=lambda t: t["trail"][0][1])
 
 
 def measure(seconds=15):

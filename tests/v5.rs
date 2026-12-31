@@ -57,6 +57,9 @@ fn a_request_leaves_once_even_when_the_card_is_opened_again() {
     // Nobody can have read the token yet, so an answer now is made up.
     assert_eq!(reply(&mut mcp, "bịa"), Err("STATE".into()));
     let first = open(&mut mcp);
+    let mut link = read(&env);
+    link["code_sha256"] = json!(sha(b"code"));
+    write(&env, &link);
     let second = open(&mut mcp);
     assert_eq!(mcp.call("relay_next", json!({"card": first})), Err("CLOSED".into()), "the older card stops working");
     assert_eq!(mcp.call("relay_next", json!({"card": second})).unwrap()["text"], "xin chào");

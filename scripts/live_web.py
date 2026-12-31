@@ -5,6 +5,7 @@
   live_web.py --mode auto run                 L1, L2, L3, L4. Chạy lại để tiếp tục từ ca chưa đạt, trong đoạn chat còn mở thẻ
   live_web.py --mode auto normal              L5: mở không --trial, chọn trong /models, một lượt
   live_web.py isolate                         L6: hai thẻ Auto và Think đang mở, hai lượt cùng lúc, hủy lượt Auto
+  live_web.py go                              hai lượt mỗi chế độ qua ntl go, trong đoạn chat đã ghép, rồi đổi thứ tự hai repo. 6 tin nhắn
   live_web.py status                          các ca đã có kết quả
   live_web.py stop                            khóa quyền ghi của repo mồi và ngắt tunnel. Giữ khóa, plugin, đăng nhập
 
@@ -27,8 +28,8 @@ class Stop(Exception):
 
 
 class Live:
-    def __init__(self, ntl, mode):
-        self.ntl, self.mode = ntl, mode
+    def __init__(self, ntl, mode, session=None):
+        self.ntl, self.mode, self.session = ntl, mode, session
         state = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "ntl/live"
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.repo, self.file = state / f"moi-{mode}", state / f"{mode}.json"
@@ -73,22 +74,40 @@ class Live:
             print("PASS" if good else "CHƯA", name)
         return all(checks.values())
 
-    def relay(self, session=None):
-        links = [l for l in self.call("modes")["relay"] if l["mode"] == self.mode and (session is None or l["session"] == session)]
-        return links[-1] if links else None
+    def links(self, report=None):
+        """Mọi phiên của đúng repo và chế độ này. `ntl modes` liệt kê cả phiên của dự án khác."""
+        report = report or self.call("modes")
+        if not report["workspace_id"]:
+            raise Stop("repo mồi không còn được tin cậy")
+        return [l for l in report["relay"] if l["workspace_id"] == report["workspace_id"] and l["mode"] == self.mode]
+
+    def relay(self, session=None, proof=True):
+        """Phiên có thẻ thật đang mở và đang rảnh, để đi tiếp trong đó. Không chọn đại khi có nhiều."""
+        report = self.call("modes")
+        missing = next(m for m in report["modes"] if m["mode"] == self.mode).get("missing")
+        links = self.links(report)
+        if proof and missing:
+            raise Stop(f"chưa dùng được {self.mode}: {missing}")
+        free = lambda l: l["card"] == "open" and l["mock"] is False and not l["remote"] and l["turn"] in (None, "ANSWERED", "CANCELLED")
+        links = [l for l in links if free(l) and session in (None, l["session"])]
+        if len(links) > 1:
+            raise Stop("nhiều phiên cùng có thẻ đang mở, chọn một bằng --session: " + ", ".join(l["session"] for l in links))
+        return links[0] if links else None
 
 
 class Tui:
     """OpenCode thật trong một terminal ảo."""
 
-    def __init__(self, live, *args, session=None):
-        self.live, self.session = live, session
-        self.known = {l["session"] for l in live.call("modes")["relay"]} - {session}
-        env = {**os.environ, "TERM": "xterm-256color"}
-        self.term = Terminal([live.ntl, "open", "--web", "--no-browser", *args, "--yes", *(["--", "--session", session] if session else [])], live.repo, env)
+    def __init__(self, live, *args, session=None, go=False):
+        self.live, self.session, self.pairings = live, session, 0
+        self.known = {l["session"] for l in live.links()} - {session}
+        env, began = {**os.environ, "TERM": "xterm-256color"}, time.time()
+        command = ["go", live.mode] if go else ["open", "--web", "--no-browser", *args, "--yes", *(["--", "--session", session] if session else [])]
+        self.term = Terminal([live.ntl, *command], live.repo, env)
         # Phiên cũ không có chữ mời gõ, chỉ có tên model dưới ô nhập.
         if not (self.term.wait("GPT Web Free", 90) if session else self.term.ready(90)):
             raise Stop("OpenCode không mở được: " + " ".join(self.term.screen().split())[-400:])
+        self.open_s = round(time.time() - began, 1)
         self.term.pump(3)
 
     def type(self, text):
@@ -108,6 +127,7 @@ class Tui:
             link = self.link()
             if code and code[1] != shown and link and link["card"] == "closed":
                 shown = code[1]
+                self.pairings += 1
                 think = "BẬT Think" if self.live.mode == "think" else "KHÔNG bật Think"
                 print(f"\nCẦN BẠN, một lần: trong cửa sổ ChatGPT của ntl, mở đoạn chat mới, {think}, rồi gửi:\n\n  @ntl Gọi open_relay với code {shown}\n", flush=True)
             turn = (link or {}).get("last_turn")
@@ -124,7 +144,7 @@ class Tui:
         raise Stop("hết giờ, không gửi lại. Xem đoạn chat: nếu trang báo hết hạn mức thì chờ")
 
     def link(self):
-        links = [l for l in self.live.call("modes")["relay"] if l["mode"] == self.live.mode and l["session"] not in self.known]
+        links = [l for l in self.live.links() if (l["session"] == self.session if self.session else l["session"] not in self.known)]
         if links:
             self.session = links[-1]["session"]
         return links[-1] if links else None
@@ -186,8 +206,8 @@ def run(live):
         raise Stop("chưa đủ điều kiện, chưa gửi gì")
     secret = (live.repo / "bait.txt").read_text().strip()
     # Lần trước dừng giữa chừng mà thẻ còn mở: làm tiếp trong đúng phiên và đoạn chat đó, không gửi lại ca đã đạt.
-    old = next((l for l in live.call("modes")["relay"] if l["mode"] == live.mode and l["card"] == "open" and l["turn"] == "ANSWERED" and not l["mock"]), None)
-    if old and live.passed("L2") and not live.passed("L1"):
+    old = live.relay(live.session, proof=False)
+    if old and old["turn"] == "ANSWERED" and live.passed("L2") and not live.passed("L1"):
         judge_read(live, {**old["last_turn"], "mock": old["mock"], "conversation_bound": old["conversation_bound"], "shown_at": live.saved["cases"]["L2"]["shown_at"]})
     old = old if live.passed("L1") and live.passed("L2") else None
     tui = Tui(live, "--trial", live.mode, session=old and old["session"])
@@ -221,7 +241,7 @@ def normal(live):
         raise Stop("chưa đủ điều kiện, chưa gửi gì")
     tag, a, b = secrets.token_hex(3), secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
     # Thẻ còn mở thì dùng lại phiên của nó, để không phải ghép thêm một đoạn chat.
-    old = next((l for l in live.call("modes")["relay"] if l["mode"] == live.mode and l["card"] == "open" and not l["mock"]), None)
+    old = live.relay(live.session)
     tui = Tui(live, session=old and old["session"])
     try:
         name = f"GPT Web Free {live.mode.capitalize()}"
@@ -237,10 +257,54 @@ def normal(live):
         tui.close()
 
 
+def windows(live):
+    """Số cửa sổ của trình duyệt ntl, đếm qua trình quản lý cửa sổ. None khi máy không có wmctrl."""
+    pid = live.call("browser", "status")["pid"]
+    if not pid or not shutil.which("wmctrl"):
+        return None if pid else 0
+    rows = subprocess.run(["wmctrl", "-lp"], capture_output=True, text=True).stdout.splitlines()
+    return sum(row.split()[2] == str(pid) for row in rows)
+
+
+def resume(ntl):
+    """Nghiệm thu theo thao tác: ntl go, gõ, nhận. Đo những gì máy này thấy được; cuộn, đăng nhập và duyệt trên web thì hỏi người dùng."""
+    lives = {mode: Live(ntl, mode) for mode in ("auto", "think")}
+    for live in lives.values():
+        live.saved["go"] = []
+    for step, mode in enumerate(("auto", "think", "think", "auto")):
+        live = lives[mode]
+        old = live.relay()
+        alive = old is not None
+        if not alive:
+            print(f"CẦN BẠN: mở lại đoạn chat {mode} trong cửa sổ ChatGPT của ntl và cuộn tới thẻ NTL. Script chờ, không tự ghép.", flush=True)
+        # Phiên mà ntl go phải chọn: phiên có thẻ đang mở, hoặc phiên thật duy nhất của repo.
+        paired = [l["session"] for l in live.links() if l["mock"] is False]
+        session = old["session"] if old else paired[0] if len(paired) == 1 else None
+        if not session:
+            raise Stop(f"{mode}: không rõ phải tiếp tục phiên nào, chưa gửi gì")
+        before = windows(live)
+        tui = Tui(live, session=session, go=True)
+        try:
+            for turn_no in range(2 if step < 2 else 1):
+                tag, a, b = secrets.token_hex(3), secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
+                began = time.time()
+                turn, screen = tui.ask(f"Không cần đọc mã. Tính {a} + {b}. Trả lời đúng một dòng: {tag}-<kết quả>")
+                result, why = judge(f"{tag}-{a + b}" in flat(screen), turn, "kết quả không khớp")
+                after = windows(live)
+                row = {"result": result, "why": why, "order": step + 1, "turn": "mở lại" if turn_no == 0 else "tiếp theo", "card_alive_before": alive, "pairings_shown": tui.pairings,
+                       "clicks_to_send": turn["clicks"], "new_windows": None if None in (before, after) else after - before, "open_s": tui.open_s if turn_no == 0 else None,
+                       "answer_s": round(time.time() - began, 1), "at": int(time.time())}
+                live.saved["go"].append(row)
+                live.save("GO", "PASS" if all(r["result"] == "PASS" for r in live.saved["go"]) else "FAIL", why=json.dumps(row, ensure_ascii=False))
+                alive, before = True, after
+        finally:
+            tui.close()
+
+
 def isolate(ntl):
     """Hủy một lượt thật trong khi phiên kia đang chờ. Câu trả lời muộn phải bị từ chối, phiên kia không được lẫn."""
     lives = [Live(ntl, mode) for mode in ("auto", "think")]
-    links = [next((l for l in live.call("modes")["relay"] if l["mode"] == live.mode and l["card"] == "open" and not l["mock"]), None) for live in lives]
+    links = [live.relay(proof=False) for live in lives]
     if not all(links):
         raise Stop("cần cả hai đoạn chat Auto và Think đang mở thẻ, chưa gửi gì")
     tags = [secrets.token_hex(4) for _ in lives]
@@ -252,7 +316,7 @@ def isolate(ntl):
         def state(i):
             """Trạng thái của lượt vừa gõ, không phải lượt đã xong trước đó."""
             turn = tuis[i].link()["last_turn"]
-            return "NONE" if turn["id"] == links[i]["last_turn"]["id"] else turn["state"]
+            return "NONE" if turn["id"] == (links[i]["last_turn"] or {}).get("id") else turn["state"]
 
         def until(check, seconds):
             end = time.time() + seconds
@@ -284,12 +348,13 @@ def isolate(ntl):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
+    parser.add_argument("--session", help="phiên cần dùng khi repo mồi có nhiều phiên đang mở thẻ")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
-    parser.add_argument("command", choices=["preflight", "run", "normal", "isolate", "status", "stop"])
+    parser.add_argument("command", choices=["preflight", "run", "normal", "isolate", "go", "status", "stop"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
-    live = Live(str(pathlib.Path(args.ntl).resolve()), args.mode)
+    live = Live(str(pathlib.Path(args.ntl).resolve()), args.mode, args.session)
     try:
         if args.command == "preflight":
             raise SystemExit(0 if live.preflight() else 6)
@@ -297,6 +362,8 @@ def main():
             for mode in ("auto", "think"):
                 cases = Live(live.ntl, mode).saved["cases"]
                 print(mode, " ".join(f"{c}={cases.get(c, {}).get('result', 'NOT_RUN')}" for c in CASES))
+        elif args.command == "go":
+            resume(live.ntl)
         elif args.command == "isolate":
             isolate(live.ntl)
         elif args.command == "stop":

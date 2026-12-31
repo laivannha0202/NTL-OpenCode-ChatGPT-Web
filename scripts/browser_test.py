@@ -19,19 +19,22 @@ if os.environ.get("NTL_INNER") != "1":
                         "--proc", "/proc", "--", sys.executable, __file__, NTL])
 
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="ntl-br-"))
-seen, expire = [], [False]
+seen, chats, expire = [], [], [False]
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     """Lần đầu cấp cookie như một lần đăng nhập. Các lần sau chỉ ghi lại trình duyệt có gửi nó không."""
 
     def do_GET(self):
-        if self.path != "/":
+        if self.path.startswith("/c/"):
+            chats.append(self.path)
+        elif self.path != "/":
             self.send_error(404)
             return
         seen.append("signed_in" if "phien=1" in (self.headers.get("Cookie") or "") and not expire[0] else "signed_out")
         self.send_response(200)
         self.send_header("Set-Cookie", "phien=1; Max-Age=86400; HttpOnly")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
@@ -43,7 +46,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
 threading.Thread(target=site.serve_forever, daemon=True).start()
 wrapper = WORK / "headless"
-wrapper.write_text(f'#!/bin/sh\nexec "{BROWSER}" --headless=new --disable-gpu --disable-background-networking "$@"\n')
+wrapper.write_text(f'#!/bin/sh\necho "$*" >> "{WORK}/argv"\nexec "{BROWSER}" --headless=new --disable-gpu --disable-background-networking "$@"\n')
 wrapper.chmod(0o755)
 ENV = {"PATH": "/usr/bin:/bin", "HOME": str(WORK / "home"), "DISPLAY": ":99", "NTL_BROWSER_URL": f"http://127.0.0.1:{site.server_port}/"}
 
@@ -61,6 +64,61 @@ def visits(count, seconds=20):
     while len(seen) < count and time.time() < end:
         time.sleep(0.05)
     return len(seen) >= count
+
+
+def recovers():
+    """ntl go khi thẻ vắng: cửa sổ cũ trước, rồi đoạn chat đã lưu. Thẻ còn sống thì không đụng tới trình duyệt."""
+    repo, state, link = WORK / "repo", WORK / "home/.local/state/ntl", "a" * 16
+    subprocess.run([HERE / "scripts/fixture.sh", repo], check=True)
+    fake = WORK / "bin/opencode"
+    fake.parent.mkdir()
+    fake.write_text(f"""#!/bin/sh
+case "$1 $2" in
+"--version ") echo "opencode v2.7.0" ;;
+"models --standalone") echo ntl-web/auto ;;
+"session list") printf '[{{"id":"ses_a","title":"cũ","directory":"{repo}"}}]' ;;
+*) sleep "$(cat {WORK}/open_s)" ;;
+esac
+""")
+    fake.chmod(0o755)
+    env = {**ENV, "PATH": f"{fake.parent}:/usr/bin:/bin"}
+    run = lambda *a: subprocess.run([NTL, "--json", *a], env=env, cwd=repo, capture_output=True, text=True, timeout=120)
+    project = json.loads(run("init").stdout)
+    file, record = pathlib.Path(project["config"]), project["project"]
+    file.write_text(json.dumps({**record, "share_acknowledged": True}))
+    epoch = (state / "account-epoch").read_text() if (state / "account-epoch").exists() else ""
+    at = int(time.time())
+    round_ = {"turn_id": "t", "link_id": link, "workspace_id": "w", "session": "s", "task_id": "k", "card": "c", "conversation": None, "subject": None, "answered_at": at}
+    (state / "web-proof.json").write_text(json.dumps({"auto": {"account_epoch": epoch, "last": round_, "confirmed": {"round": round_, "seen": "auto", "at": at}, "task_done_at": None}}))
+    (state / "relay" / link).mkdir(parents=True, exist_ok=True)
+
+    def card(silent, conversation="mot"):
+        (state / "relay" / link / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": link, "workspace_id": record["workspace_id"], "session": "ses_a", "mode": "auto", "created_at": at,
+            "account_epoch": epoch, "code_sha256": "", "turn": None, "card": {"secret_sha256": "", "mock": False, "seen_at": int(time.time()) - silent, "conversation": conversation}}))
+    chat = f"{ENV['NTL_BROWSER_URL']}c/68a1b2c3-aaaa"
+    (state / "relay" / link / "chat.json").write_text(json.dumps({"url": "https://chatgpt.com/c/68a1b2c3-aaaa", "conversation": "mot"}))
+    argv = lambda: (WORK / "argv").read_text().splitlines()
+
+    def go(seconds):
+        (WORK / "open_s").write_text(str(seconds))
+        before = len(argv())
+        out = run("go", "auto")
+        ok(out.returncode == 0, f"ntl go mở và đóng bình thường sau {seconds} giây", out)
+        return argv()[before:]
+
+    ntl("browser", "close")
+    card(0)
+    ok(go(3) == [] and ntl("browser", "status")["running"] is False, "thẻ còn sống: ntl go không mở cửa sổ hay thẻ nào")
+    card(500)
+    lines = go(26)
+    ok(len(lines) == 2 and "--restore-last-session" in lines[0] and chat not in lines[0], "thẻ vắng, trình duyệt đóng: mở lại cửa sổ với các thẻ lần trước", lines)
+    ok(lines[1].endswith(" " + chat) and "--new-window" not in lines[1], "vẫn vắng: mở đúng đoạn chat đã lưu trong cửa sổ đang có, một lần", lines)
+    ok(go(24) == [], "vừa mở rồi: lần sau không mở chồng thêm")
+    card(500, "hai")
+    (WORK / "argv").write_text("")
+    ok(go(24) == [], "thẻ đã sang đoạn chat khác: liên kết cũ không được dùng", argv())
+    shown = json.loads(run("modes").stdout)["relay"][0]
+    ok(shown["chat_saved"] is False and "chatgpt.com/c/" not in json.dumps(shown), "ntl modes không in liên kết")
 
 
 try:
@@ -99,6 +157,7 @@ try:
     count = len(seen)
     ntl("browser", "open")
     ok(visits(count + 1) and seen[-1] == "signed_out", "sau forget không còn đăng nhập", seen)
+    recovers()
 finally:
     ntl("browser", "close")
     shutil.rmtree(WORK, ignore_errors=True)

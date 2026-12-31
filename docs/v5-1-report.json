@@ -126,7 +126,7 @@
       "cause": "Không có kiểm tra nào so báo cáo với lịch sử Git.",
       "changed": "`ci-local.sh` ghi SHA, tree, giờ UTC, số PASS, FAIL, SKIPPED từng bộ. `check_report_v51.py --ci`, `check_secrets.py`.",
       "tests": "`verify.sh` trên clone sạch",
-      "evidence": "Xem `ci-local.json`. Báo cáo CI được commit sau, và `--ci` xác minh phần đổi sau SHA đó chỉ là tài liệu.",
+      "evidence": "Xem `ci-local-v5-1.json`. Báo cáo CI được commit sau, và `--ci` xác minh phần đổi sau SHA đó chỉ là tài liệu.",
       "evidence_kind": [
         "local_integration"
       ],
@@ -156,8 +156,11 @@
       },
       "mode_evidence": "MODE_USER_CONFIRMED",
       "real_turns": 6,
-      "clicks_per_turn": 0,
-      "approvals_per_turn": 0
+      "clicks_total": 0,
+      "clicks_first_turn": 0,
+      "clicks_later_turns": 0,
+      "approvals_total": 0,
+      "plugin_permission": "Allow all"
     },
     "think": {
       "levels": {
@@ -180,8 +183,11 @@
       },
       "mode_evidence": "MODE_USER_CONFIRMED",
       "real_turns": 5,
-      "clicks_per_turn": 0,
-      "approvals_per_turn": 0
+      "clicks_total": 1,
+      "clicks_first_turn": 1,
+      "clicks_later_turns": 0,
+      "approvals_total": 0,
+      "plugin_permission": "Allow all"
     }
   },
   "suites": {

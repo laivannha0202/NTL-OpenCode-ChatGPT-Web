@@ -189,7 +189,7 @@ function showReport(r: Result): string {
     `Người thực thi: ${r.executor}`,
     ...changedLines(r),
     `Vòng sửa: ${r.rounds}. Số lần dán: ${r.user_pastes}. Phí: ${r.cost}`,
-    r.merge ? `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}` : `CONFLICT, chưa đưa vào repo gốc được: ${(r.conflicts as { path: string; with: string }[]).map((c) => `${c.path} (${c.with})`).join(", ")}. Bản vá: ${r.patch_file}`,
+    r.patch_in === "MAIN_TREE" ? "Bản vá đã có trong cây chính." : r.merge ? `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}` : `CONFLICT, chưa đưa vào repo gốc được: ${(r.conflicts as { path: string; with: string }[]).map((c) => `${c.path} (${c.with})`).join(", ")}. Bản vá: ${r.patch_file}`,
     "",
     String(r.diff || "(không có thay đổi)"),
   ].join("\n")

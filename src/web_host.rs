@@ -10,7 +10,10 @@ use crate::config::{Paths, Project, WebMode};
 use crate::context;
 use crate::policy;
 use crate::relay::{self, Link, Turn, TurnState};
-use crate::session::{Channel, StartOptions, Store};
+use crate::resume;
+use crate::runner::Outcome;
+use crate::session::{Channel, StartOptions, Status, Store, Task};
+use crate::tunnel;
 use crate::util::{NtlError, Res, err, io, now, random_hex, sha256};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -25,6 +28,8 @@ const MAX_HEAD: usize = 32 * 1024;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(200);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
+/// How long a paired chat may stay silent before OpenCode offers a new code. Until then the old one can still come back.
+const REPAIR_S: u64 = 120;
 
 struct Host {
     paths: Paths,
@@ -287,10 +292,19 @@ impl Host {
         turn: &Turn,
         project: Project,
     ) -> Result<(), Refusal> {
-        let code = if link.card_alive() { None } else { Some(relay::new_code(&self.paths, &link.link_id)?) };
+        let code = if link.has_card() { None } else { Some(relay::new_code(&self.paths, &link.link_id)?) };
+        let store = Store { paths: &self.paths, project: project.clone() };
+        let mut work = Work::of(store.load(&turn.task_id).ok().as_ref());
+        let began = work.clone();
+        let mut lost = Lost { asked: now(), told: link.has_card() && !link.card_alive(), ..Lost::default() };
         let mut reply = Reply::start(stream, &request.model);
         if let Some(code) = code {
-            reply.note(&starter(&link, &code));
+            let others = relay::paired(&self.paths, &link.workspace_id, link.mode).len();
+            reply.note(&starter(&link, &code, others));
+        } else if lost.told {
+            reply.note(
+                "ĐANG NỐI LẠI đoạn chat đã ghép của phiên này. Yêu cầu còn ở trên máy, sẽ tự gửi một lần khi thẻ NTL trở lại.",
+            );
         } else if relay::load(&self.paths, &link.link_id).is_some_and(|l| l.chat_may_be_busy()) {
             reply.note(
                 "QUEUED. Lượt trước đã hủy trên máy (LOCAL_CANCELLED). ChatGPT có thể vẫn đang trả lời nó \
@@ -311,6 +325,12 @@ impl Host {
                 Some((TurnState::Answered, Some(answer))) => {
                     // One piece, because that is how it arrived.
                     reply.text(&answer);
+                    if let Some(result) = began.result(&store, &turn.task_id, &link.session) {
+                        reply.text("\n\n");
+                        reply.note(&result);
+                    }
+                    // Not worth failing an answer that is here already.
+                    let _ = resume::remember(&self.paths, &link);
                     break;
                 }
                 None | Some((TurnState::Answered | TurnState::Cancelled, _)) => {
@@ -325,6 +345,30 @@ impl Host {
                         "DELIVERY_UNKNOWN: không rõ đoạn chat đã nhận yêu cầu chưa, nên ntl không gửi lại. Xem đoạn chat: nếu yêu cầu \
                          đã có ở đó thì cứ chờ. Nếu không, bấm Esc rồi gõ lại."
                     });
+                }
+                Some((TurnState::Queued, _)) => {
+                    for news in lost.news(&self.paths, &link) {
+                        reply.note(&news);
+                    }
+                }
+                Some((TurnState::Delivered, _)) => {
+                    if !lost.handed && link.seen_at().is_some_and(|at| now() >= at + resume::GRACE_S) {
+                        lost.handed = true;
+                        reply.note(
+                            "ĐANG CHỜ ĐOẠN CHAT NHẬN: thẻ đã cầm yêu cầu nhưng chưa báo lại. Xem cửa sổ ChatGPT của NTL: có thể nó \
+                             đang hỏi bạn cho phép gửi, hoặc đoạn chat vừa đóng thì mở lại. ntl không tự gửi lần nữa.",
+                        );
+                    }
+                }
+                Some((TurnState::Sent | TurnState::Started, _)) => {
+                    if std::mem::take(&mut lost.told) {
+                        reply.note("ĐÃ NỐI LẠI. Đoạn chat đã nhận yêu cầu.");
+                    }
+                    if let Ok(task) = store.load(&turn.task_id) {
+                        for news in work.news(&task) {
+                            reply.note(&news);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -389,13 +433,178 @@ impl Host {
     }
 }
 
-fn starter(link: &Link, code: &str) -> String {
+/// `others` are paired sessions of the same project and mode. Going on there is another command, never done silently.
+fn starter(link: &Link, code: &str, others: usize) -> String {
     let mode = if link.mode == WebMode::Think { "bật Think" } else { "để chế độ mặc định, không bật Think" };
+    let intro = match (link.has_card(), others) {
+        (true, _) => "CẦN GHÉP LẠI: không nối lại được đoạn chat cũ. Mở lại nó thì vẫn chạy tiếp. Nếu nó không còn, ".into(),
+        (_, 0) => "Phiên này chưa ghép với đoạn chat nào. ".into(),
+        (_, n) => format!(
+            "Đây là phiên MỚI, chưa ghép, không biết gì về {n} phiên {0} đã ghép của repo này. Muốn tiếp tục phiên đã ghép: thoát rồi \
+             chạy ntl go {0}. Muốn ghép phiên mới này: ",
+            link.mode.name()
+        ),
+    };
     format!(
-        "Phiên này chưa nối với đoạn chat nào đang mở. Trong cửa sổ ChatGPT của NTL, mở đoạn chat mới, {mode}, rồi gửi một lần:\n\n\
+        "{intro}Trong cửa sổ ChatGPT của NTL, mở đoạn chat mới, {mode}, rồi gửi một lần:\n\n\
          `@ntl Gọi open_relay với code {code}`\n\n\
-         Nếu đoạn chat cũ của phiên này vẫn còn, chỉ cần mở lại nó. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
+         Mã dùng một lần, trong 25 phút. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
     )
+}
+
+/// A request that waits for a card which was there before: what the user was told about it so far.
+#[derive(Default)]
+struct Lost {
+    asked: u64,
+    /// Said that the chat is being brought back.
+    told: bool,
+    recovery: Option<(String, u64)>,
+    look: bool,
+    code: bool,
+    /// Said that the card took the request and went quiet.
+    handed: bool,
+}
+
+impl Lost {
+    fn news(&mut self, paths: &Paths, link: &Link) -> Vec<String> {
+        let mut out = vec![];
+        if !link.has_card() {
+            return out;
+        }
+        if let Some((how, at)) = link.recovery().filter(|(_, at)| *at + resume::GRACE_S >= self.asked)
+            && self.recovery.as_ref().is_none_or(|(h, a)| (h.as_str(), *a) != (how, at))
+        {
+            self.recovery = Some((how.into(), at));
+            out.push(if how == "chat" {
+                "ĐANG NỐI LẠI: đã mở đoạn chat đã lưu của phiên này.".into()
+            } else {
+                "ĐANG NỐI LẠI: đã mở lại cửa sổ ChatGPT của NTL với các thẻ lần trước.".into()
+            });
+        }
+        // Only what is heard after the request counts: a machine that slept still looks alive for a while.
+        let quiet = now().saturating_sub(link.seen_at().unwrap_or(0).max(self.asked));
+        if quiet >= resume::GRACE_S && !self.look {
+            (self.look, self.told) = (true, true);
+            let mode = link.mode.name();
+            out.push(if tunnel::configured(paths) && !tunnel::up(paths) {
+                "CHỜ THẺ: tunnel đang tắt nên thẻ không gọi tới máy này được. Trong terminal khác, chạy: ntl tunnel start".into()
+            } else {
+                let save = if resume::chat_saved(paths, link) {
+                    String::new()
+                } else {
+                    format!(" Để lần sau ntl tự mở đúng đoạn chat, chạy một lần trong terminal khác: ntl go {mode} --session {} --save-chat", link.session)
+                };
+                format!(
+                    "CHỜ THẺ: chưa thấy thẻ NTL của phiên này. Trong cửa sổ ChatGPT của NTL, đưa đoạn chat đã ghép lên trước rồi cuộn \
+                     tới thẻ NTL. ChatGPT chỉ chạy thẻ đang nhìn thấy.{save}"
+                )
+            });
+        }
+        if quiet >= REPAIR_S
+            && !link.card_alive()
+            && (!self.code || link.code_used())
+            && let Ok(code) = relay::new_code(paths, &link.link_id)
+        {
+            self.code = true;
+            out.push(starter(link, &code, 0));
+        }
+        out
+    }
+}
+
+fn test_line(id: &str, outcome: Outcome, ms: u64) -> String {
+    let word = match outcome {
+        Outcome::Passed => "ĐẠT",
+        Outcome::Failed => "ĐỎ",
+        Outcome::Timeout => "QUÁ GIỜ",
+        Outcome::Cancelled => "ĐÃ DỪNG",
+    };
+    format!("test {id} {word} ({ms} ms)")
+}
+
+/// What ntl itself did for a task, to tell the user what is new. Never taken from ChatGPT's words.
+#[derive(Clone, Default)]
+struct Work {
+    status: Option<Status>,
+    runs: usize,
+    round: u32,
+    proposals: usize,
+}
+
+impl Work {
+    fn of(task: Option<&Task>) -> Self {
+        task.map_or_else(Self::default, |t| Self {
+            status: Some(t.status),
+            runs: t.runs.len(),
+            round: t.round,
+            proposals: t.proposals.len(),
+        })
+    }
+
+    fn news(&mut self, task: &Task) -> Vec<String> {
+        let new = Self::of(Some(task));
+        let mut out = vec![];
+        for run in task.runs.iter().skip(self.runs) {
+            out.push(format!("ĐÃ TEST: {}", test_line(&run.test_id, run.outcome, run.duration_ms)));
+        }
+        if new.round > self.round {
+            out.push("ĐANG SỬA: bản vá đã vào worktree riêng, repo gốc chưa đổi.".into());
+        }
+        if new.status != self.status {
+            match task.status {
+                Status::Testing => out.push("ĐANG TEST trong sandbox.".into()),
+                Status::NeedsApproval => {
+                    let open = task.proposals.iter().filter(|(_, p)| !p.approved && !p.applied);
+                    out.extend(open.map(|(hash, p)| {
+                        let files: Vec<&str> = p.changes.iter().map(|c| c.path.as_str()).collect();
+                        format!("CẦN DUYỆT bản vá cho {}. Đồng ý thì gõ: /ntl-approve {hash}", files.join(", "))
+                    }));
+                }
+                _ => {}
+            }
+        }
+        *self = new;
+        out
+    }
+
+    /// The local evidence that goes under an answer. `None` when this turn only talked.
+    fn result(&self, store: &Store, task_id: &str, session: &str) -> Option<String> {
+        let task = store.load(task_id).ok()?;
+        if (task.runs.len(), task.round, task.proposals.len()) == (self.runs, self.round, self.proposals) {
+            return None;
+        }
+        let word = match task.status {
+            Status::Done => "XONG",
+            Status::NeedsApproval => "CẦN DUYỆT",
+            Status::Failed | Status::Blocked => "LỖI",
+            _ => "CHƯA XONG",
+        };
+        let mut out = vec![format!("{word}: {}", task.reason)];
+        let report = match store.report(Some(task_id), Some(session)) {
+            Ok(report) => report,
+            Err(e) => return Some(format!("{}\nChưa lập được báo cáo: [{}] {}", out[0], e.code, policy::redact(&e.message))),
+        };
+        let mut seen = vec![];
+        for run in task.runs.iter().rev() {
+            if !seen.contains(&run.test_id.as_str()) {
+                seen.push(&run.test_id);
+                out.push(format!("Lần cuối, {}", test_line(&run.test_id, run.outcome, run.duration_ms)));
+            }
+        }
+        let files: Vec<&str> = report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if files.is_empty() {
+            out.push("Không có tệp nào đổi.".into());
+            return Some(out.join("\n"));
+        }
+        out.push(format!("Tệp đã đổi: {}", files.join(", ")));
+        out.push(format!("Diff: {}", report["patch_file"].as_str().unwrap_or("")));
+        out.push(match (report["patch_in"].as_str(), report["merge"].as_str()) {
+            (Some("MAIN_TREE"), _) => "Bản vá: ĐÃ CÓ trong cây chính.".into(),
+            (_, Some(merge)) => format!("Bản vá: CÒN Ở WORKTREE, cây chính chưa đổi. Xem /ntl-report, rồi tự đưa vào: {merge}"),
+            _ => "Bản vá: CÒN Ở WORKTREE, và CONFLICT với cây chính hoặc task khác. Xem /ntl-report".into(),
+        });
+        Some(out.join("\n"))
+    }
 }
 
 /// `/compact` looks like a turn, tools and all, except for the prompt OpenCode writes itself. Automatic compaction is

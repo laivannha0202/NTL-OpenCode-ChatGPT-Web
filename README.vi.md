@@ -28,7 +28,23 @@ ntl init --test 'unit=python3 -m unittest discover -s tests'
 ntl open --web --trial auto
 ```
 
-Làm từng bước theo [docs/tunnel.vi.md](docs/tunnel.vi.md). Những lần sau chỉ cần `ntl open --web`: nó tự bật tunnel và mở cửa sổ đã đăng nhập. Mỗi phiên OpenCode mới cần dán một dòng vào đoạn chat mới, rồi mọi yêu cầu sau chỉ gõ ở OpenCode.
+Làm từng bước theo [docs/tunnel.vi.md](docs/tunnel.vi.md). Mỗi repo và mỗi chế độ ghép với một đoạn chat bằng một dòng dán, một lần.
+
+## Từ lần thứ hai
+
+```sh
+cd dự-án
+ntl go auto                          # hoặc: ntl go think. Chỉ ntl go: chế độ vừa dùng thành công ở repo này
+```
+
+Gõ yêu cầu, chờ câu trả lời ngay tại đó. Giữ mở đoạn chat đã ghép trong cửa sổ ChatGPT của `ntl` thì không phải dán hay bấm gì.
+
+- `ntl go` tự bật tunnel. Thẻ NTL vắng thì nó mở lại cửa sổ với các thẻ lần trước. ChatGPT chỉ chạy thẻ đang nhìn thấy, nên có lúc bạn phải đưa đoạn chat lên trước và cuộn tới thẻ. OpenCode nói rõ khi cần.
+- `ntl go auto --save-chat` lưu liên kết đoạn chat một lần, để lần sau `ntl` tự mở đúng đoạn đó.
+- `ntl go auto --new` mở phiên sạch, cần một đoạn chat mới. `ntl` không bao giờ nối phiên mới vào hội thoại cũ. `--pick` để chọn trong các phiên đã ghép.
+- Lời xác nhận chế độ hết hạn sau 7 ngày. `ntl go` in ra cách xác nhận lại, không phải ghép lại.
+
+Đã đo với ChatGPT thật tới đâu: [docs/v5-2-matrix.md](docs/v5-2-matrix.md).
 
 ## Cài
 
@@ -133,7 +149,7 @@ Chi tiết: [docs/security.md](docs/security.md).
 | `NO_SANDBOX` | Test bị khóa cho đến khi bubblewrap chạy. Xem `ntl doctor` |
 | `STALE` | Phản hồi thuộc lượt cũ. Gửi gói mới nhất |
 | `RECOVERY` | Lần ghi bị ngắt. Chạy `ntl resume` hoặc `ntl resume --rollback` |
-| `MODE_UNVERIFIED` | Chưa có lượt thật cho chế độ đó, hoặc lời xác nhận đã quá 7 ngày. Xem `ntl modes`, rồi `ntl open --web --trial auto` |
+| `MODE_UNVERIFIED` | Chưa có lượt thật cho chế độ đó, hoặc lời xác nhận đã quá 7 ngày. Xem `ntl modes`, rồi `ntl go auto --trial` nếu repo đã ghép, không thì `ntl open --web --trial auto` |
 | `DELIVERY_UNKNOWN`, `REMOTE_CANCEL_UNKNOWN`, `USER_ACTION_REQUIRED` | Xem mục Khi hỏng ở [docs/tunnel.vi.md](docs/tunnel.vi.md) |
 | `CONFLICT` trong `/ntl-report` | Tệp đó cũng bị sửa ở phiên khác hoặc ở repo gốc. Tự so hai bản rồi quyết định, `ntl` không ghi đè |
 | `NEEDS_CONFIRM` khi mở `--web` | Xem phạm vi chia sẻ, rồi đồng ý hoặc thêm `--yes` |
@@ -151,7 +167,7 @@ ntl uninstall             # giữ tệp bạn đã sửa. --purge xóa cả tr�
 ntl browser forget        # đăng nhập ChatGPT chỉ bị xóa bằng lệnh này
 ```
 
-Quay lại 0.5.0: `ntl tunnel stop`, checkout `aa527d2`, build, rồi chạy `target/release/ntl install` của bản đó. Nó đọc được task do bản này ghi.
+Quay lại 0.5.1: đóng OpenCode, checkout `280ffef`, build, rồi chạy `target/release/ntl install` và `ntl tunnel start` của bản đó. Nó đọc được task và phiên đã ghép do bản này ghi.
 
 ## Tài liệu
 

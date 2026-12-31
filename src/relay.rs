@@ -7,6 +7,7 @@
 use crate::config::{Paths, WebMode};
 use crate::evidence;
 use crate::policy;
+use crate::resume;
 use crate::util::{NtlError, Res, atomic_write, clip, err, io, now, now_ms, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -124,18 +125,56 @@ pub struct Link {
     pub mode: WebMode,
     created_at: u64,
     account_epoch: String,
-    /// Opens a card in a chat. Replaced each time it is shown to the user.
+    /// Opens one card in one chat, once. Replaced each time it is shown to the user, empty after its use.
     code_sha256: String,
+    #[serde(default)]
+    code_at: Option<u64>,
     card: Option<Card>,
     pub turn: Option<Turn>,
     /// While set, the chat may be busy and gets nothing new.
     #[serde(default)]
     stopping: Option<Stopping>,
+    /// What ntl last did to bring the card back, and when.
+    #[serde(default)]
+    recovery: Option<(String, u64)>,
 }
 
 impl Link {
     pub fn card_alive(&self) -> bool {
         self.card.as_ref().is_some_and(|c| now() < c.seen_at + CARD_SILENT_S)
+    }
+
+    /// A real chat has had this link's card. It may be closed now.
+    pub fn paired(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| !c.mock)
+    }
+
+    pub fn has_card(&self) -> bool {
+        self.card.is_some()
+    }
+
+    pub fn seen_at(&self) -> Option<u64> {
+        self.card.as_ref().map(|c| c.seen_at)
+    }
+
+    pub fn conversation(&self) -> Option<&str> {
+        self.card.as_ref().and_then(|c| c.conversation.as_deref())
+    }
+
+    pub fn code_used(&self) -> bool {
+        self.code_sha256.is_empty()
+    }
+
+    pub fn recovery(&self) -> Option<(&str, u64)> {
+        self.recovery.as_ref().map(|(how, at)| (how.as_str(), *at))
+    }
+
+    /// The card has not been heard for longer than a tab may stay quiet, or not since a request began to wait for it.
+    /// The second catches a machine that slept for less than the first.
+    pub fn silent(&self) -> bool {
+        let waits = self.turn.as_ref().filter(|t| t.open() && t.state == TurnState::Queued).and_then(|t| t.trail.last());
+        let unheard = |at: u64| now() >= at + resume::GRACE_S && self.seen_at().is_some_and(|seen| seen < at);
+        self.has_card() && !self.chat_may_be_busy() && (!self.card_alive() || waits.is_some_and(|(_, ms)| unheard(ms / 1000)))
     }
 
     pub fn chat_may_be_busy(&self) -> bool {
@@ -211,7 +250,7 @@ fn links_dir(paths: &Paths) -> PathBuf {
     paths.state.join("relay")
 }
 
-fn dir(paths: &Paths, id: &str) -> PathBuf {
+pub fn dir(paths: &Paths, id: &str) -> PathBuf {
     links_dir(paths).join(id)
 }
 
@@ -260,6 +299,36 @@ pub fn serves(paths: &Paths, workspace_id: &str) -> bool {
     all(paths).iter().any(|l| l.workspace_id == workspace_id)
 }
 
+/// Sessions of this project and mode that a real chat was paired with on this account, last heard first.
+pub fn paired(paths: &Paths, workspace_id: &str, mode: WebMode) -> Vec<Link> {
+    let mut links = all(paths);
+    links.retain(|l| l.workspace_id == workspace_id && l.mode == mode && l.paired());
+    links.sort_by_key(|l| std::cmp::Reverse(l.seen_at()));
+    links
+}
+
+/// Whether any project has a request under way.
+pub fn any_busy(paths: &Paths) -> bool {
+    all(paths).iter().any(busy)
+}
+
+/// Links of this project whose request waits for a card.
+pub fn waiting(paths: &Paths, workspace_id: &str) -> Vec<Link> {
+    let queued = |l: &Link| l.turn.as_ref().is_some_and(|t| t.open() && t.state == TurnState::Queued);
+    all(paths).into_iter().filter(|l| l.workspace_id == workspace_id && queued(l)).collect()
+}
+
+/// Notes an attempt to bring the card back. `false` when the same was just tried, perhaps by another OpenCode.
+pub fn recovering(paths: &Paths, link_id: &str, how: &str) -> Res<bool> {
+    update(paths, link_id, |link| {
+        if link.recovery().is_some_and(|(was, at)| was == how && now() < at + CARD_SILENT_S) {
+            return Ok((false, false));
+        }
+        link.recovery = Some((how.into(), now()));
+        Ok((true, true))
+    })
+}
+
 /// The link of this session and mode, made on first use.
 pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> Res<Link> {
     let mut links = all(paths);
@@ -281,9 +350,11 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         created_at: now(),
         account_epoch: evidence::epoch(paths),
         code_sha256: String::new(),
+        code_at: None,
         card: None,
         turn: None,
         stopping: None,
+        recovery: None,
     };
     private_dir(&dir(paths, &link.link_id))?;
     save(paths, &link)?;
@@ -295,6 +366,7 @@ pub fn new_code(paths: &Paths, link_id: &str) -> Res<String> {
     let secret = random_hex(12)?;
     update(paths, link_id, |link| {
         link.code_sha256 = sha256(secret.as_bytes());
+        link.code_at = Some(now());
         Ok((true, ()))
     })?;
     Ok(format!("{link_id}.{secret}"))
@@ -417,9 +489,11 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
     }
     let secret = random_hex(16)?;
     let link = update(paths, id, |link| {
-        if link.code_sha256 != hash {
-            return err("UNAUTHORIZED", "mã mở thẻ đã cũ. Xem mã mới trong OpenCode");
+        // The request it was shown for has ended by then as well.
+        if link.code_sha256 != hash || link.code_at.is_some_and(|at| now() >= at + TURN_TTL_S) {
+            return err("UNAUTHORIZED", "mã mở thẻ đã dùng hoặc đã cũ. Xem mã mới trong OpenCode");
         }
+        link.code_sha256.clear();
         link.card = Some(Card {
             secret_sha256: sha256(secret.as_bytes()),
             mock: caller.mock,
@@ -681,7 +755,7 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
             "trail": t.trail, "answer_sha256": t.answer_sha256})
     };
     let one = |l: &Link| {
-        json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" },
+        json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "chat_saved": resume::chat_saved(paths, l),
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
             "remote": l.stopping.as_ref().map(|_| "REMOTE_CANCEL_UNKNOWN")})

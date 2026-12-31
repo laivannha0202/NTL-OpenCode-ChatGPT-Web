@@ -12,6 +12,8 @@ ntl browser close                       # đóng cửa sổ, giữ đăng nhập
 ntl browser forget                      # xóa hẳn đăng nhập trên máy này
 ```
 
+`ntl go` không mở cửa sổ khi thẻ NTL còn sống. Khi cửa sổ đã đóng, nó mở lại với các thẻ lần trước, nhờ tính năng khôi phục của chính trình duyệt.
+
 `ntl setup` chạy lại bao nhiêu lần cũng được. Mỗi lần nó in bước tiếp theo ở dòng `next`.
 
 ## Ba kiểu đăng xuất khác nhau

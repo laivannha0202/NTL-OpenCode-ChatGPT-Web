@@ -1087,6 +1087,16 @@ impl Store<'_> {
         Ok(found)
     }
 
+    /// Every changed file is in the user's own tree just as the task left it.
+    fn in_main_tree(&self, task: &Task, changed: &str) -> bool {
+        let read = |dir: &Path, path: &str| Root::open(dir).and_then(|r| r.read(path)).map(|(bytes, _)| bytes);
+        changed.lines().all(|path| match (read(&task.worktree, path), read(&self.project.root, path)) {
+            (Ok(mine), Ok(theirs)) => mine == theirs,
+            (Err(mine), Err(theirs)) => mine.code == "NOT_FOUND" && theirs.code == "NOT_FOUND",
+            _ => false,
+        })
+    }
+
     pub fn report(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
         let task = self.pick(task_id, session)?;
         let diff = self.diff(&task)?;
@@ -1095,9 +1105,11 @@ impl Store<'_> {
         let changed = git_text(&task.worktree, &["diff", "--name-only", &task.base_sha, "--"])?;
         let empty = sha256(b"");
         let conflicts = self.conflicts(&task, &changed.lines().collect::<Vec<_>>())?;
-        let merge = conflicts.is_empty().then(|| format!("git -C {} apply {}", self.project.root.display(), path.display()));
+        let applied = !changed.is_empty() && self.in_main_tree(&task, &changed);
+        let merge = (conflicts.is_empty() && !applied)
+            .then(|| format!("git -C {} apply {}", self.project.root.display(), path.display()));
         Ok(json!({
-            "merge_state": if conflicts.is_empty() { "CLEAN" } else { "CONFLICT" }, "conflicts": conflicts,
+            "patch_in": if applied { "MAIN_TREE" } else { "WORKTREE" }, "merge_state": if conflicts.is_empty() { "CLEAN" } else { "CONFLICT" }, "conflicts": conflicts,
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
             "executor": "ntl (Rust), không phải tool native của OpenCode",
             "inference_api_calls_by_ntl": 0, "cost": "UNKNOWN", "cost_guard": guard::last_report(self.paths), "streaming": false,

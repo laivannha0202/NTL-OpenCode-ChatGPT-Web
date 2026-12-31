@@ -1,0 +1,311 @@
+//! `ntl go`: back into an OpenCode session whose ChatGPT chat is already paired, without pairing again.
+//!
+//! A session is offered only to the project, account and mode it was paired for. ntl remembers which one last brought
+//! an answer back, and asks when it cannot tell. A lost card is waited for, then its window and its chat are brought
+//! back; only when all that failed does OpenCode show a new code. Nothing here sends or repeats a request.
+use crate::browser;
+use crate::config::{Paths, Project, WebMode};
+use crate::evidence;
+use crate::guard::{self, Access};
+use crate::relay::{self, Link};
+use crate::tunnel;
+use crate::util::{Res, atomic_write, err, io, now};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+/// A card asks every two seconds, and a tunnel that was just turned on again needs a moment to carry its question.
+pub const GRACE_S: u64 = 20;
+const MAX_PROJECTS: usize = 200;
+const CHAT: &str = "https://chatgpt.com/c/";
+
+/// The session that last brought an answer back, for one project and mode.
+#[derive(Serialize, Deserialize)]
+struct Used {
+    session: String,
+    account_epoch: String,
+    at: u64,
+}
+
+type AllUsed = BTreeMap<String, BTreeMap<WebMode, Used>>;
+
+fn used_path(paths: &Paths) -> std::path::PathBuf {
+    paths.state.join("go.json")
+}
+
+fn all_used(paths: &Paths) -> AllUsed {
+    fs::read(used_path(paths)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// What was used in this project on this account.
+fn used(paths: &Paths, workspace_id: &str) -> BTreeMap<WebMode, Used> {
+    let epoch = evidence::epoch(paths);
+    let mut mine = all_used(paths).remove(workspace_id).unwrap_or_default();
+    mine.retain(|_, u| u.account_epoch == epoch);
+    mine
+}
+
+/// ChatGPT answered in this session, so the next `ntl go` leads here.
+pub fn remember(paths: &Paths, link: &Link) -> Res<()> {
+    if !link.paired() {
+        return Ok(());
+    }
+    let path = paths.state.join("locks/go.lock");
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(io(path.display()))?;
+    lock.lock().map_err(io(path.display()))?;
+    let mut all = all_used(paths);
+    let entry = Used { session: link.session.clone(), account_epoch: evidence::epoch(paths), at: now() };
+    all.entry(link.workspace_id.clone()).or_default().insert(link.mode, entry);
+    while all.len() > MAX_PROJECTS {
+        let last = |modes: &BTreeMap<WebMode, Used>| modes.values().map(|u| u.at).max();
+        let oldest = all.iter().min_by_key(|(_, m)| last(m)).map(|(id, _)| id.clone()).expect("not empty");
+        all.remove(&oldest);
+    }
+    atomic_write(&used_path(paths), &serde_json::to_vec(&all).expect("serializable"), 0o600)
+}
+
+/// Exactly the address of one chat. Everything after the id would be somebody's extra: a query, a fragment, a redirect.
+fn chat_url(text: &str) -> Res<&str> {
+    let id = text.strip_prefix(CHAT).unwrap_or("");
+    if (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Ok(text);
+    }
+    err("SCHEMA", format!("cần đúng dạng {CHAT}<id>, chép từ thanh địa chỉ của đoạn chat đó. Chưa lưu gì"))
+}
+
+/// The user's own word about where a paired chat is. It counts only while the card is still in the same conversation.
+#[derive(Serialize, Deserialize)]
+struct Chat {
+    url: String,
+    conversation: Option<String>,
+}
+
+fn chat_path(paths: &Paths, link: &Link) -> std::path::PathBuf {
+    relay::dir(paths, &link.link_id).join("chat.json")
+}
+
+fn saved_chat(paths: &Paths, link: &Link) -> Option<String> {
+    let chat: Chat = serde_json::from_slice(&fs::read(chat_path(paths, link)).ok()?).ok()?;
+    (chat.conversation.as_deref() == link.conversation() && chat_url(&chat.url).is_ok()).then_some(chat.url)
+}
+
+pub fn chat_saved(paths: &Paths, link: &Link) -> bool {
+    saved_chat(paths, link).is_some()
+}
+
+/// Typed into the user's own terminal, never an argument: that would stay in a shell history.
+fn save_chat(paths: &Paths, link: &Link) -> Res<()> {
+    let mut tty = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .or_else(|_| err("BLOCKED", "cần một terminal thật để dán liên kết. Tự chạy lệnh này trong terminal của bạn"))?;
+    let question = "Trong cửa sổ ChatGPT của ntl, mở đoạn chat có thẻ NTL của phiên này, chép địa chỉ của nó rồi dán vào đây: ";
+    write!(tty, "{question}").map_err(io("/dev/tty"))?;
+    let mut line = String::new();
+    BufReader::new(tty.take(4096)).read_line(&mut line).map_err(io("/dev/tty"))?;
+    let chat = Chat { url: chat_url(line.trim())?.into(), conversation: link.conversation().map(str::to_string) };
+    atomic_write(&chat_path(paths, link), &serde_json::to_vec(&chat).expect("serializable"), 0o600)
+}
+
+pub struct Options {
+    pub mode: Option<WebMode>,
+    /// A clean session and a new chat.
+    pub new: bool,
+    /// Ask again even if ntl remembers a session.
+    pub pick: bool,
+    pub session: Option<String>,
+    /// Try a mode whose confirmation is missing or too old, in the same chat.
+    pub trial: bool,
+    pub save_chat: bool,
+    pub browser: bool,
+}
+
+fn ago(at: u64) -> String {
+    match now().saturating_sub(at) {
+        s if s < 120 => "vừa xong".into(),
+        s if s < 7200 => format!("{} phút trước", s / 60),
+        s if s < 172_800 => format!("{} giờ trước", s / 3600),
+        s => format!("{} ngày trước", s / 86_400),
+    }
+}
+
+fn line(link: &Link, title: &str) -> String {
+    let card = if link.card_alive() {
+        "thẻ đang mở".to_string()
+    } else {
+        format!("không thấy thẻ, lần cuối {}", ago(link.seen_at().unwrap_or(0)))
+    };
+    let title: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
+    format!("{}  {title} ({card})", link.session)
+}
+
+/// The one session to go on with. Several without a remembered one is the user's decision, never a guess.
+fn choose(mut found: Vec<(Link, String)>, options: &Options, last: Option<&Used>, ask: bool) -> Res<Option<(Link, String)>> {
+    let wanted = options.session.as_deref().or(last.filter(|_| !options.pick).map(|u| u.session.as_str()));
+    if let Some(at) = found.iter().position(|(l, _)| Some(l.session.as_str()) == wanted) {
+        return Ok(Some(found.swap_remove(at)));
+    }
+    if let Some(session) = &options.session {
+        return err("STATE", format!("{session} không phải phiên đã ghép của repo và chế độ này, hoặc đã bị xóa khỏi OpenCode"));
+    }
+    if found.len() < 2 && !(options.pick && found.len() == 1) {
+        return Ok(found.pop());
+    }
+    let list: Vec<String> = found.iter().enumerate().map(|(i, (l, title))| format!("  {}. {}", i + 1, line(l, title))).collect();
+    let list = list.join("\n");
+    if !ask {
+        return err("NEEDS_CONFIRM", format!("chọn một phiên đã ghép bằng --session, hoặc --new:\n{list}"));
+    }
+    eprint!("Các phiên đã ghép của repo này:\n{list}\nChọn số, hoặc Enter để thôi: ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(io("stdin"))?;
+    match answer.trim().parse::<usize>() {
+        Ok(n) if (1..=found.len()).contains(&n) => Ok(Some(found.swap_remove(n - 1))),
+        _ => err("NEEDS_CONFIRM", "chưa chọn phiên nào, không mở gì"),
+    }
+}
+
+/// Returns OpenCode's exit code.
+pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl FnOnce(&str) -> Res<bool>) -> Res<u8> {
+    let project = Project::find(paths, dir)?;
+    let last = used(paths, &project.workspace_id);
+    let paired = |mode| relay::paired(paths, &project.workspace_id, mode);
+    let recent = || last.iter().max_by_key(|(_, u)| u.at).map(|(m, _)| *m);
+    // From before ntl remembered anything: one mode with paired chats leaves nothing to ask.
+    let only = || match [WebMode::Auto, WebMode::Think].map(|m| (m, paired(m).is_empty())) {
+        [(mode, false), (_, true)] | [(_, true), (mode, false)] => Some(mode),
+        _ => None,
+    };
+    let Some(mode) = options.mode.or_else(recent).or_else(only) else {
+        return err("NEEDS_CONFIRM", "repo này chưa có chế độ nào đã dùng. Chạy: ntl go auto, hoặc ntl go think");
+    };
+    let name = mode.name();
+    if let Some(why) = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat) {
+        return err(
+            "MODE_UNVERIFIED",
+            format!(
+                "{name}: {why}. Đoạn chat đã ghép vẫn dùng được, không phải ghép lại. Chạy: ntl go {name} --trial, gửi một yêu cầu, \
+                 xem đoạn chat chạy chế độ nào, rồi: ntl modes --trial {name} --saw {name}"
+            ),
+        );
+    }
+    let links = if options.new { vec![] } else { paired(mode) };
+    let mut found = vec![];
+    if !links.is_empty() {
+        // OpenCode makes an empty session for an id it does not know. That one would talk into the old chat.
+        let known = guard::sessions(paths, &project)?;
+        found = links.into_iter().filter_map(|l| known.get(&l.session).map(|t| (l, t.clone()))).collect();
+    }
+    let ask = std::io::stdin().is_terminal() && !json;
+    let picked = choose(found, options, last.get(&mode), ask)?.map(|(link, title)| {
+        eprintln!("Tiếp tục {}", line(&link, &title));
+        link
+    });
+    if options.save_chat {
+        let Some(link) = picked else { return err("STATE", format!("repo này chưa có phiên {name} nào đã ghép")) };
+        save_chat(paths, &link)?;
+        eprintln!("Đã lưu riêng trên máy này. Lần sau thẻ vắng, ntl go {name} tự mở lại đoạn chat đó.");
+        return Ok(0);
+    }
+    if picked.is_none() {
+        eprintln!("Mở phiên {name} mới. Yêu cầu đầu tiên sẽ cần ghép một đoạn chat mới, một lần.");
+    }
+    let args = picked.as_ref().map_or(vec![], |l| vec!["--session".to_string(), l.session.clone()]);
+    let access = Access::Web {
+        trial: options.trial.then_some(mode),
+        browser: options.browser,
+        go: Some(guard::Go { mode, link: picked.map(|l| l.link_id) }),
+    };
+    guard::open(paths, &project.root, access, &args, agree)
+}
+
+/// Brings a lost card back while OpenCode is open: first the window as it was, then the chat the user saved. Each once
+/// per loss. Runs outside the namespace, beside the tunnel's watch.
+pub struct Recovery {
+    workspace_id: String,
+    /// The link this OpenCode was opened for, until its card is heard.
+    first: Option<String>,
+    lost: Option<Lost>,
+}
+
+struct Lost {
+    link_id: String,
+    since: u64,
+    window: bool,
+    chat: bool,
+}
+
+impl Recovery {
+    pub fn new(workspace_id: String, first: Option<String>) -> Self {
+        Self { workspace_id, first, lost: None }
+    }
+
+    fn target(&mut self, paths: &Paths) -> Option<Link> {
+        if let Some(link) = self.first.as_ref().and_then(|id| relay::load(paths, id)) {
+            if !link.silent() {
+                self.first = None;
+            }
+            return Some(link).filter(Link::silent);
+        }
+        relay::waiting(paths, &self.workspace_id).into_iter().find(Link::silent)
+    }
+
+    pub fn tick(&mut self, paths: &Paths) {
+        let Some(link) = self.target(paths) else {
+            self.lost = None;
+            return;
+        };
+        // No card can be heard through a tunnel that is off, whatever window is open.
+        if tunnel::configured(paths) && !tunnel::up(paths) {
+            return;
+        }
+        if self.lost.as_ref().is_none_or(|l| l.link_id != link.link_id) {
+            self.lost = Some(Lost { link_id: link.link_id.clone(), since: now(), window: false, chat: false });
+        }
+        let lost = self.lost.as_mut().expect("set above");
+        if !lost.window {
+            lost.window = true;
+            if browser::restore(paths, false).unwrap_or(false) {
+                lost.since = now();
+                let _ = relay::recovering(paths, &link.link_id, "window");
+            }
+        } else if !lost.chat && now() >= lost.since + GRACE_S {
+            lost.chat = true;
+            if let Some(url) = saved_chat(paths, &link)
+                && relay::recovering(paths, &link.link_id, "chat").unwrap_or(false)
+            {
+                let _ = browser::visit(paths, &url);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_plain_address_of_a_chat_is_kept() {
+        let id = "6954a1b2-0c3d-8321-9e4f-a5b6c7d8e9f0";
+        assert!(chat_url(&format!("{CHAT}{id}")).is_ok());
+        for bad in [
+            format!("http://chatgpt.com/c/{id}"),
+            format!("https://chatgpt.com.evil.example/c/{id}"),
+            format!("https://evil.example/https://chatgpt.com/c/{id}"),
+            format!("https://chatgpt.com@evil.example/c/{id}"),
+            format!("{CHAT}{id}?next=https://evil.example"),
+            format!("{CHAT}{id}#x"),
+            format!("{CHAT}{id}/../../auth/logout"),
+            format!("{CHAT}{id} --remote-debugging-port=1"),
+            format!("https://chatgpt.com/g/g-p-1/c/{id}"),
+            CHAT.to_string(),
+            String::new(),
+        ] {
+            assert_eq!(chat_url(&bad).unwrap_err().code, "SCHEMA", "{bad}");
+        }
+    }
+}

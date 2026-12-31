@@ -214,16 +214,33 @@ fn desktop() -> Res<()> {
 }
 
 /// Fixtures only. A release build always goes to the official site.
-fn address(official: &'static str) -> String {
-    std::env::var("NTL_BROWSER_URL").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| official.into())
+fn address(official: &str) -> String {
+    match std::env::var("NTL_BROWSER_URL").ok().filter(|_| cfg!(debug_assertions)) {
+        Some(fixture) => official.replacen(HOME_URL, &fixture, 1),
+        None => official.into(),
+    }
 }
 
-/// Opens the window, or a new tab in it. Returns whether the browser had to be started.
-fn show(paths: &Paths, state: &mut State, asked: Option<&Path>, url: &'static str) -> Res<bool> {
+/// What to do with the window.
+#[derive(Clone, Copy)]
+enum Show<'a> {
+    /// A new window with this page.
+    Page(&'a str),
+    /// A tab in the open window.
+    Tab(&'a str),
+    /// The tabs of last time, plus the start page for whoever needs a new chat. Nothing if the window is open.
+    Restore { home: bool },
+}
+
+/// Returns whether the browser had to be started.
+fn show(paths: &Paths, state: &mut State, asked: Option<&Path>, what: Show) -> Res<bool> {
     desktop()?;
     let _lock = lock(paths)?;
     let profile = prepare(paths)?;
     let before = running(&profile);
+    if before.is_some() && matches!(what, Show::Restore { .. }) {
+        return Ok(false);
+    }
     let browser = find(paths, state, asked)?;
     if before.is_some() && asked.is_some() && state.browser.as_ref() != Some(&browser) {
         return err("STATE", "cửa sổ đang mở bằng trình duyệt khác. Chạy ntl browser close trước");
@@ -231,13 +248,13 @@ fn show(paths: &Paths, state: &mut State, asked: Option<&Path>, url: &'static st
     let mut c = Command::new(&browser);
     clean(&mut c);
     // Its own process group: Ctrl-C in the terminal must not take the window down.
-    c.arg(profile_flag(&profile))
-        .args(["--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble", "--new-window"])
-        .arg(address(url))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+    c.arg(profile_flag(&profile)).args(["--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble"]);
+    match what {
+        Show::Page(url) => c.arg("--new-window").arg(address(url)),
+        Show::Tab(url) => c.arg(address(url)),
+        Show::Restore { home } => c.arg("--restore-last-session").args(home.then(|| address(HOME_URL))),
+    };
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     let mut child = c.spawn().map_err(io(browser.display()))?;
     if before.is_some() {
         // With the profile in use, this second process hands its address over and exits.
@@ -267,10 +284,20 @@ fn show(paths: &Paths, state: &mut State, asked: Option<&Path>, url: &'static st
 
 pub fn open(paths: &Paths, plugins: bool) -> Res<Value> {
     let mut state = load(paths);
-    let started = show(paths, &mut state, None, if plugins { PLUGINS_URL } else { HOME_URL })?;
+    let started = show(paths, &mut state, None, Show::Page(if plugins { PLUGINS_URL } else { HOME_URL }))?;
     let mut report = status(paths);
     report["started"] = json!(started);
     Ok(report)
+}
+
+/// Starts the window with the tabs it had, chats included. An open window is left alone. Returns whether it started.
+pub fn restore(paths: &Paths, home: bool) -> Res<bool> {
+    show(paths, &mut load(paths), None, Show::Restore { home })
+}
+
+/// One more tab in the window, for a chat whose address the user saved.
+pub fn visit(paths: &Paths, url: &str) -> Res<bool> {
+    show(paths, &mut load(paths), None, Show::Tab(url))
 }
 
 /// Asks the browser to quit, so it saves its session. Never touches a browser that ntl's profile does not name.
@@ -382,7 +409,7 @@ pub fn setup(paths: &Paths, asked: Option<&Path>, account: Option<Account>, mcp:
         let page = if state.account.as_ref().is_some_and(|s| s.value == Account::Free) { PLUGINS_URL } else { HOME_URL };
         // An answer about the page in front of the user needs no second copy of that page.
         if account != Some(Account::SignedOut) || running(&profile(paths)).is_none() {
-            started = show(paths, &mut state, asked, page)?;
+            started = show(paths, &mut state, asked, Show::Page(page))?;
         }
     }
     let program = |name: &str| crate::capability::find_program(paths, name).is_some();

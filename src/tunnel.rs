@@ -181,6 +181,11 @@ pub fn revive(paths: &Paths) -> Res<bool> {
     start(paths, false).map(|_| true)
 }
 
+/// Runs and still hears OpenAI.
+pub fn up(paths: &Paths) -> bool {
+    running(paths).is_some() && !stalled(paths)
+}
+
 fn refusal(status: Option<u16>) -> (&'static str, &'static str) {
     match status {
         Some(401) => ("BLOCKED", "khóa sai hoặc đã bị xóa (401). Tạo khóa mới rồi chạy lại ntl tunnel setup"),
@@ -188,6 +193,13 @@ fn refusal(status: Option<u16>) -> (&'static str, &'static str) {
         Some(404) => ("BLOCKED", "không thấy tunnel này trong tổ chức của khóa (404)"),
         _ => ("BLOCKED", "mất mạng, hoặc khóa hay tunnel bị từ chối"),
     }
+}
+
+/// This binary: where it is, and which build. An update in place changes the second half.
+fn serving() -> Res<String> {
+    let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(io("current_exe"))?;
+    let meta = fs::metadata(&exe).map_err(io(exe.display()))?;
+    Ok(format!("{}\n{}.{:09} {}", exe.display(), meta.mtime(), meta.mtime_nsec(), meta.len()))
 }
 
 /// Starts the tunnel unless it runs already, and waits until OpenAI has accepted the key.
@@ -199,7 +211,10 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
         OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join("lock")).map_err(io("lock"))?;
     lock.lock().map_err(io("lock"))?;
     let _ = fs::remove_file(stopped_path(paths));
-    if stalled(paths) {
+    // Another version left running may not know what this one writes. Not while it carries somebody's request.
+    let serves = serving()?;
+    let same = fs::read_to_string(dir.join("serves")).is_ok_and(|s| s == serves);
+    if stalled(paths) || (!same && !crate::relay::any_busy(paths)) {
         end(paths)?;
     }
     if running(paths).is_some() {
@@ -234,6 +249,7 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     c.current_dir(&dir).stdin(Stdio::null()).stdout(log.try_clone().map_err(io("client.log"))?).stderr(log).process_group(0);
     let mut child = c.spawn().map_err(io(config.client.display()))?;
     atomic_write(&dir.join("pid"), child.id().to_string().as_bytes(), 0o600)?;
+    atomic_write(&dir.join("serves"), serves.as_bytes(), 0o600)?;
     let end = Instant::now() + START_LIMIT;
     loop {
         let answers = answers(paths);
@@ -272,7 +288,9 @@ fn end(paths: &Paths) -> Res<bool> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = fs::remove_file(run_dir(paths).join("pid"));
+    for file in ["pid", "serves"] {
+        let _ = fs::remove_file(run_dir(paths).join(file));
+    }
     Ok(true)
 }
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.2 (chưa phát hành)
+
+### Thêm
+
+- `ntl go auto`, `ntl go think`: mở lại đúng phiên đã ghép với ChatGPT của repo này và gõ được ngay, không dán mã. `ntl go` dùng lại chế độ vừa dùng thành công. `--new` mở phiên sạch, `--pick` và `--session` chọn phiên khác.
+- Thẻ đang mở thì `ntl go` không mở thêm cửa sổ nào. Thẻ vắng thì nó mở lại cửa sổ với các thẻ lần trước, rồi tới đoạn chat bạn đã lưu bằng `ntl go auto --save-chat`.
+- OpenCode hiện tiến độ của lượt: đang nối lại, chờ thẻ, cần duyệt, đang sửa, đang test. Dưới câu trả lời có tệp đã đổi, kết quả test, đường dẫn diff và bản vá còn ở worktree hay đã vào cây chính.
+
+### Thay đổi
+
+- Mất thẻ không còn sinh mã mới ngay. OpenCode chờ, chỉ cách mở lại đoạn chat, và chỉ xin ghép lại sau 2 phút.
+- Mã mở thẻ dùng được một lần, trong 25 phút.
+- Phiên mới trong TUI nói rõ nó không nối với phiên đã ghép, và chỉ lệnh để quay lại phiên đó.
+- `ntl tunnel start` thay tunnel do một bản `ntl` khác để lại, trừ khi đang có yêu cầu chạy qua nó.
+
+### Sửa
+
+- `scripts/live_web.py` có thể chọn thẻ của repo khác, thẻ thử hoặc phiên vừa hủy khi có nhiều phiên cùng chế độ. Nay nó chỉ nhận đúng repo và chế độ, và dừng lại khi có nhiều hơn một.
+- Ma trận V5.1 ghi Think 0 lần bấm mỗi lượt. Đúng ra lượt đầu phải bấm một lần.
+
 ## 0.5.1 (chưa phát hành)
 
 ### Sửa

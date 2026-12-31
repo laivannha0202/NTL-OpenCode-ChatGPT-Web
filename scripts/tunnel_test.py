@@ -255,6 +255,10 @@ def managed(plane):
     ready = time.time() - began
     ok(started.get("ready") is True, "ntl tunnel start: tunnel-client sẵn sàng", (started, (HOME / ".local/state/ntl/tunnel/client.log").read_text()))
     ok(ntl("tunnel", "start")["pid"] == started["pid"], "start lần hai không tạo tiến trình thứ hai")
+    # Bản ntl khác để lại tunnel đang chạy: bản này không nói chuyện qua máy chủ cũ.
+    (HOME / ".local/state/ntl/tunnel/serves").write_text("ntl cũ")
+    old, started = started, ntl("tunnel", "start", "--mock")
+    ok(started["ready"] and started["pid"] != old["pid"] and not pathlib.Path(f"/proc/{old['pid']}").exists(), "tunnel của bản ntl khác được thay, không chạy song song", started)
     process = pathlib.Path(f"/proc/{started['pid']}")
     if os.environ.get("NTL_BENCH_OUT"):
         ticks = lambda: sum(map(int, (process / "stat").read_text().rsplit(")", 1)[1].split()[11:13]))
