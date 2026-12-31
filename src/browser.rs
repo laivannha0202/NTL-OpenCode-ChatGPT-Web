@@ -28,6 +28,9 @@ const BROWSERS: &[&str] = &[
     "brave-browser",
     "microsoft-edge-stable",
 ];
+/// The user works in a terminal on top of this window, and the card has to go on asking there. Chromium would treat a
+/// covered window or a tab in the back as asleep and all but stop its timers.
+const AWAKE: &[&str] = &["--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling"];
 const START_LIMIT: Duration = Duration::from_secs(20);
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 
@@ -248,7 +251,9 @@ fn show(paths: &Paths, state: &mut State, asked: Option<&Path>, what: Show) -> R
     let mut c = Command::new(&browser);
     clean(&mut c);
     // Its own process group: Ctrl-C in the terminal must not take the window down.
-    c.arg(profile_flag(&profile)).args(["--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble"]);
+    c.arg(profile_flag(&profile))
+        .args(["--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble"])
+        .args(AWAKE);
     match what {
         Show::Page(url) => c.arg("--new-window").arg(address(url)),
         Show::Tab(url) => c.arg(address(url)),
