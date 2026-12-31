@@ -4,6 +4,7 @@ use crate::attach;
 use crate::config::{Paths, Project};
 use crate::context;
 use crate::evidence::{self, Asked, Connection};
+use crate::index;
 use crate::patch::{Change, Root};
 use crate::policy;
 use crate::relay::{self, Caller, Link};
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex};
 const MAX_ARGS: usize = 768 * 1024;
 const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 48 * 1024;
+const MAX_FOUND: usize = 20;
 /// ChatGPT may keep a resource by its address, so a card with another protocol gets another one.
 const CARD_URI: &str = "ui://ntl/relay-4.html";
 /// Chats and plugins from before still name these. The same card answers.
@@ -77,6 +79,13 @@ struct Search {
     text: String,
     prefix: Option<String>,
     offset: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindSymbol {
+    task_token: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -226,6 +235,13 @@ fn tools(web: bool) -> Vec<Tool> {
             true,
             &["task_token", "steps"],
             json!({"task_token": token, "steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": s("One short step")}}),
+        ),
+        tool(
+            "find_symbol",
+            "Use this before search_text for a function, type or constant: where it is defined, who uses it, likely tests.",
+            true,
+            &["task_token", "name"],
+            json!({"task_token": token, "name": s("Exact name; other case and prefix matches follow")}),
         ),
         tool(
             "propose_patch",
@@ -476,6 +492,11 @@ impl Server {
                 let task = store.authorize(&a.task_token)?;
                 search(&task, &a)
             }
+            "find_symbol" => {
+                let a: FindSymbol = args(value)?;
+                let task = store.authorize(&a.task_token)?;
+                index::find(&self.paths, &task.workspace_id, &task.worktree, &a.name, MAX_FOUND)
+            }
             "git_diff" => {
                 let task = store.authorize(&args::<Token>(value)?.task_token)?;
                 let (diff, tree) = store.diff_and_tree(&task)?;
@@ -526,15 +547,18 @@ fn read_slice(task: &Task, a: &ReadSlice) -> Res<Value> {
     Ok(json!({"path": a.path, "sha256": hash, "start_line": start, "total_lines": total, "next_line": next, "text": out}))
 }
 
+/// Git picks the files that hold the text, and only those are read. So `files_not_searched` counts the withheld files
+/// that hold it (secrets, binaries, files too large), not every withheld file of the project.
 fn search(task: &Task, a: &Search) -> Res<Value> {
-    if a.text.is_empty() || a.text.len() > 256 || a.text.contains('\n') {
+    if a.text.is_empty() || a.text.len() > 256 || a.text.contains(['\n', '\0']) {
         return err("SCHEMA", "text cần 1 đến 256 byte trên một dòng");
     }
     let root = Root::open(&task.worktree)?;
     let offset = a.offset.unwrap_or(0);
+    let prefix = a.prefix.as_deref().unwrap_or("");
     let (mut hits, mut skipped, mut seen, mut more) = (vec![], 0, 0, false);
-    'files: for path in under(task, a.prefix.as_deref())? {
-        let Ok((text, _)) = context::shareable(&root, &path) else {
+    'files: for path in index::grep_files(&task.worktree, &a.text, false)?.iter().filter(|f| f.starts_with(prefix)) {
+        let Ok((text, _)) = context::shareable(&root, path) else {
             skipped += 1;
             continue;
         };

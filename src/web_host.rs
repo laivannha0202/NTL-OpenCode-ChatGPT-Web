@@ -575,7 +575,7 @@ impl Lost {
                 let save = if resume::chat_saved(paths, link) {
                     String::new()
                 } else {
-                    format!(" Để lần sau ntl tự mở đúng đoạn chat: chép địa chỉ của nó rồi gõ /ntl-chat")
+                    " Để lần sau ntl tự mở đúng đoạn chat: chép địa chỉ của nó rồi gõ /ntl-chat".into()
                 };
                 format!(
                     "CHỜ THẺ: chưa thấy thẻ NTL của phiên này. Trong cửa sổ ChatGPT của NTL, đưa đoạn chat đã ghép lên trước rồi cuộn \

@@ -299,7 +299,7 @@ impl Ranking {
 }
 
 /// `stem` between word boundaries in the name of a test file.
-fn tests_stem(path: &str, stem: &str) -> bool {
+pub fn tests_stem(path: &str, stem: &str) -> bool {
     let name = name(path).to_ascii_lowercase();
     if stem.is_empty() || !(name.contains("test") || name.contains("spec")) {
         return false;

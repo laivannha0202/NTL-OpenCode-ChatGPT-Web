@@ -40,6 +40,7 @@ fn full_cycle_with_automatic_write_policy() {
             ("view_attachment", true),
             ("search_text", true),
             ("set_plan", true),
+            ("find_symbol", true),
             ("propose_patch", false),
             ("apply_approved_patch", false),
             ("run_named_test", false),

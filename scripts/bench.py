@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Đo binary release trên repo sinh theo seed. Không có mạng, không gửi gì đi.
 
-  scripts/bench.py [ntl] [--baseline ntl_cũ] [--sizes 3,1000,10000] [--seed 7] [--out kết-quả.json]
+  scripts/bench.py [ntl] [--baseline ntl_cũ] [--sizes 1000,10000,50000] [--seed 7] [--out kết-quả.json]
 
 Mỗi lệnh CLI chạy qua /usr/bin/time để RSS đỉnh là của riêng ntl, không lẫn tiến trình Python. ntl gọi git và bwrap;
 thời gian gồm cả chúng, còn RSS đỉnh là của tiến trình lớn nhất trong nhóm. "đầu tiên" là lần gọi ngay sau khi tạo repo,
-page cache của hệ điều hành không bị xóa.
+page cache của hệ điều hành không bị xóa. HOME và mọi thư mục XDG nằm trong thư mục tạm của lượt đo.
+Trên 10000 tệp, các lệnh tạo worktree chạy 5 lần thay cho 20. find_symbol "cold" là lần gọi ngay sau khi xóa chỉ mục.
+Binary không có find_symbol thì bỏ qua bước đó.
 """
 import argparse, json, os, pathlib, platform, random, re, shutil, statistics, subprocess, tempfile, time
 
@@ -45,7 +47,10 @@ def fixture(repo, size, seed):
 class Ntl:
     def __init__(self, binary, repo, work):
         self.binary, self.repo = binary, repo
-        self.env = {**os.environ, "XDG_CONFIG_HOME": f"{work}/c", "XDG_STATE_HOME": f"{work}/s", "XDG_CACHE_HOME": f"{work}/k"}
+        # NTL_XDG_* và NTL_PROFILE được ưu tiên hơn XDG_*, nên không được lọt từ ngoài vào.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("NTL_")}
+        self.env.update({"HOME": f"{work}/h", "XDG_CONFIG_HOME": f"{work}/c", "XDG_STATE_HOME": f"{work}/s",
+                         "XDG_CACHE_HOME": f"{work}/k", "XDG_DATA_HOME": f"{work}/d"})
 
     def run(self, *args, codes=(0,)):
         started = time.perf_counter()
@@ -59,7 +64,7 @@ class Ntl:
 
 def summary(samples):
     times = sorted(s[0] for s in samples)
-    return {"runs": len(times), "median_ms": round(statistics.median(times), 2), "p95_ms": round(times[max(0, -(-len(times) * 95 // 100) - 1)], 2),
+    return {"runs": len(times), "p50_ms": round(statistics.median(times), 2), "p95_ms": round(times[max(0, -(-len(times) * 95 // 100) - 1)], 2),
             "peak_rss_mib": round(max(s[1] for s in samples) / 1024, 1)}
 
 
@@ -89,6 +94,10 @@ class Mcp:
     def memory(self, key):
         return next(int(l.split()[1]) for l in open(f"/proc/{self.p.pid}/status") if l.startswith(key))
 
+    def pss_mib(self):
+        with open(f"/proc/{self.p.pid}/smaps_rollup") as rollup:
+            return round(next(int(l.split()[1]) for l in rollup if l.startswith("Pss:")) / 1024, 1)
+
     def ticks(self):
         return sum(map(int, open(f"/proc/{self.p.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
 
@@ -105,15 +114,16 @@ def measure(binary, size, seed, idle):
         fixture(repo, size, seed)
         result = {"files": size, "fixture_s": round(time.perf_counter() - started, 2)}
         ntl = Ntl(binary, repo, work)
+        runs = 20 if size <= 10000 else 5
         ntl.run("init", "--test", "ok=true")
         packs, by_file = [], []
-        for _ in range(20):
+        for _ in range(runs):
             packs.append(ntl.run("pack", "--yes", "sửa calc.py"))
             ntl.run("cancel")
-        for _ in range(20):
+        for _ in range(runs):
             by_file.append(ntl.run("pack", "--yes", "--file", "calc.py", "x"))
             last = by_file[-1][2]
-            if len(by_file) < 20:
+            if len(by_file) < runs:
                 ntl.run("cancel")
         result["pack_query"], result["pack_file"] = summary(packs), summary(by_file)
         result["packet_bytes"] = os.path.getsize(last["packet"])
@@ -147,7 +157,7 @@ def measure(binary, size, seed, idle):
         result["test_run"] = summary([ntl.run("test", "ok") for _ in range(5)])
         result["apply_and_test"] = summary([ntl.run("apply", str(work / "r.json"))])
         follow = []
-        for _ in range(20):
+        for _ in range(runs):
             follow.append(ntl.run("follow", "--task", last["task_id"], "Bạn vừa thay dòng nào?"))
             (work / "a.json").write_text(json.dumps({**reply, "generation": follow[-1][2]["generation"], "changes": []}))
             ntl.run("apply", str(work / "a.json"))
@@ -160,16 +170,31 @@ def measure(binary, size, seed, idle):
         try:
             before = mcp.ticks()
             time.sleep(idle)
-            result["mcp_idle"] = {"seconds": idle, "rss_mib": round(mcp.memory("VmRSS") / 1024, 1),
+            result["mcp_idle"] = {"seconds": idle, "rss_mib": round(mcp.memory("VmRSS") / 1024, 1), "pss_mib": mcp.pss_mib(),
                                   "cpu_percent": round((mcp.ticks() - before) / os.sysconf("SC_CLK_TCK") / idle * 100, 3)}
             result["mcp_read_slice"] = summary([mcp.call("read_slice", task_token=token, path="calc.py") for _ in range(20)])
             result["mcp_list_files"] = summary([mcp.call("list_files", task_token=token) for _ in range(20)])
             found = [mcp.call("search_text", task_token=token, text="không có chuỗi này") for _ in range(20)]
             result["mcp_search_text"] = summary(found)
+            common = "def ham_77_" if size > 80 else "def add"
+            result["mcp_search_hit"] = summary([mcp.call("search_text", task_token=token, text=common) for _ in range(20)])
+            if any(t["name"] == "find_symbol" for t in mcp.ask("tools/list", {})["result"]["tools"]):
+                name = "ham_77_3" if size > 80 else "add"
+                cold = []
+                for _ in range(5):
+                    shutil.rmtree(work / "k/ntl/index", ignore_errors=True)
+                    cold.append(mcp.call("find_symbol", task_token=token, name=name))
+                warm = [mcp.call("find_symbol", task_token=token, name=name) for _ in range(20)]
+                if not warm[-1][2]["definitions"]:
+                    raise SystemExit(f"find_symbol không thấy {name}: {warm[-1][2]}")
+                result["mcp_find_symbol_cold"], result["mcp_find_symbol_warm"] = summary(cold), summary(warm)
+                result["index_bytes"] = sum(f.stat().st_size for f in (work / "k/ntl/index").iterdir())
+            result["mcp_after_calls_pss_mib"] = mcp.pss_mib()
             total = mcp.call("list_files", task_token=token)[2]["total"]
             tracked = subprocess.run(["git", "-C", repo, "ls-files", "-z"], capture_output=True).stdout.count(b"\0")
             result["tracked"], result["shareable"] = tracked, total
-            result["skipped_ratio"] = round((tracked - total + found[-1][2]["files_not_searched"]) / tracked, 4)
+            # Theo đường dẫn. files_not_searched không so được giữa các bản: từ 0.6 nó chỉ đếm tệp có chứa chuỗi đang tìm.
+            result["skipped_ratio"] = round((tracked - total) / tracked, 4)
         finally:
             mcp.close()
         return result
@@ -202,10 +227,10 @@ def main():
         print(f"\n{label}: {data['mib']} MiB")
         for r in data["results"]:
             print(f"  chọn tệp: {r['selection']}")
-            print(f"  {r['files']} tệp, tạo fixture {r['fixture_s']} s, MCP rảnh {r['mcp_idle']['rss_mib']} MiB, CPU {r['mcp_idle']['cpu_percent']}%, gói {r['packet_bytes']} byte, bỏ qua {r['skipped_ratio']:.1%}")
+            print(f"  {r['files']} tệp, tạo fixture {r['fixture_s']} s, MCP rảnh RSS {r['mcp_idle']['rss_mib']} MiB, PSS {r['mcp_idle']['pss_mib']} MiB (sau các lệnh {r['mcp_after_calls_pss_mib']} MiB), CPU {r['mcp_idle']['cpu_percent']}%, gói {r['packet_bytes']} byte, bỏ qua {r['skipped_ratio']:.1%}")
             for key, value in r.items():
-                if isinstance(value, dict) and "median_ms" in value:
-                    print(f"    {key:<16} {value['runs']:>3} lần  median {value['median_ms']:>8} ms  p95 {value['p95_ms']:>8} ms  RSS đỉnh {value['peak_rss_mib']} MiB")
+                if isinstance(value, dict) and "p50_ms" in value:
+                    print(f"    {key:<22} {value['runs']:>3} lần  p50 {value['p50_ms']:>8} ms  p95 {value['p95_ms']:>8} ms  RSS đỉnh {value['peak_rss_mib']} MiB")
 
 
 main()
