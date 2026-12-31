@@ -290,6 +290,12 @@ impl Store<'_> {
     }
 
     /// Append-only log: identifiers, hashes and outcomes only, never source text or requests.
+    /// When something last happened in a task, in seconds.
+    pub fn last_event(&self, task_id: &str) -> u64 {
+        let at = fs::metadata(self.dir(task_id).join("events.jsonl")).and_then(|m| m.modified()).ok();
+        at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(now, |d| d.as_secs())
+    }
+
     pub fn log(&self, task_id: &str, event: &str, detail: Value) -> Res<()> {
         let path = self.dir(task_id).join("events.jsonl");
         let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(&path).map_err(io(path.display()))?;

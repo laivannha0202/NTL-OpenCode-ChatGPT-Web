@@ -6,7 +6,8 @@ rồi tắt máy chủ và chờ trang báo mất kết nối.
 Dùng: scripts/dashboard_test.py [ntl]     NTL_TEST_BROWSER=/đường/dẫn để chọn trình duyệt
 NTL_SHOTS=THƯ_MỤC giữ lại ảnh chụp từng trang.
 """
-import base64, json, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.request
+import base64, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+from page import Tab, launch
 from terminal import ok
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -34,67 +35,7 @@ def ntl(*args, cwd=REPO):
     return json.loads(out.stdout)
 
 
-class Page:
-    """Một tab, điều khiển qua DevTools bằng WebSocket viết tay."""
-
-    def __init__(self, url):
-        host, _, path = url.removeprefix("ws://").partition("/")
-        name, port = host.split(":")
-        self.sock = socket.create_connection((name, int(port)), timeout=30)
-        key = base64.b64encode(os.urandom(16)).decode()
-        self.sock.sendall(f"GET /{path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                          f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
-        self.data = b""
-        while b"\r\n\r\n" not in self.data:
-            self.data += self.sock.recv(4096)
-        head, self.data = self.data.split(b"\r\n\r\n", 1)
-        assert b" 101 " in head, head
-        self.count, self.errors = 0, []
-
-    def take(self, n):
-        while len(self.data) < n:
-            more = self.sock.recv(1 << 16)
-            assert more, "trình duyệt đã đóng"
-            self.data += more
-        part, self.data = self.data[:n], self.data[n:]
-        return part
-
-    def receive(self):
-        whole = b""
-        while True:
-            first, second = self.take(2)
-            size = second & 127
-            if size >= 126:
-                size = int.from_bytes(self.take(2 if size == 126 else 8), "big")
-            whole += self.take(size)
-            if first & 0x80:
-                return json.loads(whole)
-
-    def send(self, method, **params):
-        self.count += 1
-        body = json.dumps({"id": self.count, "method": method, "params": params}).encode()
-        size = len(body)
-        head = bytes([0x81]) + (bytes([0x80 | size]) if size < 126 else bytes([0xFE]) + struct.pack(">H", size))
-        mask = os.urandom(4)
-        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(body)))
-        while True:
-            message = self.receive()
-            if message.get("id") == self.count:
-                assert "error" not in message, message
-                return message["result"]
-            event, data = message.get("method"), message.get("params", {})
-            if event == "Runtime.exceptionThrown":
-                self.errors.append(data["exceptionDetails"].get("text", "") + str(data["exceptionDetails"].get("exception", {}).get("description")))
-            elif event == "Runtime.consoleAPICalled" and data["type"] in ("error", "assert", "warning"):
-                self.errors.append(str([a.get("value", a.get("description")) for a in data["args"]]))
-            elif event == "Log.entryAdded" and data["entry"]["level"] == "error":
-                self.errors.append(data["entry"]["text"])
-
-    def js(self, code):
-        result = self.send("Runtime.evaluate", expression=code, returnByValue=True, awaitPromise=True)
-        assert "exceptionDetails" not in result, result
-        return result["result"].get("value")
-
+class Page(Tab):
     def wait(self, code, name, seconds=30):
         end = time.time() + seconds
         while not (found := self.js(code)):
@@ -156,18 +97,9 @@ def main():
     started = ntl("dashboard", "start", "--no-open")
     ok(started.get("running"), "trang quản trị chạy ở nền", started)
     link = ntl("dashboard", "open", "--no-open")["link"]
-    browser = subprocess.Popen([BROWSER, "--headless=new", f"--user-data-dir={WORK}/browser", "--remote-debugging-port=0", "--no-first-run",
-                                "--disable-gpu", "--disable-background-networking", "--no-default-browser-check", "about:blank"],
-                               env={**ENV, "HOME": str(WORK)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    browser, address = launch(BROWSER, WORK / "browser", {**ENV, "HOME": str(WORK)})
     try:
-        active = WORK / "browser/DevToolsActivePort"
-        end = time.time() + 30
-        while not (active.exists() and active.read_text().count("\n")) and time.time() < end and browser.poll() is None:
-            time.sleep(0.05)
-        ok(active.exists(), "trình duyệt mở cổng điều khiển", BROWSER)
-        port = active.read_text().split()[0]
-        targets = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10))
-        page = Page(next(t for t in targets if t["type"] == "page")["webSocketDebuggerUrl"])
+        page = Page(address)
         for domain in ("Runtime", "Log", "Page"):
             page.send(f"{domain}.enable")
         page.view(1366, "light")

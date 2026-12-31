@@ -7,12 +7,15 @@
   live_v6.py --ntl NTL --mode auto|think pdf      L10: PDF một trang chỉ có hình, không trích được chữ nào
   live_v6.py --ntl NTL --mode auto two            L6, L11: hai phiên cùng repo sửa cùng tệp, rồi hủy một phiên trong khi phiên kia chạy
   live_v6.py --ntl NTL --mode auto|think models  L5: mở cả hai chế độ, chọn trong /models. Chế độ kia chưa ghép thì không được rơi vào đoạn chat này
+  live_v6.py --ntl NTL --mode auto|think ui      L10: gửi ảnh chụp một trang vỡ bố cục ở 390 và 1366 px, sửa, rồi đo lại bằng trình duyệt sạch
+  live_v6.py --ntl NTL --mode auto|think rust    L12: sửa một lỗi cài sẵn trong bản sao mã ntl do ntl improve workspace tạo ở live6/ban-sao-ntl
   live_v6.py --ntl NTL status                     các ca đã có kết quả với đúng binary này
 
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Ca đã PASS với cùng binary thì được bỏ qua, thêm --again để chạy lại.
 Kết quả: ~/.local/state/ntl/live6/results.json, không có câu trả lời, mã ghép hay liên kết đoạn chat.
 """
-import argparse, concurrent.futures, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, base64, concurrent.futures, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
+from page import Tab, launch
 from terminal import Terminal
 
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "ntl/live6"
@@ -66,6 +69,15 @@ for sai in ("", "10:00", "10:00-", "10:00-11:00-12:00", "25:00-26:00", "10:5x-11
     else: raise SystemExit("nhận " + repr(sai))
 '''
 TIME_ASK = "Test của repo này đang đỏ. Làm cho mã đúng với README và docstring, kể cả các trường hợp biên mà test chưa nêu. Không sửa test. Mỗi lần sửa phải chạy lại test, còn đỏ thì đọc output và sửa tiếp. Cuối cùng báo từng nguyên nhân, tệp đã đổi và kết quả test."
+PAGE = {
+    "README.md": "# Trang\n\nMột trang tĩnh, không script. Phải dùng được ở bề rộng 390 px lẫn 1366 px.\n",
+    "trang/index.html": '<!doctype html>\n<html lang="vi">\n<meta charset="utf-8">\n<title>Cửa hàng</title>\n<link rel="stylesheet" href="style.css">\n<header><h1>Cửa hàng</h1><nav><a href="#a">Sản phẩm</a><a href="#b">Giỏ hàng</a><a href="#c">Liên hệ</a></nav></header>\n<main>\n<section class="the"><h2>Bút</h2><p>Bút bi xanh, viết trơn, hộp mười hai cây.</p><button>Mua</button></section>\n<section class="the"><h2>Vở</h2><p>Vở kẻ ngang hai trăm trang, giấy không lem.</p><button>Mua</button></section>\n<section class="the"><h2>Thước</h2><p>Thước nhựa ba mươi phân, vạch rõ.</p><button>Mua</button></section>\n</main>\n</html>\n',
+    "trang/style.css": "body { margin: 0; font: 16px/1.5 sans-serif; color: #222 }\nheader { display: flex; width: 1200px; padding: 16px; background: #123; color: #234 }\nnav { margin-left: 600px }\nnav a { color: #9cf; margin-right: 4px; font-size: 12px }\nmain { display: flex; width: 1200px }\n.the { width: 380px; margin: 10px; padding: 16px; border: 1px solid #ccc }\nbutton { height: 18px; font-size: 10px }\n",
+    "tests/__init__.py": "",
+    "tests/test_trang.py": 'import pathlib\nimport re\nimport unittest\n\nCSS = pathlib.Path("trang/style.css").read_text()\nHTML = pathlib.Path("trang/index.html").read_text()\n\n\nclass Trang(unittest.TestCase):\n    def test_viewport(self):\n        self.assertIn("width=device-width", HTML)\n\n    def test_khong_be_rong_co_dinh_lon(self):\n        self.assertFalse([w for w in re.findall(r"(?<!-)width:\\s*(\\d+)px", CSS) if int(w) > 360])\n\n    def test_khong_script(self):\n        self.assertNotIn("<script", HTML)\n',
+}
+PAGE_ASK = "Hai ảnh gửi kèm là trang trong thư mục trang/, chụp ở bề rộng 390 px rồi 1366 px. Nhìn ảnh, nêu từng lỗi bố cục bạn thấy, rồi sửa HTML và CSS: không cuộn ngang ở 390 px, chữ đọc rõ trên nền, nút và liên kết cao ít nhất 44 px, ở 1366 px ba thẻ nằm cùng một hàng. Không đổi nội dung chữ, không thêm script, không sửa test. Chạy lại test."
+RUST_ASK = "Đây là bản sao an toàn của ntl. Test unit đang đỏ. Đọc output test, tìm nguyên nhân gốc trong mã Rust và sửa tối thiểu. Không sửa test nào, kể cả test nằm trong tệp nguồn. Chạy lại unit và fmt rồi báo nguyên nhân."
 CODE = {"auto": ("kho", SHOP, SHOP_CHECK, SHOP_ASK), "think": ("lich", TIME, TIME_CHECK, TIME_ASK)}
 
 
@@ -78,13 +90,13 @@ def flat(text):
 
 
 class Live:
-    def __init__(self, ntl, mode):
+    def __init__(self, ntl, mode, kit=None):
         self.ntl, self.mode = str(pathlib.Path(ntl).resolve()), mode
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.sha = hashlib.sha256(pathlib.Path(self.ntl).read_bytes()).hexdigest()
         self.version = subprocess.run([self.ntl, "--version"], capture_output=True, text=True).stdout.strip()
-        name, files, self.check, self.request = CODE[mode]
-        self.repo = STATE / f"moi-{name}"
+        name, files, self.check, self.request = kit or CODE[mode]
+        self.repo = STATE / (name if name == "ban-sao-ntl" else f"moi-{name}")
         if not self.repo.exists():
             for path, text in files.items():
                 (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
@@ -289,7 +301,7 @@ def image(live, results, pdf=False):
             # Các lượt của một phiên dùng chung task, nên chỉ đếm từ lúc lượt này bắt đầu.
             events = [json.loads(l) for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines()]
             tools = [e["detail"]["tool"] for e in events if e["event"] == "call" and e["at"] >= turn["trail"][0][1] // 1000]
-            results.add(case, not missing, "; ".join(missing), attached_in_tui=attached, viewed=tools.count("view_attachment"), unsupported="image_unsupported" in answer, **seen)
+            results.add(case, not missing, "; ".join(missing), attached_in_tui=attached, viewed=tools.count("view_attachment"), **seen)
         finally:
             tui.close()
 
@@ -298,6 +310,76 @@ def together(*jobs):
     """Hai terminal thật cùng lúc. Lỗi của một bên được ném lại sau khi bên kia xong."""
     with concurrent.futures.ThreadPoolExecutor() as pool:
         return [f.result() for f in [pool.submit(*job) for job in jobs]]
+
+
+MEASURE = """(() => { const r = (e) => e.getBoundingClientRect(), all = (s) => [...document.querySelectorAll(s)]
+const lum = (c) => { const v = c.match(/[\\d.]+/g).slice(0, 3).map((x) => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4 }); return .2126 * v[0] + .7152 * v[1] + .0722 * v[2] }
+const back = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/, 0\\)$/.test(c)) return c } return "rgb(255, 255, 255)" }
+const ratio = (e) => { const [a, b] = [lum(getComputedStyle(e).color), lum(back(e))].sort((x, y) => y - x); return (a + .05) / (b + .05) }
+return { overflow: document.documentElement.scrollWidth - WIDTH, tap: Math.min(...all("a, button").map((e) => r(e).height)), rows: new Set(all(".the").map((e) => Math.round(r(e).top))).size, contrast: Math.min(...all("h1, h2, p, a, button").map(ratio)) } })()"""
+
+
+def measure(folder, sizes, shots):
+    """Đo DOM và chụp trang ở từng bề rộng, trong trình duyệt riêng với profile tạm và không mạng."""
+    browser = next(filter(None, map(shutil.which, ("google-chrome-stable", "chromium", "brave-browser-stable"))))
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        process, address = launch(browser, pathlib.Path(tmp, "p"), {"PATH": "/usr/bin:/bin", "HOME": tmp, "LANG": "C.UTF-8"})
+        try:
+            tab, found = Tab(address), []
+            for width, shot in zip(sizes, shots):
+                tab.send("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=width < 600)
+                tab.send("Page.navigate", url=f"file://{folder}/index.html")
+                time.sleep(1)
+                found.append(tab.js(MEASURE.replace("WIDTH", str(width))))
+                pathlib.Path(shot).write_bytes(base64.b64decode(tab.send("Page.captureScreenshot")["data"]))
+            return found
+        finally:
+            process.terminate()
+            process.wait()
+
+
+def ui(live, results):
+    with tempfile.TemporaryDirectory(prefix="ntl-ui-") as tmp:
+        sizes = (390, 1366)
+        before = measure(live.repo / "trang", sizes, [f"{tmp}/truoc-{w}.png" for w in sizes])
+        tui = Tui(live)
+        try:
+            for width in sizes:
+                paste(tui.term, f"{tmp}/truoc-{width}.png")
+            turn, _, seen = tui.ask(PAGE_ASK)
+        finally:
+            tui.close()
+        report = live.call("report", "--task", turn["task_id"])
+        after = []
+        if report["changed_files"]:
+            work = f"{tmp}/sau"
+            subprocess.run(["git", "clone", "-q", live.repo, work], check=True)
+            subprocess.run(["git", "-C", work, "apply", report["patch_file"]], check=True)
+            keep = STATE / "ui"
+            keep.mkdir(exist_ok=True)
+            after = measure(f"{work}/trang", sizes, [keep / f"sau-{w}.png" for w in sizes])
+            for width in sizes:
+                shutil.copy(f"{tmp}/truoc-{width}.png", keep)
+        good = bool(after) and report["status"] == "DONE" and all(a["overflow"] <= 0 and a["tap"] >= 44 and a["contrast"] >= 4.5 for a in after) and after[1]["rows"] == 1
+        tools = [json.loads(l)["detail"].get("tool") for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines() if '"call"' in l]
+        results.add("L10-ui", good, "" if good else report["reason"], before=before, after=after, files=report["changed_files"], viewed=tools.count("view_attachment"), rounds=report["rounds"], repo=live.repo.name, **seen)
+
+
+def rust(live, results):
+    if not (live.repo / "Cargo.toml").exists():
+        raise Stop("chưa có bản sao. Tạo bằng ntl improve workspace, rồi cài một lỗi và commit")
+    tui = Tui(live)
+    try:
+        turn, _, seen = tui.ask(RUST_ASK)
+    finally:
+        tui.close()
+    task = turn["task_id"]
+    report, verdict = live.call("report", "--task", task), live.call("improve", "check", task)
+    clean = not subprocess.run(["git", "-C", live.repo, "status", "--porcelain"], capture_output=True).stdout
+    events = [json.loads(l) for l in (STATE.parent / "tasks" / task / "events.jsonl").read_text().splitlines()]
+    good = report["status"] == "DONE" and verdict.get("verdict") == "pass" and clean
+    results.add("L12-rust", good, "" if good else f"{report['status']}: {report['reason']}; {verdict.get('verdict')}: {verdict.get('reasons')}", verdict=verdict.get("verdict"), files=report["changed_files"], rounds=report["rounds"], patch_in=report["patch_in"],
+                tests=[f"{e['detail']['id']} {e['detail']['outcome']}" for e in events if e["event"] == "test"], tools=[e["detail"]["tool"] for e in events if e["event"] == "call"], repo=live.repo.name, **seen)
 
 
 def models(live, results):
@@ -411,22 +493,23 @@ def main():
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
     parser.add_argument("--again", action="store_true")
-    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "models", "status"])
+    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "models", "ui", "rust", "status"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
-    live = Live(args.ntl, args.mode)
+    kits = {"ui": ("trang", PAGE, "", PAGE_ASK), "rust": ("ban-sao-ntl", {}, "", RUST_ASK)}
+    live = Live(args.ntl, args.mode, kits.get(args.command))
     results = Results(live)
     if args.command == "status":
         for row in results.all:
             print(row["result"], row["case"], row["mode"], row["version"], "bản này" if row["binary_sha256"] == live.sha else "bản khác", row["why"])
         return
-    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6", "models": "L5"}[args.command]
+    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6", "models": "L5", "ui": "L10-ui", "rust": "L12-rust"}[args.command]
     if results.done(case) and not args.again:
         print("BỎ QUA", case, args.mode, "đã PASS với đúng binary này")
         return
     try:
-        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two, "models": models}[args.command](live, results)
+        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two, "models": models, "ui": ui, "rust": rust}[args.command](live, results)
     except Stop as why:
         results.add(case, False, f"DỪNG: {why}")
         raise SystemExit(6)

@@ -11,7 +11,7 @@
 | `DELIVERY_UNKNOWN` | Không rõ tin đã vào chat chưa | Xem đoạn chat. Có rồi thì chờ, chưa có thì Esc và gõ lại. `ntl` không tự gửi lại |
 | `REMOTE_CANCEL_UNKNOWN` | Đã hủy trên máy, ChatGPT có thể còn viết | Bấm Dừng trên web, rồi bấm nút trong thẻ |
 
-Máy ngủ rồi thức khi OpenCode đang mở: `ntl` kiểm tra tunnel ngay và thay nó nếu OpenAI không trả lời trong 12 giây. Lần gần nhất nằm trong `~/.local/state/ntl/tunnel/wake.json`.
+Máy ngủ rồi thức khi OpenCode đang mở: `ntl` kiểm tra tunnel ngay và thay nó nếu OpenAI không trả lời trong 25 giây. Lần gần nhất nằm trong `~/.local/state/ntl/tunnel/wake.json`.
 
 ## Vì sao thẻ tắt
 

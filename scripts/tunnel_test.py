@@ -224,9 +224,25 @@ def recovers(pid):
         print("SKIPPED chưa có OpenCode, bỏ phần tự nối lại")
         return
     from terminal import Terminal
-    term = Terminal([NTL, "open", "--web", "--no-browser", "--trial", "auto", "--yes"], REPO, {**ENV, "PATH": f"{opencode.parent}:{ENV['PATH']}", "TERM": "xterm-256color"})
+    env = {**ENV, "PATH": f"{opencode.parent}:{ENV['PATH']}", "TERM": "xterm-256color"}
+    debug, clock = HERE / "target/debug/ntl", WORK / "clock"
+    if debug.exists():
+        # Chỉ bản debug cho dời đồng hồ. Đồng hồ treo tường nhảy còn tiến trình thì không: máy vừa ngủ dậy.
+        term = Terminal([str(debug), "open", "--web", "--no-browser", "--trial", "auto", "--yes"], REPO, {**env, "NTL_CLOCK": str(clock)})
+        try:
+            ok(term.ready(), "mở phiên --web bằng bản debug", term.screen())
+            before, note = ntl("tunnel", "status")["pid"], HOME / ".local/state/ntl/tunnel/wake.json"
+            clock.write_text("300")
+            ok(until(lambda: term.pump(0.2) or note.exists(), 90), "máy thức dậy: tunnel được kiểm tra ngay")
+            after = json.loads(note.read_text())
+            ok(after["restarted"] and ntl("tunnel", "status")["pid"] != before, "tunnel không chứng minh được còn nghe OpenAI thì bị thay", after)
+        finally:
+            term.close()
+        state = ntl("tunnel", "start", "--mock")
+    term = Terminal([NTL, "open", "--web", "--no-browser", "--trial", "auto", "--yes"], REPO, env)
     try:
         ok(term.ready(), "mở phiên --web", term.screen())
+        state = ntl("tunnel", "status")
         os.kill(state["pid"], signal.SIGKILL)
         back = until(lambda: term.pump(0.2) or ((s := ntl("tunnel", "status"))["ready"] and s), 60)
         ok(back and back["pid"] != state["pid"], "tunnel chết khi OpenCode đang mở: tự nối lại, không cần người dùng", back)

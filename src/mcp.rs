@@ -402,7 +402,15 @@ impl Server {
         }
         let path = value["path"].as_str().map(|p| clip(p, 200));
         let asked = Asked::of(name, &value);
-        let result = self.run(name, value, client, abort);
+        let mut result = self.run(name, value, client, abort);
+        // The packet says it too, but by now that is many tool results ago, and an answer left in the chat never arrives.
+        if link.is_some()
+            && let Ok(done) = &mut result
+            && (matches!(name, "git_diff" | "task_status") || done["outcome"] == "passed")
+        {
+            done["before_you_finish"] =
+                json!("Call submit_reply with your whole answer. The user reads OpenCode and never sees this chat.");
+        }
         let denied = result.as_ref().is_err_and(|e| e.code == "UNAUTHORIZED");
         if let Some(id) = task.filter(|_| !denied) {
             // Read again: a project that lost its trust during the call gives nothing back.
@@ -448,7 +456,12 @@ impl Server {
                 let a: ViewAttachment = args(value)?;
                 let task = store.authorize(&a.task_token)?;
                 let (mut about, image) = attach::view(&store.dir(&task.task_id).join("attach"), &a.attachment_id)?;
-                about["image"] = image.map_or(Value::Null, |(mime, data)| json!([mime, data]));
+                if let Some((mime, data)) = image {
+                    about["look"] = json!(
+                        "The picture itself is the image block of this result. Look at it before you say anything about it."
+                    );
+                    about["image"] = json!([mime, data]);
+                }
                 Ok(about)
             }
             "set_plan" => {

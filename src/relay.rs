@@ -564,6 +564,19 @@ pub fn cancel(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
     })
 }
 
+/// Ends a turn whose answer never came. `text` stands in its place, and an answer that comes after it is refused.
+pub fn unsent(paths: &Paths, link_id: &str, turn_id: &str, text: &str) -> Res<bool> {
+    update(paths, link_id, |link| {
+        let running = |t: &&mut Turn| t.id == turn_id && matches!(t.state, TurnState::Sent | TurnState::Started);
+        let Some(turn) = link.turn.as_mut().filter(running) else {
+            return Ok((false, false));
+        };
+        turn.enter(TurnState::Answered);
+        turn.answer = Some(text.into());
+        Ok((true, true))
+    })
+}
+
 fn split(token: &str) -> Res<(&str, String)> {
     match token.split_once('.') {
         Some((id, secret)) if valid_id(id) => Ok((id, sha256(secret.as_bytes()))),

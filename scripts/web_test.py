@@ -106,7 +106,8 @@ class Chat:
         self.page = None
 
     def show(self):
-        flags = ["--headless=new", f"--user-data-dir={WORK}/browser-{self.id}", "--no-first-run", "--disable-gpu", "--disable-background-networking"]
+        # Profile mới mỗi lần: trình duyệt nhớ phiên sẽ mở lại đoạn chat thành hai thẻ.
+        flags = ["--headless=new", f"--user-data-dir={tempfile.mkdtemp(dir=WORK, prefix=f'browser-{self.id}-')}", "--no-first-run", "--disable-gpu", "--disable-background-networking"]
         self.page = subprocess.Popen([BROWSER, *flags, f"http://127.0.0.1:{self.host.port}/chat/{self.id}"], env={**ENV, "HOME": str(WORK)},
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -290,6 +291,20 @@ def tui(host):
         ok(term.wait("Dong-6-cua-calc", 30), "hỏi tiếp: câu trả lời về đúng phiên", "\n" + term.screen())
         ok(ntl("status")["status"] == "DONE", "chỉ trả lời thì task vẫn DONE")
 
+        if MODE == "auto":
+            # ChatGPT sửa xong rồi viết câu trả lời vào đoạn chat, không gọi submit_reply.
+            ask(term, "Thêm hàm bình phương")
+            _, unsent, turn_unsent, _ = chat.receive()
+            old = mcp.call("read_slice", task_token=unsent, path="calc.py")
+            last = old["text"].rstrip("\n").count("\n") + 1 if "text" in old else sum(1 for _ in (pathlib.Path(ntl("status")["worktree"]) / "calc.py").open())
+            patch = mcp.call("propose_patch", task_token=unsent, request_id="u1", summary="sq", changes=[{"path": "calc.py", "old_sha256": old["sha256"], "diff": f"@@ -{last},0 +{last + 1},4 @@\n+\n+\n+def sq(a):\n+    return a * a\n"}])
+            mcp.call("apply_approved_patch", task_token=unsent, request_id="u2", patch_sha256=patch["patch_sha256"])
+            done = mcp.call("run_named_test", task_token=unsent, request_id="u3", test_id="unit")
+            ok(done["outcome"] == "passed" and "submit_reply" in done["before_you_finish"], "test xanh: kết quả nhắc nộp câu trả lời", done)
+            ok(not term.wait("không nộp câu trả lời", 60), "OpenCode chờ câu trả lời trước đã")
+            ok(term.wait("không nộp câu trả lời", 60) and ntl("status")["status"] == "DONE", "ChatGPT quên nộp: OpenCode kết thúc lượt với bằng chứng trên máy", "\n" + term.screen())
+            ok(mcp.call("submit_reply", turn_token=turn_unsent, text="nop-muon")["error"] == "ID_REUSE", "câu trả lời nộp sau đó bị từ chối")
+
         # Mở lại lần nữa, chỉ còn trạng thái do thẻ tự lưu, và câu trả lời cho thẻ mất trên đường về.
         chat.hide()
         chat.reopened, chat.lose = "state", True
@@ -357,7 +372,7 @@ def tui(host):
         ok(mcp.call("propose_patch", task_token=task4, request_id="10", summary="x", changes=[])["error"] == "UNAUTHORIZED", "tool đến muộn bị từ chối")
         term.pump(2)
         ok("tra-loi-muon" not in term.screen(), "câu trả lời muộn không hiện", term.screen())
-        ok(ntl("status")["status"] == "PAUSED" and "+    return a + b" in ntl("report")["diff"], "hủy không làm mất bản vá đã áp dụng")
+        ok(ntl("status")["status"] == "DONE" and "+    return a + b" in ntl("report")["diff"], "hủy câu hỏi tiếp không làm mất bản vá đã đạt test", ntl("status"))
         ask(term, "Tiếp sau khi hủy")
         text, _, turn5, _ = chat.receive()
         ok("Tiếp sau khi hủy" in text, "sau khi hủy vẫn gửi được yêu cầu mới, yêu cầu cũ không gửi lại", text)

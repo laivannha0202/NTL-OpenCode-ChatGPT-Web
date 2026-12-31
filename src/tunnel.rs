@@ -21,8 +21,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const START_LIMIT: Duration = Duration::from_secs(40);
-/// A client whose connection survived hears an answer to its poll within this time or a little later.
-const WAKE_LIMIT: Duration = Duration::from_secs(12);
+/// The network needs up to twenty seconds to come back, and a connection that survived is heard soon after that.
+const WAKE_LIMIT: Duration = Duration::from_secs(25);
 /// OpenAI answers every poll within 35 s. After the machine slept, tunnel-client keeps polling on a connection that is
 /// gone, and never opens another.
 const STALLED_S: u64 = 100;

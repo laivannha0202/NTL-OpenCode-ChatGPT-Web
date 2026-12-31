@@ -35,6 +35,8 @@ const TICK: Duration = Duration::from_millis(200);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// How long a paired chat may stay silent before OpenCode offers a new code. Until then the old one can still come back.
 const REPAIR_S: u64 = 120;
+/// ChatGPT sometimes writes its answer in the chat and never hands it in. Its tools have long been quiet by then.
+const UNSENT_S: u64 = 90;
 
 struct Host {
     paths: Paths,
@@ -431,6 +433,17 @@ impl Host {
                         for news in work.news(&task) {
                             reply.note(&news);
                         }
+                        if task.status == Status::Done
+                            && now() >= store.last_event(&turn.task_id) + UNSENT_S
+                            && let Some(result) = began.result(&store, &turn.task_id, &link.session)
+                            && relay::unsent(&self.paths, &link.link_id, &turn.id, UNSENT)?
+                        {
+                            store.end_web_turn(&turn.task_id)?;
+                            reply.text(UNSENT);
+                            reply.text("\n\n");
+                            reply.note(&result);
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -505,6 +518,9 @@ impl Host {
         stop_turn(&self.paths, link, turn, Some(project));
     }
 }
+
+const UNSENT: &str = "ChatGPT đã sửa xong và test đạt, nhưng không nộp câu trả lời về đây. Lời giải thích, nếu có, nằm trong đoạn chat ở \
+                      cửa sổ ChatGPT của NTL. Kết quả dưới đây do ntl ghi trên máy.";
 
 fn windows() -> bool {
     std::env::var_os(WINDOWS).is_some()
