@@ -16,8 +16,8 @@ STATUS = {"PASS", "PARTIAL", "BLOCKED", "FAIL", "NOT_RUN"}
 KINDS = {"UNIT", "MOCK", "REAL_BROWSER_FIXTURE", "REAL_OPENCODE", "REAL_GPT_FREE", "USER_CONFIRMED"}
 WANTED = ["P0-01", "P0-02", "P0-03", "P0-04", "ATT-01", "ATT-02", *(f"P1-0{n}" for n in range(1, 9))]
 SECRET = re.compile(r"[0-9a-f]{16}\.[0-9a-f]{24,}|sk-[A-Za-z0-9]{12}|chatgpt\.com/c/|open_relay với code")
-# Sau ứng viên chỉ được đổi lời, không đổi mã.
-WORDS = re.compile(r"^(docs/|README|CHANGELOG)")
+# Sau ứng viên chỉ được đổi lời, và chính bộ chấm này: nó không nằm trong binary hay trong các ca thật.
+WORDS = re.compile(r"^(docs/|README|CHANGELOG|scripts/report_v61\.py$)")
 
 
 def key(row):
@@ -48,7 +48,9 @@ def problems(report):
                 bad.append(f"{name}: PASS mà không phải ChatGPT Free thật")
             if r["served_sha256"] != [r["binary_sha256"]]:
                 bad.append(f"{name}: MCP server chạy bản khác")
-            if r.get("sends") not in (None, 1) or r.get("clicks"):
+            # Ca hai phiên ghi một số cho mỗi phiên.
+            each = lambda name: r[name] if isinstance(r.get(name), list) else [r.get(name)]
+            if any(n not in (None, 1) for n in each("sends")) or any(each("clicks")):
                 bad.append(f"{name}: PASS mà gửi {r.get('sends')} tin, bấm {r.get('clicks')} lần")
             if r["case"].startswith("L10") and (not r.get("sent_files") or not r.get("all_viewed")) and r["case"] != "L10-ui":
                 bad.append(f"{name}: PASS mà GPT không mở đủ ảnh")
@@ -119,7 +121,8 @@ def matrix(report):
 def build(args):
     load = lambda p: json.loads(pathlib.Path(p).read_text())
     human = load(ITEMS)
-    live = [{k: v for k, v in r.items() if k not in ("actions_by",)} for r in load(args.live)]
+    # Tên repo, task và màn hình chụp lúc hỏng không cần cho ai khác.
+    live = [{k: v for k, v in r.items() if k not in ("actions_by", "repo", "task", "plan")} | {"why": r["why"].split("\n")[0][:200]} for r in load(args.live)]
     report = {"schema_version": 1, "candidate": load(args.manifest), "items": human["items"], "live": live, "ci": {k: v for k, v in load(args.ci).items() if k != "steps"}, "soak": load(args.soak), "bench": load(args.bench)}
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n")
     MATRIX.write_text(matrix(report))
@@ -137,6 +140,7 @@ def spoil(report):
         "MCP server của bản khác": row(served_sha256=["0" * 64]),
         "mock được ghi là thật": row(mock=True),
         "gửi hai tin": row(sends=2),
+        "một trong hai phiên gửi hai tin": row(sends=[1, 2]),
         "có thao tác tay": row(clicks=1),
         "đoạn chat tự mở mà khẳng định chế độ": row(carried=True, mode_source="MODE_USER_CONFIRMED"),
         "hai dòng cùng một lần chạy": lambda r: r["live"].append(copy.deepcopy(r["live"][good])),

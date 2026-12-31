@@ -1,0 +1,2508 @@
+{
+ "schema_version": 1,
+ "candidate": {
+  "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+  "binary_bytes": 8645008,
+  "version": "ntl 0.6.1",
+  "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+  "source_tree": "03ab49e76b6354cd9913e775bc67ae5b0e9af070",
+  "source_clean": true,
+  "cargo_lock_sha256": "4d53023cfdbd95ac8c4e6e271a65db953bdcdeeef2f28cdc097ed7669e7c51d7",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+  "target": "x86_64-unknown-linux-gnu",
+  "features": "default",
+  "build": "cargo build --release --locked",
+  "rustflags": null,
+  "opencode": "opencode v2.7.0",
+  "browser": "Brave Browser 159.1.101.68",
+  "tunnel_client": "0.0.23+72a71696e39463b60e1b9a9eb87fe98d75c3aec1",
+  "parts_sha256": {
+   "plugin": "f1934a3cc765c4f7ce0f1a7c796192fe547b26baa961bc3cf5e01ba3426899f5",
+   "card": "5824b8f9be47d4caa826e0c10d557b59731279ec521a5e2f62b95e7352d4c0b5",
+   "dashboard": "0dbda1d081bf354b3d09c7dcb2d78c23694500f8ee9ef4f21025287a464b9096",
+   "live_tests": "83c0380e2e6051b16469e9eee679f1833f5e4cc1e1f9ef949086aa9ee9553d3c"
+  }
+ },
+ "items": [
+  {
+   "id": "P0-01",
+   "title": "Mở, ghép, khôi phục phiên",
+   "status": "PARTIAL",
+   "kinds": [
+    "REAL_GPT_FREE",
+    "REAL_OPENCODE",
+    "REAL_BROWSER_FIXTURE",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L0-A",
+     "auto"
+    ],
+    [
+     "L0-A-dong",
+     "auto"
+    ],
+    [
+     "L0-B",
+     "auto"
+    ],
+    [
+     "L0-C",
+     "auto"
+    ],
+    [
+     "L0-B",
+     "think"
+    ],
+    [
+     "L0-C",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v61.rs",
+    "scripts/web_test.py",
+    "scripts/browser_test.py"
+   ],
+   "proved": "Auto: repo chưa từng ghép, thẻ sống và Brave đã đóng đều chạy với 0 thao tác ngoài OpenCode, mỗi câu một tin. Repo mới có một câu hỏi quyền chia sẻ trong terminal. Think: phiên đã ghép chạy lại với 0 thao tác.",
+   "limits": "Think ở repo mới vẫn cần người dùng bật Think và bấm gửi một lần. Tài khoản chưa có đoạn chat NTL nào vẫn ghép tay lần đầu. Mất đăng nhập ChatGPT chỉ thử bằng trang giả."
+  },
+  {
+   "id": "P0-02",
+   "title": "Kết quả bền trong OpenCode",
+   "status": "PASS",
+   "kinds": [
+    "REAL_GPT_FREE",
+    "UNIT",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L1",
+     "auto"
+    ],
+    [
+     "L2",
+     "auto"
+    ],
+    [
+     "L3",
+     "auto"
+    ],
+    [
+     "L2-B",
+     "auto"
+    ],
+    [
+     "L2-B",
+     "think"
+    ],
+    [
+     "L6",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/v61.rs",
+    "scripts/soak.py"
+   ],
+   "proved": "Câu trả lời giữ 7 ngày, đọc lại bằng /ntl-report sau khi tắt hoặc giết OpenCode. Thử lại cùng yêu cầu không tạo lượt mới. Thiếu lời GPT ghi REPLY_MISSING. Hủy không mất câu trước.",
+   "limits": ""
+  },
+  {
+   "id": "P0-03",
+   "title": "Chạy nền, ngủ, mất mạng",
+   "status": "PARTIAL",
+   "kinds": [
+    "REAL_GPT_FREE",
+    "MOCK",
+    "REAL_BROWSER_FIXTURE"
+   ],
+   "cases": [
+    [
+     "NEN-THU-NHO",
+     "auto"
+    ],
+    [
+     "NEN-THU-NHO",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/soak.py",
+    "scripts/tunnel_test.py"
+   ],
+   "proved": "Cửa sổ thu nhỏ hơn 10 phút rồi hỏi: trả lời được ở cả hai chế độ. Soak hơn 60 phút có sự cố không mất, trùng hay lạc lượt. Mất tunnel tự nối lại trong bài thử. Màn hình khóa: yêu cầu được giữ, không mở trình duyệt.",
+   "limits": "Lần ngủ S3 thật 83 phút trong ngày chỉ đo việc nối lại tunnel và thẻ bằng bản phát triển, không có câu hỏi nào đang chờ và ntl go không mở. Chưa rút mạng thật khi ChatGPT đang làm. Màn hình khóa làm Brave ngừng chạy trên máy này; việc tự gửi sau khi mở khóa mới thử bằng bài giả lập. RAM máy chủ tăng khoảng 4 MiB trong giờ soak, chưa đo lâu hơn."
+  },
+  {
+   "id": "P0-04",
+   "title": "Một ứng viên sạch, báo cáo từ máy",
+   "status": "PASS",
+   "kinds": [
+    "UNIT",
+    "MOCK",
+    "REAL_GPT_FREE"
+   ],
+   "cases": [
+    [
+     "L1",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "scripts/candidate.py",
+    "scripts/report_v61.py",
+    "scripts/live_v61.py"
+   ],
+   "proved": "Binary nghiệm thu là đúng binary trong gói, đối chiếu SHA256 với tiến trình MCP trước và sau mỗi ca. Bộ chấm bắt đủ 17 kiểu báo cáo sai.",
+   "limits": ""
+  },
+  {
+   "id": "ATT-01",
+   "title": "Một giới hạn cho tệp dán thẳng và khay",
+   "status": "PASS",
+   "kinds": [
+    "UNIT"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/v61.rs",
+    "src/attach.rs"
+   ],
+   "proved": "Đếm theo byte gốc, số tệp và số trang PDF của cả hai đường. Test đỏ trên 8482bd8, xanh ở V6.1.",
+   "limits": ""
+  },
+  {
+   "id": "ATT-02",
+   "title": "Khay không mất tệp khi giao việc hỏng",
+   "status": "PASS",
+   "kinds": [
+    "UNIT"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/v61.rs"
+   ],
+   "proved": "Sập ở 6 điểm và lỗi đĩa ở 3 điểm: tệp hoặc còn trong khay, hoặc đã nằm trong đúng một lượt.",
+   "limits": ""
+  },
+  {
+   "id": "P1-01",
+   "title": "Tích hợp OpenCode, không tốn phí",
+   "status": "PASS",
+   "kinds": [
+    "REAL_OPENCODE",
+    "REAL_GPT_FREE"
+   ],
+   "cases": [
+    [
+     "L5",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "scripts/opencode_test.py",
+    "scripts/web_test.py",
+    "scripts/package_test.sh"
+   ],
+   "proved": "Khóa giả ở 8 nguồn: opencode thường gọi bẫy, ntl go và ntl open 0 lần. Cài thử, gỡ sạch và giữ nguyên cấu hình có sẵn trong HOME tạm.",
+   "limits": ""
+  },
+  {
+   "id": "P1-02",
+   "title": "Ảnh, PDF, tệp",
+   "status": "PASS",
+   "kinds": [
+    "REAL_GPT_FREE",
+    "REAL_OPENCODE",
+    "UNIT"
+   ],
+   "cases": [
+    [
+     "L10-clip",
+     "auto"
+    ],
+    [
+     "L10-clip",
+     "think"
+    ],
+    [
+     "L10-khay",
+     "auto"
+    ],
+    [
+     "L10-anh",
+     "auto"
+    ],
+    [
+     "L10-pdf",
+     "auto"
+    ],
+    [
+     "L10-ui",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/attach.rs",
+    "tests/v61.rs"
+   ],
+   "proved": "Bitmap từ clipboard qua Ctrl+V, ảnh thả, khay, PDF chỉ có hình: GPT mở đúng ID tệp và đọc đúng số, hình, màu, vị trí. Sửa giao diện từ ảnh, đo lại ở 390 và 1366 px.",
+   "limits": "Ctrl+V thử bằng một terminal giả lập với X server riêng, không thử từng phần mềm terminal."
+  },
+  {
+   "id": "P1-03",
+   "title": "Trang quản trị",
+   "status": "PASS",
+   "kinds": [
+    "REAL_BROWSER_FIXTURE",
+    "UNIT"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/dashboard.rs",
+    "scripts/dashboard_test.py"
+   ],
+   "proved": "Mở bằng địa chỉ thường, cấp quyền bằng số gõ trong terminal. Không bí mật trong URL, lịch sử hay argv.",
+   "limits": ""
+  },
+  {
+   "id": "P1-04",
+   "title": "Hồ sơ, đăng nhập, tunnel, keyring",
+   "status": "PARTIAL",
+   "kinds": [
+    "UNIT",
+    "REAL_BROWSER_FIXTURE",
+    "MOCK"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/profile.rs",
+    "scripts/keyring_test.py",
+    "scripts/tunnel_test.py"
+   ],
+   "proved": "Hai hồ sơ giả A → B → A không lẫn dữ liệu. Khóa giả cất, đọc và xóa được trong keyring thật của desktop.",
+   "limits": "Chưa có hai tài khoản ChatGPT thật để thử chuyển qua lại."
+  },
+  {
+   "id": "P1-05",
+   "title": "Tiến độ, hủy, kết quả",
+   "status": "PASS",
+   "kinds": [
+    "REAL_GPT_FREE",
+    "REAL_OPENCODE"
+   ],
+   "cases": [
+    [
+     "L4",
+     "auto"
+    ],
+    [
+     "L4",
+     "think"
+    ],
+    [
+     "L6",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "scripts/web_test.py",
+    "tests/v61.rs"
+   ],
+   "proved": "OpenCode hiện các giai đoạn có thật và tóm tắt cuối. Câu trả lời về một khối, giao diện không giả vờ stream.",
+   "limits": ""
+  },
+  {
+   "id": "P1-06",
+   "title": "Nhiều dự án và phiên",
+   "status": "PASS",
+   "kinds": [
+    "REAL_GPT_FREE",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L11",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "scripts/soak.py",
+    "scripts/web_test.py"
+   ],
+   "proved": "Hai phiên thật cùng repo, 8 phiên trên 4 dự án trong soak. Cùng sửa một tệp thì báo CONFLICT và không ghi đè.",
+   "limits": ""
+  },
+  {
+   "id": "P1-07",
+   "title": "Skill, vòng sửa, hiệu năng",
+   "status": "PASS",
+   "kinds": [
+    "UNIT",
+    "MOCK",
+    "REAL_GPT_FREE"
+   ],
+   "cases": [
+    [
+     "L4",
+     "auto"
+    ],
+    [
+     "L4",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/skills.rs",
+    "tests/improve.rs",
+    "tests/v61.rs",
+    "scripts/bench.py"
+   ],
+   "proved": "Chọn đúng skill, references đọc khi cần. Bản vá đầu sai, bản thứ hai đạt trong cùng task và qua bài chấm ngoài; vòng thứ tư bị chặn.",
+   "limits": "Ca bản vá đầu sai là client giả: ChatGPT thật sửa đúng ngay lần đầu ở mọi ca đã chạy."
+  },
+  {
+   "id": "P1-08",
+   "title": "CI, gói, nâng cấp, quay lại",
+   "status": "PARTIAL",
+   "kinds": [
+    "UNIT",
+    "MOCK"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/ci-local.sh",
+    "scripts/package_test.sh",
+    ".github/workflows/ci.yml"
+   ],
+   "proved": "CI cục bộ từ clone sạch, gói cài ở HOME tạm, nâng 0.6.0 lên 0.6.1 rồi quay lại, task vẫn đọc được.",
+   "limits": "GitHub Actions chưa chạy lần nào cho nhánh này: chưa đẩy lên remote."
+  }
+ ],
+ "live": [
+  {
+   "case": "L10-clip",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "507b608a",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3",
+   "served_sha256": [
+    "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798719469,
+   "shown_in_input": 1,
+   "path": "Ctrl+V bitmap",
+   "answer_s": 21.0,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐÃ GỬI",
+     7.7
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     7.7
+    ],
+    [
+     "ĐÃ MỞ TỆP",
+     7.7
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-khay",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "9bfbcd70",
+   "runner": "live_v61.py",
+   "result": "FAIL",
+   "why": "DỪNG: /ntl-paste không báo ảnh đã vào khay",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3",
+   "served_sha256": [
+    "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720247
+  },
+  {
+   "case": "L10-anh",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "cf249bd5",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3",
+   "served_sha256": [
+    "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720281,
+   "shown_in_input": 3,
+   "path": "thả tệp ảnh",
+   "answer_s": 22.1,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-pdf",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "2ef17be0",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3",
+   "served_sha256": [
+    "c5705ac2786810f2b95cc94fdbd09d265a0b7c1928054fc0507cfdf92ace9bf3"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720317,
+   "shown_in_input": 1,
+   "path": "thả tệp PDF",
+   "answer_s": 26.3,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.2,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-khay",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "32ba5b0e",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720529,
+   "shown_in_input": 1,
+   "path": "Ctrl+V bitmap + /ntl-paste",
+   "answer_s": 14.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-ui",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "85e7f133",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": null,
+   "at": 1798720614,
+   "before": [
+    {
+     "overflow": 842,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    },
+    {
+     "overflow": 0,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    }
+   ],
+   "after": [
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 3,
+     "contrast": 12.031932467975345
+    },
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 1,
+     "contrast": 12.031932467975345
+    }
+   ],
+   "files": [
+    "trang/index.html",
+    "trang/style.css"
+   ],
+   "viewed": 6,
+   "rounds": 1,
+   "answer_s": 67.1,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     3.6
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     11.9
+    ],
+    [
+     "ĐÃ MỞ TỆP",
+     11.9
+    ],
+    [
+     "ĐÃ TEST",
+     25.4
+    ],
+    [
+     "KẾ HOẠCH",
+     41.0
+    ],
+    [
+     "ĐANG SỬA",
+     53.5
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L4",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "fb4528ff",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": null,
+   "at": 1798720703,
+   "tools": [
+    "project_summary",
+    "run_named_test",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "search_text",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "set_plan",
+    "propose_patch",
+    "propose_patch",
+    "propose_patch",
+    "propose_patch",
+    "apply_approved_patch",
+    "run_named_test",
+    "git_diff"
+   ],
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "rounds": 1,
+   "retried_after_red": false,
+   "files": [
+    "kho/bao_cao.py",
+    "kho/don.py",
+    "kho/gia.py"
+   ],
+   "patch_in": "WORKTREE",
+   "skill": "sua-loi 1.0.0 (yêu cầu khớp từ khóa: đang đỏ, tới khi xanh, mọi nguyên nhân)",
+   "answer_s": 80.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "SKILL:",
+     3.6
+    ],
+    [
+     "ĐÃ GỬI",
+     3.6
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     7.8
+    ],
+    [
+     "ĐÃ TEST",
+     11.0
+    ],
+    [
+     "KẾ HOẠCH",
+     31.8
+    ],
+    [
+     "ĐANG SỬA",
+     66.2
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L0-C",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "a9a35f79",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720733,
+   "same_session": true,
+   "answer_s": 15.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG NỐI LẠI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     6.6
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     10.8
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "R2",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "a9a35f79",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720733,
+   "same_session": true,
+   "answer_s": 15.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG NỐI LẠI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     6.6
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     10.8
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-clip",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "7a61b836",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720766,
+   "shown_in_input": 1,
+   "path": "Ctrl+V bitmap",
+   "answer_s": 22.2,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐÃ MỞ TỆP",
+     18.0
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.2,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L4",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "80afcf6e",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07",
+   "served_sha256": [
+    "d1d4e59277a942737661c116a37bff07a19926060f1e70fdf882479af7494d07"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798720867,
+   "tools": [
+    "project_summary",
+    "run_named_test",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "search_text",
+    "search_text",
+    "search_text",
+    "search_text",
+    "search_text",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "list_files",
+    "read_slice",
+    "read_slice",
+    "set_plan",
+    "propose_patch",
+    "propose_patch",
+    "apply_approved_patch",
+    "run_named_test",
+    "git_diff",
+    "read_slice",
+    "propose_patch"
+   ],
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "rounds": 1,
+   "retried_after_red": false,
+   "files": [
+    "kho/bao_cao.py",
+    "kho/don.py",
+    "kho/gia.py"
+   ],
+   "patch_in": "WORKTREE",
+   "skill": "sua-loi 1.0.0 (yêu cầu khớp từ khóa: đang đỏ, tới khi xanh, mọi nguyên nhân)",
+   "answer_s": 94.1,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "SKILL:",
+     18.2
+    ],
+    [
+     "ĐÃ TEST",
+     25.4
+    ],
+    [
+     "KẾ HOẠCH",
+     54.5
+    ],
+    [
+     "ĐANG SỬA",
+     72.2
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L4-nho",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "90cc5672",
+   "runner": "live_v61.py",
+   "result": "FAIL",
+   "why": "DỪNG: hết giờ, không gửi lại",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "development",
+   "source_sha": null,
+   "binary_sha256": "11c0213a238a0d49739eb72c56103360babcae497c89b6c6a8b5d220c027b926",
+   "served_sha256": [
+    "11c0213a238a0d49739eb72c56103360babcae497c89b6c6a8b5d220c027b926"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": null,
+   "at": 1798727037
+  },
+  {
+   "case": "L0-A-dong",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "3131a7e2",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736268,
+   "answer_s": 41.1,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ LẠI cửa sổ",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     29.8
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     33.9
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 3.8,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L0-A",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "f49fdbcb",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736293,
+   "answer_s": 16.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     2.5
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     8.7
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 4.0,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L1",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "f49fdbcb",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736293,
+   "pinged": true,
+   "was_read": true,
+   "answer_s": 16.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     2.5
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     8.7
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 4.0,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L2",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "f49fdbcb",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736293,
+   "answer_s": 16.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     2.5
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     8.7
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 4.0,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L3",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "f49fdbcb",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736305,
+   "answer_s": 10.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": false,
+   "open_s": 4.0,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L4-nho",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "f49fdbcb",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736346,
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "files": [
+    "calc.py"
+   ],
+   "patch_in": "WORKTREE",
+   "gpt_answer": true,
+   "answer_s": 39.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "SKILL:",
+     2.6
+    ],
+    [
+     "ĐÃ TEST",
+     12.9
+    ],
+    [
+     "KẾ HOẠCH",
+     20.2
+    ],
+    [
+     "ĐANG SỬA",
+     29.6
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 4.0,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L0-B",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "eda051be",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736363,
+   "same_session": true,
+   "answer_s": 10.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "locked",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L2-B",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "eda051be",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736363,
+   "same_session": true,
+   "answer_s": 10.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "locked",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L0-C",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "03b8e9f7",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736400,
+   "same_session": true,
+   "answer_s": 29.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 4.0,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "R2",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "03b8e9f7",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736400,
+   "same_session": true,
+   "answer_s": 29.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 4.0,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-clip",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "9d38b188",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736434,
+   "shown_in_input": 1,
+   "path": "Ctrl+V bitmap",
+   "answer_s": 21.2,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "CHATGPT ĐANG LÀM",
+     16.0
+    ],
+    [
+     "ĐÃ MỞ TỆP",
+     16.0
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 4.8,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-khay",
+   "mode": "auto",
+   "attempt": 3,
+   "run_id": "9da124b1",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736473,
+   "shown_in_input": 2,
+   "path": "Ctrl+V bitmap + /ntl-paste",
+   "answer_s": 24.3,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 4.0,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    0,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-anh",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "32436005",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736514,
+   "shown_in_input": 3,
+   "path": "thả tệp ảnh",
+   "answer_s": 28.5,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-pdf",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "1b54ba4f",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736551,
+   "shown_in_input": 1,
+   "path": "thả tệp PDF",
+   "answer_s": 27.4,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "window",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L4",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "590b67ba",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736614,
+   "tools": [
+    "project_summary",
+    "run_named_test",
+    "read_slice",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "search_text",
+    "set_plan",
+    "propose_patch",
+    "apply_approved_patch",
+    "run_named_test",
+    "git_diff"
+   ],
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "rounds": 1,
+   "retried_after_red": false,
+   "files": [
+    "kho/bao_cao.py",
+    "kho/don.py",
+    "kho/gia.py"
+   ],
+   "patch_in": "WORKTREE",
+   "skill": "sua-loi 1.0.0 (yêu cầu khớp từ khóa: đang đỏ, tới khi xanh, mọi nguyên nhân)",
+   "answer_s": 55.5,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "SKILL:",
+     2.5
+    ],
+    [
+     "ĐÃ GỬI",
+     2.5
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     7.7
+    ],
+    [
+     "ĐÃ TEST",
+     10.8
+    ],
+    [
+     "KẾ HOẠCH",
+     32.7
+    ],
+    [
+     "ĐANG SỬA",
+     44.1
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-ui",
+   "mode": "auto",
+   "attempt": 2,
+   "run_id": "feb742bb",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "UNKNOWN",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736712,
+   "before": [
+    {
+     "overflow": 842,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    },
+    {
+     "overflow": 0,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    }
+   ],
+   "after": [
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 3,
+     "contrast": 15.909984431773273
+    },
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 1,
+     "contrast": 15.909984431773273
+    }
+   ],
+   "files": [
+    "trang/index.html",
+    "trang/style.css"
+   ],
+   "viewed": 4,
+   "rounds": 1,
+   "answer_s": 78.8,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG MỞ ĐOẠN CHAT MỚI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     2.6
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     11.0
+    ],
+    [
+     "ĐÃ MỞ TỆP",
+     11.0
+    ],
+    [
+     "ĐÃ TEST",
+     31.8
+    ],
+    [
+     "KẾ HOẠCH",
+     47.5
+    ],
+    [
+     "ĐANG SỬA",
+     64.2
+    ]
+   ],
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    11,
+    11
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L0-C",
+   "mode": "think",
+   "attempt": 2,
+   "run_id": "00392c42",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736743,
+   "same_session": true,
+   "answer_s": 17.0,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG NỐI LẠI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     6.7
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     12.9
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "R2",
+   "mode": "think",
+   "attempt": 2,
+   "run_id": "00392c42",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736743,
+   "same_session": true,
+   "answer_s": 17.0,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐANG NỐI LẠI",
+     1.5
+    ],
+    [
+     "ĐÃ GỬI",
+     6.7
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     12.9
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L0-B",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "708a683b",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736776,
+   "same_session": true,
+   "answer_s": 26.5,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L2-B",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "708a683b",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736776,
+   "same_session": true,
+   "answer_s": 26.5,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L10-clip",
+   "mode": "think",
+   "attempt": 2,
+   "run_id": "619814ef",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736814,
+   "shown_in_input": 1,
+   "path": "Ctrl+V bitmap",
+   "answer_s": 26.5,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐÃ MỞ TỆP",
+     20.3
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L4",
+   "mode": "think",
+   "attempt": 2,
+   "run_id": "8b457a9f",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736868,
+   "tools": [
+    "project_summary",
+    "run_named_test",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "search_text",
+    "search_text",
+    "search_text",
+    "search_text",
+    "search_text",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "list_files",
+    "read_slice",
+    "read_slice",
+    "set_plan",
+    "propose_patch",
+    "propose_patch",
+    "apply_approved_patch",
+    "run_named_test",
+    "git_diff",
+    "read_slice",
+    "propose_patch",
+    "git_diff",
+    "git_diff",
+    "view_attachment",
+    "git_diff",
+    "project_summary",
+    "run_named_test",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "search_text",
+    "search_text",
+    "search_text",
+    "search_text",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice"
+   ],
+   "tests": [
+    "failed",
+    "passed",
+    "passed"
+   ],
+   "rounds": 1,
+   "retried_after_red": false,
+   "files": [
+    "kho/bao_cao.py",
+    "kho/don.py",
+    "kho/gia.py"
+   ],
+   "patch_in": "WORKTREE",
+   "skill": "sua-loi 1.0.0 (yêu cầu khớp từ khóa: đang đỏ, tới khi xanh, mọi nguyên nhân)",
+   "answer_s": 46.3,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "SKILL:",
+     17.2
+    ],
+    [
+     "ĐÃ TEST",
+     23.5
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 4.0,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "L11",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "2cb729f0",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736964,
+   "overlapped": false,
+   "sends": [
+    1,
+    1
+   ],
+   "clicks": [
+    0,
+    0
+   ],
+   "answer_s": [
+    31.6,
+    81.7
+   ]
+  },
+  {
+   "case": "L6",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "2cb729f0",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798736994,
+   "remote_after_cancel": "REMOTE_CANCEL_UNKNOWN",
+   "late_reply_refused": true,
+   "other_answer_s": 29.6
+  },
+  {
+   "case": "L5",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "c658e2ed",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798737029,
+   "both_in_models": true,
+   "other_mode_kept_out": true,
+   "answer_s": 8.7,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.0,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "NEN-THU-NHO",
+   "mode": "auto",
+   "attempt": 1,
+   "run_id": "e9a1842a",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798737710,
+   "same_session": true,
+   "minimized": 2,
+   "hidden_s": 660,
+   "answer_s": 11.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [],
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "actions_outside_opencode": 0
+  },
+  {
+   "case": "NEN-THU-NHO",
+   "mode": "think",
+   "attempt": 1,
+   "run_id": "7787549a",
+   "runner": "live_v61.py",
+   "result": "PASS",
+   "why": "",
+   "evidence": "REAL_GPT_FREE",
+   "stage": "candidate",
+   "source_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+   "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+   "served_sha256": [
+    "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814"
+   ],
+   "mode_source": "MODE_USER_CONFIRMED",
+   "opencode": "opencode v2.7.0",
+   "at": 1798738391,
+   "same_session": true,
+   "minimized": 2,
+   "hidden_s": 660,
+   "answer_s": 11.9,
+   "clicks": 0,
+   "sends": 1,
+   "notes": [
+    [
+     "ĐÃ GỬI",
+     3.6
+    ],
+    [
+     "CHATGPT ĐANG LÀM",
+     7.7
+    ]
+   ],
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "actions_outside_opencode": 0
+  }
+ ],
+ "ci": {
+  "tested_sha": "3554bfbb8463703d72a9c43262e75a8cac7ceaac",
+  "tested_tree": "03ab49e76b6354cd9913e775bc67ae5b0e9af070",
+  "result": "PASS",
+  "where": "máy của chủ repo, không phải GitHub Actions",
+  "git_status": "sạch, clone riêng của tested_sha",
+  "counts": {
+   "PASS": 698,
+   "FAIL": 0,
+   "SKIPPED": 0
+  },
+  "suites": {
+   "opencode": 99,
+   "web_auto": 141,
+   "web_think": 136,
+   "browser": 28,
+   "dashboard": 33,
+   "tunnel": 47,
+   "cargo": 166,
+   "reports_and_docs": 27,
+   "package": 21
+  },
+  "started_at": "2026-12-31T14:36:07Z",
+  "finished_at": "2026-12-31T15:04:06Z",
+  "system": "Linux 7.0.0-56-generic",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "opencode": "opencode v2.7.0",
+  "tunnel_client": "0.0.23+72a71696e39463b60e1b9a9eb87fe98d75c3aec1"
+ },
+ "soak": {
+  "evidence": "MOCK",
+  "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+  "minutes": 61.1,
+  "sessions": 8,
+  "projects": 4,
+  "turns": 5361,
+  "lost": 0,
+  "doubled": 0,
+  "foreign": 0,
+  "bad": [],
+  "faults": {
+   "MCP bị giết": 26,
+   "đứng hình 20 giây": 25,
+   "giết OpenCode": 447,
+   "nộp khi OpenCode tắt": 443
+  },
+  "calm_turns": 2206,
+  "p50_s": 0.94,
+  "p95_s": 1.5,
+  "server_first": {
+   "rss_mib": 10.5,
+   "fds": 6
+  },
+  "server_last": {
+   "rss_mib": 14.7,
+   "fds": 6
+  },
+  "rss_max_mib": 15.3
+ },
+ "bench": {
+  "binary_sha256": "d2510a60e00cde692ad592794cd940abd255a450b821118f91fc3786be641814",
+  "rows": [
+   {
+    "name": "pack_query, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "322.02 / 562.31",
+    "new": "321.82 / 438.6"
+   },
+   {
+    "name": "status_hot, 1000 tệp, p50 / p95 ms (100 lần)",
+    "old": "5.43 / 15.13",
+    "new": "7.97 / 14.29"
+   },
+   {
+    "name": "follow, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "33.27 / 62.05",
+    "new": "25.83 / 61.11"
+   },
+   {
+    "name": "mcp_search_text, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "7.96 / 8.23",
+    "new": "8.24 / 22.71"
+   },
+   {
+    "name": "mcp_find_symbol_cold, 1000 tệp, p50 / p95 ms (5 lần)",
+    "old": "51.92 / 100.81",
+    "new": "49.21 / 51.94"
+   },
+   {
+    "name": "mcp_find_symbol_warm, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "20.81 / 21.47",
+    "new": "20.95 / 21.51"
+   },
+   {
+    "name": "MCP lúc rảnh, 1000 tệp, RSS / CPU",
+    "old": "8.4 MiB / 0.0%",
+    "new": "8.0 MiB / 0.0%"
+   },
+   {
+    "name": "pack_query, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "1170.28 / 1431.65",
+    "new": "1141.18 / 1266.62"
+   },
+   {
+    "name": "status_hot, 10000 tệp, p50 / p95 ms (100 lần)",
+    "old": "7.52 / 18.52",
+    "new": "6.52 / 8.24"
+   },
+   {
+    "name": "follow, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "24.08 / 51.11",
+    "new": "30.5 / 55.53"
+   },
+   {
+    "name": "mcp_search_text, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "59.82 / 64.98",
+    "new": "59.01 / 64.77"
+   },
+   {
+    "name": "mcp_find_symbol_cold, 10000 tệp, p50 / p95 ms (5 lần)",
+    "old": "371.37 / 412.14",
+    "new": "365.07 / 396.29"
+   },
+   {
+    "name": "mcp_find_symbol_warm, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "161.25 / 172.04",
+    "new": "164.03 / 171.06"
+   },
+   {
+    "name": "MCP lúc rảnh, 10000 tệp, RSS / CPU",
+    "old": "8.3 MiB / 0.0%",
+    "new": "8.2 MiB / 0.0%"
+   },
+   {
+    "name": "pack_query, 50000 tệp, p50 / p95 ms (5 lần)",
+    "old": "4175.71 / 5572.76",
+    "new": "4418.05 / 5246.39"
+   },
+   {
+    "name": "status_hot, 50000 tệp, p50 / p95 ms (100 lần)",
+    "old": "4.16 / 8.1",
+    "new": "4.67 / 6.34"
+   },
+   {
+    "name": "follow, 50000 tệp, p50 / p95 ms (5 lần)",
+    "old": "59.41 / 106.68",
+    "new": "56.76 / 60.93"
+   },
+   {
+    "name": "mcp_search_text, 50000 tệp, p50 / p95 ms (20 lần)",
+    "old": "274.09 / 287.92",
+    "new": "276.63 / 286.32"
+   },
+   {
+    "name": "mcp_find_symbol_cold, 50000 tệp, p50 / p95 ms (5 lần)",
+    "old": "1633.51 / 1757.99",
+    "new": "1364.56 / 1405.54"
+   },
+   {
+    "name": "mcp_find_symbol_warm, 50000 tệp, p50 / p95 ms (20 lần)",
+    "old": "771.68 / 809.93",
+    "new": "593.59 / 607.26"
+   },
+   {
+    "name": "MCP lúc rảnh, 50000 tệp, RSS / CPU",
+    "old": "8.3 MiB / 0.0%",
+    "new": "8.2 MiB / 0.0%"
+   },
+   {
+    "name": "Cỡ binary, MiB",
+    "old": "8.12",
+    "new": "8.24"
+   }
+  ]
+ }
+}

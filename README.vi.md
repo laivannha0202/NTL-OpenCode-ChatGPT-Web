@@ -15,7 +15,7 @@ Mới ở V6.1: ở Auto, repo chưa từng ghép dùng được ngay, không ph
 | Hai ảnh theo thứ tự; PDF chỉ có hình | Ảnh: Auto và Think. PDF: Auto |
 | Hai phiên cùng sửa một tệp, hủy một phiên | Auto |
 
-Bảng trên là của V6: [docs/v6-matrix.md](docs/v6-matrix.md). Tiến độ và kết quả V6.1: [docs/v6-1-progress.md](docs/v6-1-progress.md).
+Bảng trên là của V6: [docs/v6-matrix.md](docs/v6-matrix.md). Kết quả V6.1, gồm phần chưa thử: [docs/v6-1-matrix.md](docs/v6-1-matrix.md).
 
 Cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT, không chọn chế độ thay bạn, và câu trả lời về một khối chứ không stream. Một chế độ chỉ vào `/models` sau khi bạn xác nhận đã thấy nó chạy. Lời xác nhận có hạn 7 ngày.
 
