@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.6.0 (chưa phát hành)
+
+Nâng từ 0.5.x: `ntl tunnel start` bằng bản mới, rồi **Refresh tools** ở plugin `ntl` trong ChatGPT.
+
+### Thêm
+
+- Ghép đoạn chat mới chỉ còn một thao tác ở Auto, hai ở Think: `ntl` mở cửa sổ ChatGPT với dòng ghép đã điền sẵn. `/ntl-pair` ghép lại ngay khi đoạn chat cũ đã mất, `/ntl-chat` nhớ địa chỉ của nó.
+- `ntl go` dùng được ở repo mới: cho xem phạm vi chia sẻ, đề xuất test từ manifest rồi hỏi. `--dry-run` chỉ cho xem.
+- Gửi ảnh PNG, JPEG, WebP và PDF từ OpenCode. `ntl attach` cho terminal không chuyển Ctrl+V.
+- `ntl take` và `/ntl-take` đưa bản vá đã đạt test vào cây chính, đúng diff bạn đã xem.
+- 11 skill có sẵn, và `ntl skills` để cài thêm, bật, tắt, nâng cấp, quay lại.
+- ChatGPT nêu kế hoạch trước khi sửa, và OpenCode hiện nó.
+- `ntl profile`: nhiều tài khoản tách biệt. Khóa tunnel cất được trong keyring.
+- `ntl dashboard`: trang quản trị trên 127.0.0.1.
+- `ntl update`: đặt bản mới cạnh bản cũ, đổi và quay lại.
+- `ntl improve`: số đo cục bộ và bản sao an toàn để dùng `ntl` sửa chính nó.
+- `ntl settings`: số yêu cầu cùng lúc, tự mở cửa sổ, đóng cửa sổ khi thoát, số đo.
+
+### Thay đổi
+
+- Tối đa 2 yêu cầu của một hồ sơ ở ChatGPT cùng lúc. Yêu cầu sau xếp hàng.
+- Đoạn chat đã lưu mở trong cửa sổ riêng. Các thẻ cũ không còn bị mở lại cùng nó.
+- Yêu cầu tiếp theo trong đoạn chat còn mở không chép lại các yêu cầu trước.
+- `search_text` nhanh hơn khoảng bốn lần trên repo lớn. `find_symbol` tìm nơi định nghĩa và nơi dùng.
+
+### Sửa
+
+- Thẻ NTL không còn tắt khi cửa sổ bị thu nhỏ, và đoạn chat dài mở lại không phải cuộn tới thẻ.
+- Không mở được cửa sổ ChatGPT thì OpenCode nói lý do. Trước đây nó im lặng.
+- Sau khi máy thức dậy, tunnel đã điếc được thay ngay thay vì sau 100 giây.
+- Hủy một câu hỏi tiếp theo không còn làm task đã xong thành tạm dừng.
+- Bản vá đưa mã về trạng thái đã đỏ trước đó làm task dừng, không lặp tới hết số vòng.
+
 ## 0.5.2 (chưa phát hành)
 
 ### Thêm

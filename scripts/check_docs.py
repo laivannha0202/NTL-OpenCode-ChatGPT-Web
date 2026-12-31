@@ -29,7 +29,7 @@ for doc in DOCS:
             if usage(*command) is None:
                 bad.append(f"{name}: không có lệnh ntl {words[0]}")
                 continue
-            if words[0] in ("mcp", "probe", "auth", "browser", "tunnel") and len(words) > 1:
+            if words[0] in ("mcp", "probe", "auth", "browser", "tunnel", "profile", "skills", "update", "improve", "dashboard") and len(words) > 1:
                 command = tuple(words[:2])
             for flag in (w.split("=")[0] for w in words[1:] if w.startswith("--")):
                 if not re.search(rf"{flag}\b", usage(*command) or ""):

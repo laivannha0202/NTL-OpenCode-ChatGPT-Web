@@ -2,21 +2,15 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## Read this first: "GPT Web Free Auto" and "Think" appear only after you have tried them
+## What V6 does
 
-Version 0.5 adds `ntl open --web`: type a request once in OpenCode and get the answer back there. It has run end to end against a fake host. What has run against the real ChatGPT: [docs/v5-1-matrix.md](docs/v5-1-matrix.md) (Vietnamese). Neither mode is in `/models` by default. Each one is added only after a real turn in that mode has gone out and come back on your own account and you confirmed the mode you saw.
+Type one request in OpenCode. Your own ChatGPT Web Free reads the repository, plans, edits in a separate worktree and runs the tests in a sandbox; the answer and the evidence appear right there. Quick start (Vietnamese): [docs/v6-quickstart.vi.md](docs/v6-quickstart.vi.md).
 
-It needs an account that shows **Add custom MCP server** and **Tunnel** at chatgpt.com/plugins. `ntl` does not read the ChatGPT page and cannot pick a mode for you. How it works and what is still untested: [docs/v5-transport.md](docs/v5-transport.md) (Vietnamese).
+What has run against the real ChatGPT Free, turn by turn, and what has not: [docs/v6-matrix.md](docs/v6-matrix.md) (Vietnamese).
 
-| | Auto | Think |
-| --- | --- | --- |
-| `ntl open --web`: type once, no pasting back | Fake host: works. Real ChatGPT: see the V5.1 matrix | Same |
-| MANUAL: paste a packet, copy the reply | Works in the OpenCode TUI, tested with sample replies | Same |
-| WEB_MCP: ChatGPT calls `ntl` through a tunnel | Real tunnel connected. Calls from ChatGPT: see the V5.1 matrix | Same |
-| Mode confirmed | Only by what you say you saw | Same |
-| Streaming | No. The answer arrives in one piece | No |
+It needs an account that shows **Add custom MCP server** and **Tunnel** at chatgpt.com/plugins. `ntl` does not read the ChatGPT page, cannot pick a mode for you and does not stream. A mode is offered in `/models` only after you confirmed that you saw it run, for 7 days.
 
-Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0. Per-item status: [docs/v5-1-matrix.md](docs/v5-1-matrix.md).
+Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64, XFCE X11), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0.
 
 ## First time with ChatGPT Web
 
@@ -30,21 +24,18 @@ ntl open --web --trial auto
 
 Follow [docs/tunnel.vi.md](docs/tunnel.vi.md) (Vietnamese) step by step. Each project and mode is paired with one chat, once, by pasting one line.
 
-## From the second time on
+## Every day
 
 ```sh
 cd project
-ntl go auto                          # or: ntl go think. Plain ntl go repeats the mode that last worked here
+ntl go                               # or: ntl go auto, ntl go think
 ```
 
-Type your request and wait for the answer right there. While the paired chat stays open in `ntl`'s ChatGPT window, there is nothing to paste or press. Other windows may cover it, but do not minimise it: the card stops after about 5 minutes.
+A new repository uses the same command: `ntl` shows what would be shared, proposes tests from the manifest and asks. Each project and mode is paired once, in a window that `ntl` opens with the pairing line already typed.
 
-- `ntl go` turns the tunnel on. If the NTL card is gone it reopens the window with last time's tabs. ChatGPT only runs a card that is on screen, so you may have to bring the chat to the front and scroll to the card; OpenCode tells you when.
-- `ntl go auto --save-chat` stores the chat's address once, so `ntl` can reopen exactly that chat. In a long chat you still scroll up to the card once.
-- `ntl go auto --new` opens a clean session and needs a new chat. A new session is never joined to an old conversation. `--pick` lists the paired sessions.
-- Your word about the mode expires after 7 days. `ntl go` prints how to renew it, without pairing again.
-
-What was measured against the real ChatGPT: [docs/v5-2-matrix.md](docs/v5-2-matrix.md) (Vietnamese).
+- A lost card comes back by itself: `ntl` reopens the chat you saved with `/ntl-chat`.
+- `/ntl-take` puts a tested patch into your own tree, exactly the diff you saw, without committing.
+- `ntl go auto --new` opens a clean session; `--pick` lists the paired ones.
 
 ## Without a tunnel: paste by hand
 

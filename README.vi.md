@@ -2,21 +2,22 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## Đọc trước: “GPT Web Free Auto” và “Think” chỉ hiện sau khi bạn thử thật
+## V6 làm được gì
 
-Bản 0.5 có đường gõ một lần trong OpenCode và nhận câu trả lời ngay tại đó: `ntl open --web`. Nó đã chạy trọn với một host giả. Phần nào đã chạy với ChatGPT thật: [docs/v5-1-matrix.md](docs/v5-1-matrix.md). `/models` không có sẵn hai chế độ này. Mỗi chế độ chỉ được thêm khi một lượt thật của chính nó đã đi và về trên tài khoản của bạn, và bạn xác nhận chế độ đã thấy.
+Gõ một yêu cầu trong OpenCode. ChatGPT Web Free của bạn đọc repo, lập kế hoạch, sửa trong một worktree riêng, chạy test trong sandbox, và câu trả lời kèm bằng chứng hiện ngay tại đó. Bắt đầu nhanh: [docs/v6-quickstart.vi.md](docs/v6-quickstart.vi.md).
 
-Đường này cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT và không chọn được chế độ thay bạn. Cách hoạt động và phần còn phải thử: [docs/v5-transport.md](docs/v5-transport.md).
+| | Đã chạy thật với ChatGPT Free |
+| --- | --- |
+| Sửa nhiều tệp, test đỏ → xanh, một yêu cầu | Auto và Think |
+| Mở lại, hỏi tiếp, không chạm cửa sổ ChatGPT | Auto và Think. Auto cả khi cửa sổ đang thu nhỏ |
+| Hai ảnh theo thứ tự; PDF chỉ có hình | Ảnh: Auto và Think. PDF: Auto |
+| Hai phiên cùng sửa một tệp, hủy một phiên | Auto |
 
-| | Auto | Think |
-| --- | --- | --- |
-| `ntl open --web`: gõ một lần, không dán lại | Host giả: đạt. ChatGPT thật: xem ma trận V5.1 | Như Auto |
-| MANUAL: dán gói, chép câu trả lời | Chạy trong TUI OpenCode, thử với phản hồi mẫu | Như Auto |
-| WEB_MCP: ChatGPT gọi `ntl` qua tunnel | Tunnel thật đã nối. ChatGPT gọi tới: xem ma trận V5.1 | Như Auto |
-| Xác nhận chế độ | Chỉ do bạn nhìn và báo | Như Auto |
-| Streaming | Không. Câu trả lời về một khối | Không |
+Mỗi ca, số thao tác và phần chưa thử: [docs/v6-matrix.md](docs/v6-matrix.md).
 
-Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0. Trạng thái từng mục: [docs/v5-1-matrix.md](docs/v5-1-matrix.md).
+Cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT, không chọn chế độ thay bạn, và câu trả lời về một khối chứ không stream. Một chế độ chỉ vào `/models` sau khi bạn xác nhận đã thấy nó chạy. Lời xác nhận có hạn 7 ngày.
+
+Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64, XFCE X11), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0.
 
 ## Lần đầu với ChatGPT Web
 
@@ -30,21 +31,19 @@ ntl open --web --trial auto
 
 Làm từng bước theo [docs/tunnel.vi.md](docs/tunnel.vi.md). Mỗi repo và mỗi chế độ ghép với một đoạn chat bằng một dòng dán, một lần.
 
-## Từ lần thứ hai
+## Hằng ngày
 
 ```sh
 cd dự-án
-ntl go auto                          # hoặc: ntl go think. Chỉ ntl go: chế độ vừa dùng thành công ở repo này
+ntl go                               # hoặc: ntl go auto, ntl go think
 ```
 
-Gõ yêu cầu, chờ câu trả lời ngay tại đó. Giữ mở đoạn chat đã ghép trong cửa sổ ChatGPT của `ntl` thì không phải dán hay bấm gì. Để cửa sổ khác che nó cũng được, nhưng đừng thu nhỏ: thẻ sẽ tắt sau khoảng 5 phút.
+Repo mới cũng dùng lệnh này: `ntl` cho xem phạm vi chia sẻ, đề xuất test từ manifest rồi hỏi. Mỗi repo và mỗi chế độ ghép một lần, trong cửa sổ `ntl` mở sẵn với dòng ghép đã điền.
 
-- `ntl go` tự bật tunnel. Thẻ NTL vắng thì nó mở lại cửa sổ với các thẻ lần trước. ChatGPT chỉ chạy thẻ đang nhìn thấy, nên có lúc bạn phải đưa đoạn chat lên trước và cuộn tới thẻ. OpenCode nói rõ khi cần.
-- `ntl go auto --save-chat` lưu liên kết đoạn chat một lần, để lần sau `ntl` tự mở đúng đoạn đó. Đoạn chat đã dài thì vẫn cần cuộn lên thẻ một lần.
-- `ntl go auto --new` mở phiên sạch, cần một đoạn chat mới. `ntl` không bao giờ nối phiên mới vào hội thoại cũ. `--pick` để chọn trong các phiên đã ghép.
-- Lời xác nhận chế độ hết hạn sau 7 ngày. `ntl go` in ra cách xác nhận lại, không phải ghép lại.
-
-Đã đo với ChatGPT thật tới đâu: [docs/v5-2-matrix.md](docs/v5-2-matrix.md).
+- Thẻ vắng thì `ntl` tự mở lại đoạn chat bạn đã lưu bằng `/ntl-chat`. Chưa lưu thì nó mở lại cửa sổ với các thẻ lần trước.
+- `/ntl-take` đưa bản vá đã đạt test vào cây chính, đúng diff bạn đã xem. Không commit.
+- `ntl go auto --new` mở phiên sạch. `--pick` để chọn trong các phiên đã ghép.
+- Hướng dẫn riêng: [ảnh và PDF](docs/images.vi.md), [khi bị ngắt](docs/recovery.vi.md), [skill và vòng làm việc](docs/skills.vi.md), [trang quản trị](docs/dashboard.vi.md), [hồ sơ tài khoản](docs/profiles.vi.md), [cập nhật](docs/update.vi.md).
 
 ## Cài
 
@@ -94,6 +93,8 @@ Mỗi vòng bạn làm bốn thao tác: dán, gửi, Copy, `/ntl-apply`.
 | `/ntl-approve hash` | Duyệt bản vá từ MCP |
 | `/ntl-status` | Trạng thái. Với task MCP, tự cập nhật từng bước |
 | `/ntl-report`, `/ntl-doctor` | Bằng chứng, kiểm tra |
+| `/ntl-take [hash]` | Xem rồi đưa bản vá vào cây chính |
+| `/ntl-chat`, `/ntl-pair` | Nhớ địa chỉ đoạn chat của phiên, ghép đoạn chat mới ngay |
 | `/ntl-cancel`, `/ntl-resume [rollback]` | Hủy, tiếp tục, hoặc bỏ lần ghi dở |
 
 Mỗi lệnh có bản CLI tương ứng, thêm `--json` cho máy đọc. Xem `ntl --help`.
@@ -136,7 +137,8 @@ Muốn thử Auto và Think trên tài khoản của bạn: `scripts/live_test.p
 - Với `--web`, ChatGPT được đọc từng phần các tệp đã commit và không nhạy cảm của dự án đang mở. `ntl` liệt kê phạm vi và hỏi bạn trước lần đầu.
 - Khóa của tunnel nằm trong `~/.config/ntl/tunnel.key`. Khóa từng dán vào chat hay issue thì phải xóa và tạo lại.
 - Prompt MCP có token. Nó dùng được cho một task, trong một giờ và 300 lần gọi. `/ntl-cancel` thu hồi nó.
-- Bản vá chỉ vào worktree trong `~/.local/state/ntl`, không vào repo gốc.
+- Bản vá chỉ vào worktree trong `~/.local/state/ntl`. Repo gốc chỉ đổi khi bạn tự chạy `/ntl-take` với đúng diff đã xem.
+- Plugin `ntl` để **Allow all** thì ChatGPT gọi mọi tool của nó mà không hỏi. Quyền ghi vẫn do `ntl` giữ, nhưng nội dung độc hại trong đoạn chat có thể khiến nó đọc các tệp đã chia sẻ của lượt đang chạy.
 
 Chi tiết: [docs/security.md](docs/security.md).
 
@@ -167,7 +169,7 @@ ntl uninstall             # giữ tệp bạn đã sửa. --purge xóa cả tr�
 ntl browser forget        # đăng nhập ChatGPT chỉ bị xóa bằng lệnh này
 ```
 
-Quay lại 0.5.1: đóng OpenCode, checkout `280ffef`, build, rồi chạy `target/release/ntl install` và `ntl tunnel start` của bản đó. Nó đọc được task và phiên đã ghép do bản này ghi.
+Quay lại 0.5.2: đóng OpenCode rồi chạy `ntl tunnel start` và `ntl go` bằng binary của bản đó. Chi tiết: [docs/update.vi.md](docs/update.vi.md).
 
 ## Tài liệu
 

@@ -14,6 +14,9 @@ Không tin: mã nguồn, output của test, README, phản hồi của model, th
 | Tự ghi quá phạm vi | Mặc định duyệt từng hash. `--write auto` có thể giới hạn bằng `--auto-path`. Nội dung đổi sau khi duyệt thì từ chối |
 | Test còn chạy khi không ai chờ | Hủy yêu cầu MCP hoặc mất client sẽ kill cả nhóm tiến trình |
 | Ghi lặp | Receipt theo ID và hash |
+| Tệp đính kèm độc hại | Giải mã trong bubblewrap không mạng, có giới hạn bộ nhớ và thời gian. PDF không chạy JavaScript. Không tải URL nào |
+| Skill đòi thêm quyền | Skill chỉ là chữ gửi kèm. Repo không tự thêm được. Quyền do Rust giữ |
+| Trang quản trị bị gọi từ web khác | Chỉ 127.0.0.1, kiểm tra `Host` và `Origin`, cookie `SameSite=Strict`, token CSRF, phiên mới chỉ được xem |
 | Gửi nhầm sang model khác | Plugin không gọi model. `ntl open` có hai lớp độc lập, xem dưới |
 
 ## `ntl open`
@@ -37,7 +40,7 @@ Trong phiên đó `/connect` bị khóa, nên không thêm được API key sau 
 
 `ntl open --web` giữ cả hai lớp. Provider duy nhất được phép là `ntl web-host`, nằm trong cùng không gian mạng:
 
-- Chỉ nghe 127.0.0.1, với token ngẫu nhiên cho mỗi lần mở. Kiểm tra `Host`, từ chối mọi yêu cầu có `Origin`. Giới hạn header, thân 8 MiB và thời gian đọc. Không ghi prompt vào nhật ký.
+- Chỉ nghe 127.0.0.1, với token ngẫu nhiên cho mỗi lần mở. Kiểm tra `Host`, từ chối mọi yêu cầu có `Origin`. Giới hạn header, thân 64 MiB và thời gian đọc. Không ghi prompt vào nhật ký.
 - Tệp đính kèm nhạy cảm như `.env` bị từ chối trước khi gửi. Yêu cầu có vẻ chứa bí mật cũng vậy.
 - Câu trả lời của ChatGPT bị gỡ ký tự điều khiển terminal và che chuỗi giống khóa trước khi OpenCode in ra.
 

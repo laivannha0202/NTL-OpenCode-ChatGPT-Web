@@ -10,12 +10,21 @@ Một binary Rust `ntl` và một plugin TUI mỏng. Không có dịch vụ nề
 | `runner.rs` | Test trong bubblewrap |
 | `context.rs` | Chọn tệp, dựng gói |
 | `session.rs` | Trạng thái, receipt, journal, phục hồi |
-| `mcp.rs` | 10 tool MCP qua stdio, thêm 4 tool và một thẻ khi chạy `--web` |
+| `mcp.rs` | 13 tool MCP qua stdio, thêm 4 tool và một thẻ khi chạy `--web` |
 | `browser.rs` | Cửa sổ trình duyệt riêng, điều người dùng xác nhận về tài khoản |
 | `tunnel.rs` | Khóa và tiến trình tunnel-client |
 | `relay.rs`, `relay.html` | Một phiên OpenCode ↔ một đoạn chat, lượt đang chạy, bằng chứng từng chế độ |
 | `resume.rs` | `ntl go`: chọn phiên đã ghép, nhớ phiên vừa dùng, đưa thẻ vắng trở lại |
 | `web_host.rs` | Cầu nối Chat Completions trên loopback của OpenCode |
+| `windows.rs` | Cửa sổ chat do `ntl` mở, nhìn từ X11: có còn, có bị thu nhỏ, đóng đúng một cái |
+| `onboard.rs` | `ntl go` ở repo mới: đề xuất test, hỏi quyền |
+| `attach.rs` | Ảnh, PDF, tệp chữ: giải mã trong sandbox, khay theo phiên |
+| `index.rs` | Chỉ mục symbol theo blob ID của Git |
+| `skills.rs`, `skills/` | Skill có sẵn và skill bạn cài |
+| `profile.rs`, `settings.rs` | Hồ sơ tài khoản, lựa chọn của từng hồ sơ |
+| `dashboard.rs`, `dashboard/` | Trang quản trị trên 127.0.0.1 |
+| `update.rs` | Đặt bản mới cạnh bản cũ, đổi và quay lại |
+| `improve.rs` | Số đo cục bộ, bản sao an toàn để tự cải tiến, chấm bản vá |
 | `select.rs` | Xếp hạng tệp theo yêu cầu, chọn đoạn của tệp dài |
 | `auth.rs` | Đọc danh sách đăng nhập của OpenCode, từ chối điều không nhận ra |
 | `guard.rs` | `ntl open`, `ntl auth`: profile riêng, network namespace, nhật ký từng lần mở |
@@ -49,7 +58,9 @@ OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền c�
 `QUEUED → DELIVERED → SENT → ANSWERED`, cùng `NEEDS_CLICK` và `CANCELLED`.
 
 - Liên kết gắn với phiên OpenCode, workspace và chế độ. Nó chỉ có một lượt đang chạy.
-- Thẻ lấy yêu cầu thì yêu cầu biến khỏi tệp. Vì vậy sập, tải lại trang hay mở thẻ thứ hai không gửi lần hai. Mở thẻ mới làm thẻ cũ mất hiệu lực.
+- Thẻ lấy yêu cầu thì yêu cầu biến khỏi tệp. Vì vậy sập, tải lại trang hay mở thẻ thứ hai không gửi lần hai. 
+- Mỗi câu trả lời kèm một thẻ ở cuối đoạn chat, vì host tháo thẻ ngoài vùng nhìn. Các thẻ của một đoạn chat trực thay nhau: một thẻ giữ quyền, thẻ khác chỉ nhận sau 10 giây thẻ đó im. Lượt ghi lại nó đã giao cho thẻ nào. Ghép đoạn chat mới thì mọi thẻ cũ mất hiệu lực.
+- Mỗi hồ sơ có tối đa `parallel` lượt ở ChatGPT. Yêu cầu cũ nhất đi trước.
 - Mỗi lượt có token riêng. Câu trả lời được nhận một lần. Gửi lại y hệt thì nhận kết quả cũ, nội dung khác thì bị từ chối.
 - Hủy trong OpenCode đóng lượt trước, rồi hủy task: test dừng, token task mất hiệu lực, câu trả lời muộn bị từ chối.
 - ChatGPT trả lời xong thì task đóng với nó. Yêu cầu tiếp theo mở lại cùng task với token mới.
@@ -57,7 +68,7 @@ OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền c�
 
 `ntl go` chỉ xét liên kết của đúng workspace, chế độ và tài khoản, đã từng có thẻ thật, và phiên còn trong OpenCode ở đúng thư mục. OpenCode tự tạo phiên rỗng cho ID lạ, nên ID không còn thì bị bỏ. Phiên vừa nhận được câu trả lời được ghi vào `go.json`. Nhiều phiên mà chưa có phiên nào được nhớ thì hỏi.
 
-Thẻ vắng được đưa về theo thứ tự: chờ, mở lại cửa sổ với các thẻ cũ, mở đoạn chat đã lưu, chỉ dẫn, cuối cùng mới là mã mới. Mỗi bước một lần. Yêu cầu nằm ở `QUEUED` suốt thời gian đó và chỉ rời máy một lần.
+Thẻ vắng được đưa về theo thứ tự: cửa sổ bị thu nhỏ thì hiện lại bên dưới các cửa sổ khác; đoạn chat đã lưu thì mở trong cửa sổ riêng và đóng cửa sổ cũ của nó; chưa lưu thì mở lại các thẻ lần trước; rồi chỉ dẫn, cuối cùng mới là mã mới. Mỗi bước một lần. Yêu cầu nằm ở `QUEUED` suốt thời gian đó và chỉ rời máy một lần.
 
 Tiến độ do Rust ghi hiện trong lượt và ở `/ntl-status`. Câu trả lời về OpenCode một khối, đúng như lúc nó tới. Lời của `ntl` trong đó được đánh dấu **ntl:**.
 
@@ -99,9 +110,9 @@ Receipt gửi lại không tính lần hai. Hủy, kết nối khác, hết 30 p
 
 ## Chọn tệp
 
-Không index, không cache, không model. Thứ tự: dòng lỗi, tệp được nêu tên, nơi định nghĩa hàm được nêu, test cùng tên, import, nơi dùng, manifest, README. Tối đa 16 tệp và 96 KiB. Tệp dài hơn 32 KiB chỉ gửi 40 dòng quanh chỗ liên quan, kèm hash của cả tệp. Tệp bạn nêu bằng `--file` luôn gửi đủ.
+Cho gói dán tay: không cache, không model. Thứ tự: dòng lỗi, tệp được nêu tên, nơi định nghĩa hàm được nêu, test cùng tên, import, nơi dùng, manifest, README. Tối đa 16 tệp và 96 KiB. Tệp dài hơn 32 KiB chỉ gửi 40 dòng quanh chỗ liên quan, kèm hash của cả tệp. Tệp bạn nêu bằng `--file` luôn gửi đủ.
 
-Cache bị bỏ có chủ ý: tìm bằng `git grep` tốn khoảng một phần mười giây trên 10.000 tệp, còn cache thì phải tự biết khi nào nhánh, nội dung và quyền đổi.
+Khi ChatGPT tự gọi tool, `find_symbol` dùng chỉ mục theo blob ID: đổi tên, xóa, đổi nhánh hay worktree khác đều đúng mà không cần quy tắc riêng, và chỉ blob mới phải phân tích.
 
 ## Trạng thái
 
@@ -110,8 +121,9 @@ Cache bị bỏ có chủ ý: tìm bằng `git grep` tốn khoảng một phần
 - `DONE` chỉ khi mọi test trong allowlist đạt trên đúng diff cuối. Tóm tắt của model không ảnh hưởng.
 - `generation` tăng sau mỗi lần ghi hoặc hủy. Phản hồi của lượt cũ bị từ chối.
 - Mỗi lần ghi có journal. Sau crash, `resume` so hash rồi hoàn tất, trả về hoặc báo xung đột. Nó không tự ghi lại.
-- Một task hoạt động cho mỗi dự án. Khóa bằng `flock`, nhân hệ điều hành tự nhả khi crash.
-- Tối đa 3 vòng cho mỗi yêu cầu. Hai bản vá liên tiếp cho cùng một lỗi thì dừng.
+- Một task hoạt động cho mỗi phiên. Khóa bằng `flock`, nhân hệ điều hành tự nhả khi crash.
+- Tối đa 3 vòng cho mỗi yêu cầu. Hai bản vá liên tiếp cho cùng một lỗi, hoặc bản vá đưa mã về trạng thái đã đỏ, thì dừng.
+- `take` ghi vào cây chính khi mọi test đạt trên đúng diff đó, bạn nêu đúng hash của diff, và mọi tệp ở cây chính còn như lúc task bắt đầu. Sai một tệp thì không ghi tệp nào.
 
 ## Hỏi tiếp
 
