@@ -130,6 +130,8 @@ class Tui:
             self.term.pump(0.2)
             if "What's new in" in self.term.screen():
                 self.term.keys("\x1b", 0.8)
+            elif "[y/N]" in self.term.screen():
+                self.term.keys("y\r", 1)  # lần đầu của repo mồi, không có gì riêng tư trong đó
         if "GPT Web Free" not in self.term.screen():
             raise Stop("OpenCode không mở được: " + " ".join(self.term.screen().split())[-500:])
         self.open_s, self.session = round(time.time() - began, 1), None

@@ -266,11 +266,13 @@ fn window(paths: &Paths, link_id: &str) -> Option<(ChatWindow, bool)> {
 
 /// Opens an address in the one window of this link. A window it had before is closed, so chats never pile up.
 fn open_chat(paths: &Paths, link_id: &str, url: &str) -> Res<()> {
-    if let Some((old, _)) = window(paths, link_id) {
-        old.close(paths);
-    }
+    let old = window(paths, link_id);
     if let Some(new) = browser::chat(paths, url)? {
         atomic_write(&window_path(paths, link_id), &serde_json::to_vec(&new).expect("serializable"), 0o600)?;
+    }
+    // After the new one: a browser whose last window closes quits.
+    if let Some((old, _)) = old {
+        old.close(paths);
     }
     Ok(())
 }

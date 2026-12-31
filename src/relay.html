@@ -32,7 +32,12 @@ const request = (method, params, seconds) => new Promise((resolve, reject) => {
 // calls queue behind a running tool, so a report gets the tunnel's own limit.
 async function tool(name, args, seconds = 130) {
   const result = await request("tools/call", { name, arguments: { card, ...args } }, seconds)
-  if (result?.isError) throw Object.assign(new Error(result.structuredContent?.message ?? "tool lỗi"), { code: result.structuredContent?.error })
+  if (result?.isError) {
+    // Some hosts pass a failed call on as text only.
+    let why = result.structuredContent
+    try { why ??= JSON.parse(result.content?.[0]?.text) } catch {}
+    throw Object.assign(new Error(why?.message ?? "tool lỗi"), { code: why?.error })
+  }
   return result.structuredContent
 }
 // Ends early when the tab comes back to the front, the machine wakes or the network returns.
@@ -167,7 +172,7 @@ await request("ui/initialize", {
   appCapabilities: { availableDisplayModes: ["inline"] },
 }, 60).catch(() => say("ChatGPT không trả lời thẻ này. Tải lại trang."))
 post({ method: "ui/notifications/initialized", params: {} })
-const size = () => post({ method: "ui/notifications/size-changed", params: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth } })
+const size = () => post({ method: "ui/notifications/size-changed", params: { height: Math.ceil(document.body.getBoundingClientRect().height), width: document.documentElement.scrollWidth } })
 new ResizeObserver(size).observe(document.body)
 opened()
 </script>

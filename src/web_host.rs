@@ -519,7 +519,7 @@ fn starter(link: &Link, code: &str, others: usize, opens: bool) -> String {
         let think = if link.mode == WebMode::Think { "bật Think rồi " } else { "" };
         return format!(
             "{intro}ntl đang mở một cửa sổ ChatGPT mới với dòng ghép đã điền sẵn. Việc của bạn, một lần: {think}bấm Enter ở đó.\n\n\
-             Cửa sổ không hiện hoặc ô nhập trống thì mở đoạn chat mới, {mode}, rồi gửi:\n\n\
+             Ô nhập phải có đúng dòng dưới đây. ChatGPT hiện bản nháp cũ hoặc để trống thì xóa nó đi, {mode}, dán rồi gửi:\n\n\
              `@ntl Gọi open_relay với code {code}`\n\n\
              Mã dùng một lần, trong 25 phút. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
         );

@@ -3,7 +3,7 @@ name: sua-loi
 description: Tái hiện, tìm nguyên nhân gốc rồi sửa lỗi bằng bản vá nhỏ có test chứng minh
 metadata:
   ntl/version: "1.0.0"
-  ntl/triggers: "sửa lỗi, fix lỗi, fix bug, sửa bug, bị lỗi, chạy lỗi, báo lỗi, tìm lỗi, lỗi khi, test đỏ, test fail, debug lỗi, bị crash, bị sai, tính sai, không chạy được"
+  ntl/triggers: "sửa lỗi, đang đỏ, còn đỏ, bị đỏ, tới khi xanh, test xanh, tìm nguyên nhân, mọi nguyên nhân, từng nguyên nhân, fix lỗi, fix bug, sửa bug, bị lỗi, chạy lỗi, báo lỗi, tìm lỗi, lỗi khi, test đỏ, test fail, debug lỗi, bị crash, bị sai, tính sai, không chạy được"
   ntl/needs: "read, patch, test"
 ---
 # Sửa lỗi

@@ -416,19 +416,23 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
     Ok(link)
 }
 
-/// A fresh code for opening the card. The previous one stops working.
+/// The code for opening the card: the one that waits already, or a new one.
 /// `window`: ntl is to open a window with the pairing line in it.
 pub fn new_code(paths: &Paths, link_id: &str, window: bool) -> Res<String> {
     let secret = random_hex(12)?;
     let code = format!("{link_id}.{secret}");
     update(paths, link_id, |link| {
+        // The site keeps an unsent line and shows it instead of a newer one, so an offer stays the same while it lasts.
+        if let Some(code) = link.invite().map(str::to_string) {
+            link.invite_window |= window;
+            return Ok((true, code));
+        }
         link.code_sha256 = sha256(secret.as_bytes());
         link.code_at = Some(now());
         link.invite = Some(code.clone());
         link.invite_window = window;
-        Ok((true, ()))
-    })?;
-    Ok(code)
+        Ok((true, code))
+    })
 }
 
 fn host_lock(paths: &Paths, link_id: &str) -> PathBuf {

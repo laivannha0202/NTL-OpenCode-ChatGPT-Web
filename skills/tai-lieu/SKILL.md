@@ -3,7 +3,7 @@ name: tai-lieu
 description: Viết hoặc cập nhật README, hướng dẫn và chú thích đúng với mã
 metadata:
   ntl/version: "1.0.0"
-  ntl/triggers: "tài liệu, viết tài liệu, cập nhật readme, viết readme, sửa readme, viết hướng dẫn, hướng dẫn cài đặt, ghi changelog, doc comment, viết documentation, chú thích mã"
+  ntl/triggers: "viết tài liệu, sửa tài liệu, cập nhật readme, viết readme, sửa readme, viết hướng dẫn, hướng dẫn cài đặt, ghi changelog, doc comment, viết documentation, chú thích mã"
   ntl/needs: "read, patch"
 ---
 # Tài liệu
