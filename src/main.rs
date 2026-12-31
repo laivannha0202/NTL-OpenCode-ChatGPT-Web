@@ -459,7 +459,8 @@ fn rpc(paths: &Paths) -> Value {
                     };
                     modes::select(paths, session, mode)?;
                 }
-                return Ok(modes::report(paths, session, project.as_ref().ok()));
+                // The home screen has no session, so nothing there is "this session's".
+                return Ok(modes::report(paths, Some(&call.session_id), project.as_ref().ok()));
             }
             _ => {}
         }

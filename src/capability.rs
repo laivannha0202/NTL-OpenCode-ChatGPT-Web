@@ -178,13 +178,9 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool, run: Option<&str
             .into(),
     );
     for mode in [WebMode::Auto, WebMode::Think] {
-        let proof = relay::proof(paths, mode);
-        let (result, detail) = match (proof.answered_at, relay::verified(paths, mode)) {
-            (None, _) => {
-                ("UNKNOWN", format!("MODE_UNVERIFIED: chưa có lượt thật nào. Thử: ntl open --web --trial {}", mode.name()))
-            }
-            (Some(_), false) => ("UNKNOWN", "MODE_UNVERIFIED: đã có lượt thật, chưa xác nhận đúng chế độ. Xem: ntl modes".into()),
-            (Some(_), true) => ("OBSERVED", "lượt thật đã đi và về, chế độ do bạn xác nhận".into()),
+        let (result, detail) = match relay::missing(paths, mode) {
+            Some(why) => ("UNKNOWN", format!("MODE_UNVERIFIED: {why}. Xem: ntl modes")),
+            None => ("OBSERVED", "MODE_USER_CONFIRMED: lượt thật đã đi và về, chế độ do bạn xác nhận".into()),
         };
         add(&format!("E.web_{}", mode.name()), result, detail);
     }

@@ -24,6 +24,7 @@ impl NtlError {
             "STALE" | "ID_REUSE" | "BUSY" | "CONFLICT" | "RECOVERY" | "STATE" | "SESSION" => 4,
             "TEST_FAILED" => 5,
             "BLOCKED"
+            | "BLOCKED_PERMISSION"
             | "NO_SANDBOX"
             | "NO_GIT"
             | "EXPIRED"

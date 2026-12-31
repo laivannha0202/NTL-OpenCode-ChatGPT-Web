@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PROVIDER: &str = "ntl-web";
@@ -34,6 +34,8 @@ struct Host {
     modes: Vec<WebMode>,
     /// `opencode run` prints nothing before the end, so the user could not see how to open the card.
     batch: bool,
+    /// Turns someone here waits for. They end with OpenCode.
+    waiting: Mutex<Vec<(Link, Turn, Project)>>,
 }
 
 /// The provider entry for OpenCode's configuration. `address` is filled in by `run`.
@@ -42,9 +44,11 @@ pub fn provider(modes: &[(WebMode, bool)]) -> Value {
         .iter()
         .map(|(mode, verified)| {
             let name = if *mode == WebMode::Auto { "GPT Web Free Auto" } else { "GPT Web Free Think" };
-            let name = if *verified { name.to_string() } else { format!("{name} [THỬ, MODE_UNVERIFIED]") };
+            // ntl cannot see the site's mode, so the best this name can say is who vouched for it.
+            let name = format!("{name} [{}]", if *verified { "MODE_USER_CONFIRMED" } else { "THỬ, MODE_UNVERIFIED" });
             // Only the newest message is sent; ChatGPT keeps the chat. A large limit stops OpenCode from compacting.
-            (mode.name().into(), json!({"name": name, "limit": {"context": 1_000_000, "output": 64_000}}))
+            // Without `variants` OpenCode offers low, medium and high, which would look like a switch for Think.
+            (mode.name().into(), json!({"name": name, "variants": [], "limit": {"context": 1_000_000, "output": 64_000}}))
         })
         .collect();
     json!({PROVIDER: {"name": "ChatGPT Web qua ntl", "package": "@opencode/ai/providers/openai-compatible",
@@ -70,15 +74,21 @@ pub fn run(paths: Paths, root: &Path, command: &[String]) -> Res<u8> {
     provider["settings"]["apiKey"] = json!(token);
     let Some((program, args)) = command.split_first() else { return err("CONFIG", "thiếu lệnh opencode") };
     let batch = args.first().is_some_and(|a| a == "run");
-    let host = Arc::new(Host { paths, root: root.to_path_buf(), token, port, modes, batch });
+    let host = Arc::new(Host { paths, root: root.to_path_buf(), token, port, modes, batch, waiting: Mutex::default() });
+    let shared = host.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let host = host.clone();
+            let host = shared.clone();
             std::thread::spawn(move || host.serve(stream));
         }
     });
     let status =
         Command::new(program).args(args).env("OPENCODE_CONFIG_CONTENT", config.to_string()).status().map_err(io("opencode"))?;
+    // Leaving OpenCode in the middle of a turn cancels it like Esc does.
+    let left = std::mem::take(&mut *host.waiting.lock().expect("no panic while held"));
+    for (link, turn, project) in left {
+        host.stop(&link, &turn, project);
+    }
     use std::os::unix::process::ExitStatusExt;
     Ok(status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1) as u8)
 }
@@ -229,7 +239,7 @@ impl Host {
         }
         check_attachments(&text)?;
         let project = Project::find(&self.paths, &self.root)?;
-        let mut link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
+        let link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
         if self.batch && !link.card_alive() {
             return Err(refuse(
                 "400 Bad Request",
@@ -238,23 +248,54 @@ impl Host {
         }
         let history = json!([request.model, messages.iter().filter(|m| m["role"] != "system").collect::<Vec<_>>()]);
         let key = sha256(history.to_string().as_bytes());
+        let hold = relay::hold(&self.paths, &link.link_id)?;
         let turn = match relay::existing(&link, &key) {
             Some(turn) => turn,
-            None if relay::busy(&link) => {
-                return Err(refuse("400 Bad Request", "phiên này còn một lượt đang chờ ChatGPT. Bấm Esc để hủy nó trước"));
+            None => {
+                if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
+                    if hold.is_none() {
+                        return Err(refuse(
+                            "400 Bad Request",
+                            "phiên này còn một lượt đang chờ ChatGPT. Bấm Esc để hủy nó trước",
+                        ));
+                    }
+                    // Its OpenCode died without saying so.
+                    self.stop(&link, old, project.clone());
+                }
+                self.start(&link, &key, project.clone(), &text)?
             }
-            None => self.start(&link, &key, project.clone(), &text)?,
         };
+        self.waiting.lock().expect("no panic while held").push((link.clone(), turn.clone(), project.clone()));
+        let done = self.wait(stream, request, link, &turn, project);
+        self.waiting.lock().expect("no panic while held").retain(|(_, t, _)| t.id != turn.id);
+        drop(hold);
+        done
+    }
+
+    /// Shows what becomes of the turn until it ends one way or another.
+    fn wait(
+        &self,
+        stream: &mut TcpStream,
+        request: &Request,
+        mut link: Link,
+        turn: &Turn,
+        project: Project,
+    ) -> Result<(), Refusal> {
+        let code = if link.card_alive() { None } else { Some(relay::new_code(&self.paths, &link.link_id)?) };
         let mut reply = Reply::start(stream, &request.model);
-        if !link.card_alive() {
-            let code = relay::new_code(&self.paths, &link.link_id)?;
+        if let Some(code) = code {
             reply.note(&starter(&link, &code));
+        } else if relay::load(&self.paths, &link.link_id).is_some_and(|l| l.chat_may_be_busy()) {
+            reply.note(
+                "QUEUED. Lượt trước đã hủy trên máy (LOCAL_CANCELLED). ChatGPT có thể vẫn đang trả lời nó \
+                 (REMOTE_CANCEL_UNKNOWN). Bấm Dừng trên web nếu cần, rồi bấm nút trong thẻ NTL. Yêu cầu này sẽ được gửi sau đó.",
+            );
         }
-        let mut asked_click = false;
+        let mut told = None;
         let mut quiet = Instant::now();
         loop {
             let Some(current) = relay::load(&self.paths, &link.link_id) else {
-                self.stop(&link, &turn, project);
+                self.stop(&link, turn, project);
                 reply.note("Tài khoản đã đổi trong lúc chờ, lượt này bị hủy.");
                 break;
             };
@@ -270,17 +311,22 @@ impl Host {
                     reply.note("Lượt này đã bị hủy.");
                     break;
                 }
-                Some((TurnState::NeedsClick, _)) if !asked_click => {
-                    asked_click = true;
-                    reply.note("ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ NTL ở cửa sổ trình duyệt.");
+                Some((state @ (TurnState::NeedsClick | TurnState::DeliveryUnknown), _)) if told != Some(state) => {
+                    told = Some(state);
+                    reply.note(if state == TurnState::NeedsClick {
+                        "USER_ACTION_REQUIRED: ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ NTL ở cửa sổ trình duyệt."
+                    } else {
+                        "DELIVERY_UNKNOWN: không rõ đoạn chat đã nhận yêu cầu chưa, nên ntl không gửi lại. Xem đoạn chat: nếu yêu cầu \
+                         đã có ở đó thì cứ chờ. Nếu không, bấm Esc rồi gõ lại."
+                    });
                 }
                 _ => {}
             }
             if now() >= turn.deadline {
-                self.stop(&link, &turn, project);
+                self.stop(&link, turn, project);
                 reply.note(
                     "Hết thời gian chờ, lượt đã bị hủy và sẽ không tự gửi lại. Xem cửa sổ ChatGPT: nếu trang báo hết hạn mức \
-                     thì đây là LIMIT_REACHED. ntl không đọc được trang và không tự đổi chế độ.",
+                     thì đây là LIMIT_REACHED. ntl không đọc được trang nên chỉ ghi UNKNOWN, và không tự đổi chế độ.",
                 );
                 break;
             }
@@ -290,7 +336,7 @@ impl Host {
             }
             if reply.gone() {
                 // Esc in OpenCode closes the connection.
-                self.stop(&link, &turn, project);
+                self.stop(&link, turn, project);
                 return Ok(());
             }
             std::thread::sleep(TICK);
@@ -430,7 +476,8 @@ mod tests {
         let paths =
             Paths { config: at("c"), state: at("s"), cache: at("h"), data: at("d"), opencode: dir.join("o"), home: dir.clone() };
         paths.ensure().unwrap();
-        let host = Host { paths, root: dir.clone(), token: "right".into(), port, modes: vec![WebMode::Auto], batch: false };
+        let (modes, waiting) = (vec![WebMode::Auto], Mutex::default());
+        let host = Host { paths, root: dir.clone(), token: "right".into(), port, modes, batch: false, waiting };
         let server = std::thread::spawn(move || host.serve(listener.accept().unwrap().0));
         let body = body.to_string();
         let head = format!(

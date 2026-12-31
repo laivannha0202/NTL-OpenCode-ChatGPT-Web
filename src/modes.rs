@@ -3,12 +3,13 @@
 use crate::config::{Paths, Project, WebMode};
 use crate::evidence;
 use crate::relay;
-use crate::util::{Res, atomic_write, err, now};
+use crate::util::{Res, atomic_write, err, io, now};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 
 /// The site changes what an account may use, so an old observation counts as no observation.
 const OBSERVATION_TTL: u64 = 24 * 3600;
@@ -47,21 +48,31 @@ pub fn selected(paths: &Paths, session: &str) -> Option<WebMode> {
     load(paths).selected.get(session).map(|(mode, _)| *mode)
 }
 
-pub fn select(paths: &Paths, session: &str, mode: WebMode) -> Res<()> {
-    check(paths, mode)?;
+/// Two sessions may choose at the same moment, so nobody writes from an old copy.
+fn change(paths: &Paths, change: impl FnOnce(&mut Modes)) -> Res<()> {
+    let path = paths.state.join("locks/modes.lock");
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(io(path.display()))?;
+    lock.lock().map_err(io(path.display()))?;
     let mut all = load(paths);
-    all.selected.insert(session.to_string(), (mode, now()));
-    while all.selected.len() > MAX_SESSIONS {
-        let oldest = all.selected.iter().min_by_key(|(_, (_, at))| *at).map(|(s, _)| s.clone()).expect("not empty");
-        all.selected.remove(&oldest);
-    }
+    change(&mut all);
     save(paths, &all)
 }
 
+pub fn select(paths: &Paths, session: &str, mode: WebMode) -> Res<()> {
+    check(paths, mode)?;
+    change(paths, |all| {
+        all.selected.insert(session.to_string(), (mode, now()));
+        while all.selected.len() > MAX_SESSIONS {
+            let oldest = all.selected.iter().min_by_key(|(_, (_, at))| *at).map(|(s, _)| s.clone()).expect("not empty");
+            all.selected.remove(&oldest);
+        }
+    })
+}
+
 pub fn observe(paths: &Paths, mode: WebMode, available: bool) -> Res<()> {
-    let mut all = load(paths);
-    all.observed.insert(mode, (available, now()));
-    save(paths, &all)
+    change(paths, |all| {
+        all.observed.insert(mode, (available, now()));
+    })
 }
 
 fn seen(modes: &Modes, mode: WebMode) -> Option<(bool, u64)> {
@@ -85,7 +96,7 @@ pub fn check(paths: &Paths, mode: WebMode) -> Res<()> {
 /// The three things "GPT Web Free" in `/models` would need, each with its own state. One never stands in for another.
 fn dimensions(paths: &Paths, project: Option<&Project>) -> Value {
     let proofs = [WebMode::Auto, WebMode::Think].map(|m| relay::proof(paths, m));
-    let answered = proofs.iter().filter_map(|p| p.answered_at).max();
+    let answered = proofs.iter().filter_map(|p| p.last.as_ref()).map(|r| r.answered_at).max();
     let run = project.and_then(|p| evidence::select(paths, &p.workspace_id, None).ok().flatten()).unwrap_or_default();
     let state = match (run["state"].as_str(), run["origin"].as_str()) {
         (Some("ATTESTED" | "COMPLETE"), Some("mock")) => "MOCK",
@@ -114,16 +125,22 @@ pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -
         .map(|&mode| {
             let observed = seen(&all, mode);
             let proof = relay::proof(paths, mode);
-            let (missing, next) = match (proof.answered_at, proof.seen) {
-                (None, _) => ("chưa có lượt thật nào đi và về", format!("ntl open --web --trial {}", mode.name())),
-                (Some(_), None) => ("bạn chưa xác nhận chế độ đã thấy", format!("ntl modes --trial {0} --saw auto|think", mode.name())),
-                (Some(_), Some(saw)) if saw != mode => ("lượt thử đã chạy ở chế độ khác", format!("ntl open --web --trial {}", mode.name())),
-                _ => ("", "ntl open --web".into()),
+            let missing = relay::missing(paths, mode);
+            let next = match missing {
+                None => "ntl open --web".into(),
+                Some(_) if proof.last.is_some() && proof.confirmed.is_none() => {
+                    format!("ntl modes --trial {} --saw auto|think", mode.name())
+                }
+                Some(_) => format!("ntl open --web --trial {}", mode.name()),
             };
+            let seen = proof.confirmed.as_ref();
             json!({
-                "mode": mode, "selected": chosen == Some(mode), "in_models": relay::verified(paths, mode),
-                "real_answer_at": proof.answered_at, "mode_seen": proof.seen, "mode_seen_at": proof.seen_at,
-                "mode_seen_by": if proof.seen.is_some() { "user_observed" } else { "none" },
+                "mode": mode, "selected": chosen == Some(mode), "in_models": missing.is_none(),
+                "real_answer_at": proof.last.as_ref().map(|r| r.answered_at),
+                "mode_seen": seen.map(|c| c.seen), "mode_seen_at": seen.map(|c| c.at),
+                "mode_evidence": if missing.is_none() { "MODE_USER_CONFIRMED" } else { "MODE_UNVERIFIED" },
+                "mode_expires_at": seen.map(|c| c.at + relay::CONFIRMED_TTL_S),
+                "mode_seen_by": if seen.is_some() { "user_observed" } else { "none" },
                 "real_task_done_at": proof.task_done_at, "missing": missing, "next": next,
                 "manual": match observed { Some((false, _)) => "MODE_UNAVAILABLE", _ => "AVAILABLE" },
                 "account_access": match observed { Some((true, _)) => "available", Some((false, _)) => "unavailable", None => "unknown" },
@@ -134,9 +151,10 @@ pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -
         .collect();
     json!({
         "modes": modes, "dimensions": dimensions(paths, project),
-        "relay": session.map(|s| relay::describe(paths, s)),
-        "reason": "/models chỉ có một chế độ sau khi một lượt thật từ OpenCode đi và về, và bạn xác nhận chế độ đã thấy. ntl không chọn \
-                   hay đọc được chế độ trên chatgpt.com, nên bạn tự chọn trong đoạn chat",
+        "relay": relay::describe(paths, session),
+        "reason": "/models chỉ có một chế độ sau khi một lượt thật từ OpenCode đi và về, và bạn xác nhận chế độ đã thấy ở đúng lượt đó, \
+                   trong 7 ngày. ntl không chọn hay đọc được chế độ trên chatgpt.com. Chọn trong /models chỉ đưa yêu cầu tới đoạn chat \
+                   đã nối cho chế độ đó, còn chế độ thật do bạn chọn trong đoạn chat",
         "checked": CHECKED, "sources": SOURCES,
     })
 }

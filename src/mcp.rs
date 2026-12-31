@@ -5,9 +5,9 @@ use crate::context;
 use crate::evidence::{self, Asked, Connection};
 use crate::patch::{Change, Root};
 use crate::policy;
-use crate::relay;
+use crate::relay::{self, Caller, Link};
 use crate::session::{Status, Store, Task};
-use crate::util::{NtlError, Res, clip, err, io, now, random_hex};
+use crate::util::{NtlError, Res, clip, err, io, now, random_hex, sha256};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation, JsonObject, ListResourcesResult,
     ListToolsResult, MetaObject, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
@@ -23,7 +23,8 @@ use std::sync::{Arc, Mutex};
 const MAX_ARGS: usize = 768 * 1024;
 const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 48 * 1024;
-const CARD_URI: &str = "ui://ntl/relay-1.html";
+/// ChatGPT may keep a resource by its address, so a card with another protocol gets another one.
+const CARD_URI: &str = "ui://ntl/relay-2.html";
 const CARD_TYPE: &str = "text/html;profile=mcp-app";
 const CARD: &str = include_str!("relay.html");
 
@@ -32,7 +33,7 @@ struct Server {
     paths: Arc<Paths>,
     /// `None` serves whichever project the caller's token belongs to, as long as a relay link exists for it.
     workspace_id: Option<String>,
-    /// Projects whose task was served here. A server that only answered a health check must not pause anyone's task.
+    /// Tasks served here, each with its project. This server's end must not pause a task another server works on.
     used: Arc<Mutex<BTreeMap<String, Project>>>,
     connection: Arc<Connection>,
 }
@@ -117,7 +118,7 @@ struct RelayNext {
 struct RelaySent {
     card: String,
     turn_id: String,
-    accepted: bool,
+    outcome: relay::Outcome,
 }
 
 #[derive(Deserialize)]
@@ -246,10 +247,11 @@ fn tools(web: bool) -> Vec<Tool> {
                 .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
             tool(
                 "relay_sent",
-                "For the ntl card only. Reports whether the chat accepted a request.",
+                "For the ntl card only. Reports what the chat did with a request.",
                 false,
-                &["card", "turn_id", "accepted"],
-                json!({"card": card, "turn_id": s("From relay_next"), "accepted": {"type": "boolean"}}),
+                &["card", "turn_id", "outcome"],
+                json!({"card": card, "turn_id": s("From relay_next"),
+                    "outcome": {"type": "string", "enum": ["accepted", "refused", "unknown", "clicked", "stopped"]}}),
             )
             .with_meta(meta(json!({"ui": {"visibility": ["app"]}}))),
         ]);
@@ -276,25 +278,39 @@ impl Server {
         }
     }
 
+    /// Ends a turn whose OpenCode is gone, together with its task. Returns whether it did.
+    fn drop_orphan(&self, link: &Link) -> Res<bool> {
+        let Some(turn) = relay::orphan(&self.paths, link) else { return Ok(false) };
+        relay::cancel(&self.paths, &link.link_id, &turn.id)?;
+        let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
+        store.cancel(Some(&turn.task_id), Some(&link.session))?;
+        Ok(true)
+    }
+
     /// Tools that carry a relay code instead of a task token.
-    fn relay(&self, name: &str, value: Value, abort: &dyn Fn() -> bool) -> Res<Value> {
-        let mock = self.connection.mock;
+    fn relay(&self, name: &str, value: Value, caller: &Caller, abort: &dyn Fn() -> bool) -> Res<Value> {
         match name {
             "open_relay" => {
-                let (link, card) = relay::open(&self.paths, &args::<OpenRelay>(value)?.code, mock)?;
+                let (link, card) = relay::open(&self.paths, &args::<OpenRelay>(value)?.code, caller)?;
                 let project = Project::load_id(&self.paths, &link.workspace_id)?;
                 let name = project.root.file_name().map(|n| n.to_string_lossy().into_owned());
                 Ok(json!({"open": true, "project": name, "mode": link.mode, "card": card,
                     "next": "The card posts the user's requests here by itself. Reply with one short sentence and stop."}))
             }
-            "relay_next" => relay::next(&self.paths, &args::<RelayNext>(value)?.card, abort),
+            "relay_next" => {
+                let card = args::<RelayNext>(value)?.card;
+                if let Some(link) = relay::of_token(&self.paths, &card) {
+                    self.drop_orphan(&link)?;
+                }
+                relay::next(&self.paths, &card, abort)
+            }
             "relay_sent" => {
                 let a: RelaySent = args(value)?;
-                relay::sent(&self.paths, &a.card, &a.turn_id, a.accepted)
+                relay::sent(&self.paths, &a.card, &a.turn_id, a.outcome)
             }
             _ => {
                 let a: SubmitReply = args(value)?;
-                relay::reply(&self.paths, &a.turn_token, &a.text, mock, |link, task_id| {
+                relay::reply(&self.paths, &a.turn_token, &a.text, caller, |link, task_id| {
                     let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
                     Ok(store.end_web_turn(task_id)? == Status::Done)
                 })
@@ -303,22 +319,32 @@ impl Server {
     }
 
     /// Runs the call, then records which tool answered what, without arguments or file text.
-    fn dispatch(&self, name: &str, value: Value, client: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
+    fn dispatch(&self, name: &str, value: Value, client: &str, caller: &Caller, abort: &dyn Fn() -> bool) -> Res<Value> {
         if value.to_string().len() > MAX_ARGS {
             return err("LIMIT", "tham số quá lớn");
         }
         if self.workspace_id.is_none() && matches!(name, "open_relay" | "relay_next" | "relay_sent" | "submit_reply") {
-            return self.relay(name, value, abort);
+            return self.relay(name, value, caller, abort);
         }
         let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id.to_string());
+        let link = task.as_ref().filter(|_| self.workspace_id.is_none()).and_then(|id| relay::of_task(&self.paths, id));
+        if let Some(link) = &link
+            && self.drop_orphan(link)?
+        {
+            return err("STALE", "phiên OpenCode của lượt này đã đóng. Dừng lại, không gọi thêm tool");
+        }
         let path = value["path"].as_str().map(|p| clip(p, 200));
         let asked = Asked::of(name, &value);
         let result = self.run(name, value, client, abort);
         let denied = result.as_ref().is_err_and(|e| e.code == "UNAUTHORIZED");
         if let Some(id) = task.filter(|_| !denied) {
+            // Read again: a project that lost its trust during the call gives nothing back.
             let store = Store { paths: &self.paths, project: self.project(Some(&id))? };
             if store.load(&id).is_ok() {
-                self.used.lock().expect("no panic while held").insert(store.project.workspace_id.clone(), store.project.clone());
+                if let Some(link) = &link {
+                    relay::started(&self.paths, link)?;
+                }
+                self.used.lock().expect("no panic while held").insert(id.clone(), store.project.clone());
                 let code = result.as_ref().map_or_else(|e| e.code, |_| "OK");
                 store.log(
                     &id,
@@ -525,13 +551,16 @@ impl ServerHandler for Server {
     ) -> Result<CallToolResponse, ErrorData> {
         let server = self.clone();
         let client = context.peer.peer_info().map_or_else(String::new, |i| clip(&i.client_info.name, 64));
+        let said = |key: &str| context.meta.get(key).and_then(Value::as_str).map(|id| sha256(id.as_bytes()));
+        let caller = Caller { mock: self.connection.mock, conversation: said("openai/session"), subject: said("openai/subject") };
         let value = Value::Object(request.arguments.unwrap_or_default());
         // Tests block for minutes; keep the protocol loop free to answer pings and cancellations meanwhile.
         // rmcp cancels `ct` on notifications/cancelled and after the client disconnects.
         let ct = context.ct.clone();
-        let result = tokio::task::spawn_blocking(move || server.dispatch(&request.name, value, &client, &|| ct.is_cancelled()))
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("tool task: {e}"), None))?;
+        let result =
+            tokio::task::spawn_blocking(move || server.dispatch(&request.name, value, &client, &caller, &|| ct.is_cancelled()))
+                .await
+                .map_err(|e| ErrorData::internal_error(format!("tool task: {e}"), None))?;
         Ok(match result {
             Ok(mut value) => {
                 // The card's secret goes where only the card can read it, never into the model's view.
@@ -562,8 +591,8 @@ pub fn serve(paths: Paths, project: Option<Project>, mock: bool) -> Res<()> {
     // Waits for a tool call already in progress, so its result is recorded before we mark the pause.
     drop(runtime);
     // The project as it was served: it may have lost its trust since, and its task still has to be paused.
-    for project in used.lock().expect("no panic while held").values() {
-        Store { paths: &paths, project: project.clone() }.disconnected()?;
+    for (task_id, project) in used.lock().expect("no panic while held").iter() {
+        Store { paths: &paths, project: project.clone() }.disconnected(task_id)?;
     }
     outcome.map(|_| ()).or_else(|e| err("MCP", policy::redact(&e)))
 }

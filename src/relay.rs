@@ -2,18 +2,18 @@
 //!
 //! The chat shows an ntl card (an MCP App). The card asks for the next request, posts it with `ui/message`, and
 //! ChatGPT hands its answer back by calling `submit_reply`. Two processes meet in one file: `ntl web-host` beside
-//! OpenCode and `ntl mcp serve --web` behind the tunnel. A request leaves this file once and is gone from it, so no
-//! crash, reload or second card can post it twice.
+//! OpenCode and `ntl mcp serve --web` behind the tunnel. A card gets a request once. Only a request the chat refused is
+//! handed out again, and then only for the user's own click, so no crash, reload or second card can post it twice.
 use crate::config::{Paths, WebMode};
 use crate::evidence;
 use crate::policy;
-use crate::util::{Res, atomic_write, clip, err, io, now, private_dir, random_hex, sha256};
+use crate::util::{NtlError, Res, atomic_write, clip, err, io, now, now_ms, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// tunnel-client passes one request at a time to a stdio server, so a waiting card holds up every other tool. Short
@@ -25,20 +25,41 @@ const CARD_SILENT_S: u64 = 90;
 pub const TURN_TTL_S: u64 = 1500;
 const MAX_ANSWER: usize = 256 * 1024;
 const KEPT_LINKS: usize = 100;
+/// How long after a turn the user may still say which mode it ran in.
+const ATTEST_S: u64 = 1800;
+/// How long that word keeps a model in `/models`. The site may change what an account gets, so it does not last.
+pub const CONFIRMED_TTL_S: u64 = 7 * 24 * 3600;
+/// Small steps of the system clock are normal. A record from further ahead means the clock went back.
+const SKEW: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TurnState {
     /// Waiting for the card.
     Queued,
-    /// Handed to the card. Whether ChatGPT got it is unknown until the card says so.
+    /// Handed to the card, which has not said yet what the chat did with it.
     Delivered,
-    /// ChatGPT accepted the message.
+    /// The chat took the message. That is not an answer, and not even a start.
     Sent,
-    /// ChatGPT refused an automatic message; the card shows a button for the user.
+    /// ChatGPT called a tool with this turn's task token, so it is working on the message.
+    Started,
+    /// The chat refused an automatic message; the card shows a button for the user.
     NeedsClick,
+    /// The card lost track before the chat said anything. Never posted again.
+    DeliveryUnknown,
     Answered,
     Cancelled,
+}
+
+impl TurnState {
+    fn open(self) -> bool {
+        !matches!(self, Self::Answered | Self::Cancelled)
+    }
+
+    /// ChatGPT may be writing because of this turn.
+    fn maybe_running(self) -> bool {
+        matches!(self, Self::Delivered | Self::Sent | Self::Started | Self::DeliveryUnknown)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,13 +68,30 @@ pub struct Turn {
     /// Identifies the request, so OpenCode repeating it after a dropped connection joins the same turn.
     key: String,
     pub state: TurnState,
-    /// Taken out when the card fetches it.
+    /// Dropped as soon as the chat took it or nobody can tell.
     text: Option<String>,
     token_sha256: String,
     pub task_id: String,
     pub deadline: u64,
     pub answer: Option<String>,
     answer_sha256: Option<String>,
+    /// Each state and when it began, in milliseconds.
+    #[serde(default)]
+    trail: Vec<(TurnState, u64)>,
+}
+
+impl Turn {
+    fn open(&self) -> bool {
+        self.state.open() && now() < self.deadline
+    }
+
+    fn enter(&mut self, state: TurnState) {
+        self.state = state;
+        self.trail.push((state, now_ms()));
+        if !matches!(state, TurnState::Queued | TurnState::Delivered | TurnState::NeedsClick) {
+            self.text = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +99,17 @@ struct Card {
     secret_sha256: String,
     mock: bool,
     seen_at: u64,
+    #[serde(default)]
+    conversation: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+}
+
+/// A turn cancelled here while ChatGPT may still be writing. Nobody can stop ChatGPT from outside.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Stopping {
+    turn_id: String,
+    token_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,12 +125,54 @@ pub struct Link {
     code_sha256: String,
     card: Option<Card>,
     pub turn: Option<Turn>,
+    /// While set, the chat may be busy and gets nothing new.
+    #[serde(default)]
+    stopping: Option<Stopping>,
 }
 
 impl Link {
     pub fn card_alive(&self) -> bool {
         self.card.as_ref().is_some_and(|c| now() < c.seen_at + CARD_SILENT_S)
     }
+
+    pub fn chat_may_be_busy(&self) -> bool {
+        self.stopping.is_some()
+    }
+
+    fn holds(&self, card_sha256: &str) -> bool {
+        self.card.as_ref().is_some_and(|c| c.secret_sha256 == card_sha256)
+    }
+}
+
+/// Who called a tool. ChatGPT documents `openai/session` as an anonymous id of the conversation and `openai/subject` as
+/// one of the user. Kept as hashes, and only compared; their absence decides nothing.
+#[derive(Debug, Default, Clone)]
+pub struct Caller {
+    pub mock: bool,
+    pub conversation: Option<String>,
+    pub subject: Option<String>,
+}
+
+/// Everything one real turn was tied to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Round {
+    turn_id: String,
+    link_id: String,
+    workspace_id: String,
+    session: String,
+    task_id: String,
+    card: String,
+    conversation: Option<String>,
+    subject: Option<String>,
+    pub answered_at: u64,
+}
+
+/// The user's word about the mode of exactly one round.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Confirmed {
+    round: Round,
+    pub seen: WebMode,
+    pub at: u64,
 }
 
 /// What has really happened with one mode on this account.
@@ -89,12 +180,28 @@ impl Link {
 pub struct Proof {
     account_epoch: String,
     /// The last turn that came from OpenCode and whose answer ChatGPT returned.
-    pub answered_at: Option<u64>,
-    /// The mode the user saw for that turn.
-    pub seen: Option<WebMode>,
-    pub seen_at: Option<u64>,
+    pub last: Option<Round>,
+    /// Stays with the round it was given for; a later round neither uses nor renews it.
+    pub confirmed: Option<Confirmed>,
     /// A task whose patch and green test came through the same way.
     pub task_done_at: Option<u64>,
+}
+
+impl Proof {
+    /// Why this mode may not be offered right now, if it may not.
+    fn why_not(&self, mode: WebMode, now: u64) -> Option<&'static str> {
+        if self.last.is_none() {
+            return Some("chưa có lượt thật nào đi và về");
+        }
+        let Some(c) = &self.confirmed else { return Some("bạn chưa xác nhận chế độ đã thấy") };
+        if c.seen != mode {
+            return Some("lượt thử đã chạy ở chế độ khác");
+        }
+        if c.at > now + SKEW || c.round.answered_at > c.at + SKEW {
+            return Some("đồng hồ máy đã lùi, không xác định được thời hạn");
+        }
+        (now >= c.at + CONFIRMED_TTL_S).then_some("lời xác nhận chế độ đã quá 7 ngày")
+    }
 }
 
 fn links_dir(paths: &Paths) -> PathBuf {
@@ -107,6 +214,10 @@ fn dir(paths: &Paths, id: &str) -> PathBuf {
 
 fn valid_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn open_lock(path: &Path) -> Res<File> {
+    OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path).map_err(io(path.display()))
 }
 
 pub fn load(paths: &Paths, id: &str) -> Option<Link> {
@@ -126,7 +237,7 @@ fn update<T>(paths: &Paths, id: &str, change: impl FnOnce(&mut Link) -> Res<(boo
         return gone();
     }
     let path = dir(paths, id).join("lock");
-    let lock = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(io(path.display()))?;
+    let lock = open_lock(&path)?;
     lock.lock().map_err(io(path.display()))?;
     let Some(mut link) = load(paths, id) else { return gone() };
     let (changed, out) = change(&mut link)?;
@@ -153,6 +264,8 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         return Ok(links.swap_remove(at));
     }
     links.sort_by_key(|l| l.created_at);
+    // A chat with a turn in flight is never the one to forget.
+    links.retain(|l| !busy(l));
     for old in links.iter().take(links.len().saturating_sub(KEPT_LINKS - 1)) {
         let _ = fs::remove_dir_all(dir(paths, &old.link_id));
     }
@@ -167,6 +280,7 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         code_sha256: String::new(),
         card: None,
         turn: None,
+        stopping: None,
     };
     private_dir(&dir(paths, &link.link_id))?;
     save(paths, &link)?;
@@ -183,19 +297,58 @@ pub fn new_code(paths: &Paths, link_id: &str) -> Res<String> {
     Ok(format!("{link_id}.{secret}"))
 }
 
+fn host_lock(paths: &Paths, link_id: &str) -> PathBuf {
+    dir(paths, link_id).join("host.lock")
+}
+
+/// Held by the web-host that waits for this link's answer. The kernel drops it with the process, however it ends.
+/// `None` while another request holds it.
+pub fn hold(paths: &Paths, link_id: &str) -> Res<Option<File>> {
+    let lock = open_lock(&host_lock(paths, link_id))?;
+    Ok(lock.try_lock().is_ok().then_some(lock))
+}
+
+/// The open turn of a link whose OpenCode is gone. Nobody would read its answer.
+pub fn orphan(paths: &Paths, link: &Link) -> Option<Turn> {
+    let turn = link.turn.as_ref().filter(|t| t.state.open())?;
+    let lock = OpenOptions::new().write(true).open(host_lock(paths, &link.link_id)).ok()?;
+    lock.try_lock().is_ok().then(|| turn.clone())
+}
+
+/// The link a card's or a turn's token names. Says nothing about whether the token is right.
+pub fn of_token(paths: &Paths, token: &str) -> Option<Link> {
+    let id = token.split_once('.')?.0;
+    valid_id(id).then(|| load(paths, id)).flatten()
+}
+
+/// The link whose open turn works on this task.
+pub fn of_task(paths: &Paths, task_id: &str) -> Option<Link> {
+    all(paths).into_iter().find(|l| l.turn.as_ref().is_some_and(|t| t.task_id == task_id && t.state.open()))
+}
+
+/// ChatGPT used the turn's task token, which only the message carries.
+pub fn started(paths: &Paths, link: &Link) -> Res<()> {
+    let waiting = |t: &Turn| t.state.open() && !matches!(t.state, TurnState::Queued | TurnState::Started);
+    let Some(id) = link.turn.as_ref().filter(|t| waiting(t)).map(|t| &t.id) else { return Ok(()) };
+    update(paths, &link.link_id, |link| {
+        let turn = link.turn.as_mut().filter(|t| t.id == *id && waiting(t));
+        Ok((turn.map(|t| t.enter(TurnState::Started)).is_some(), ()))
+    })
+}
+
 /// Joins the turn this request already has, or tells the caller to build one.
 pub fn existing(link: &Link, key: &str) -> Option<Turn> {
     link.turn.clone().filter(|t| t.key == key && t.state != TurnState::Cancelled && now() < t.deadline)
 }
 
 pub fn busy(link: &Link) -> bool {
-    link.turn.as_ref().is_some_and(|t| !matches!(t.state, TurnState::Answered | TurnState::Cancelled) && now() < t.deadline)
+    link.turn.as_ref().is_some_and(Turn::open)
 }
 
 /// `text` receives the token ChatGPT must return with its answer.
 pub fn queue(paths: &Paths, link_id: &str, key: &str, task_id: &str, text: impl FnOnce(&str) -> String) -> Res<Turn> {
     let secret = random_hex(12)?;
-    let turn = Turn {
+    let mut turn = Turn {
         id: random_hex(6)?,
         key: key.into(),
         state: TurnState::Queued,
@@ -205,7 +358,9 @@ pub fn queue(paths: &Paths, link_id: &str, key: &str, task_id: &str, text: impl 
         deadline: now() + TURN_TTL_S,
         answer: None,
         answer_sha256: None,
+        trail: vec![],
     };
+    turn.enter(TurnState::Queued);
     update(paths, link_id, |link| {
         if busy(link) {
             return err("BUSY", "phiên này còn một lượt đang chờ ChatGPT");
@@ -215,14 +370,17 @@ pub fn queue(paths: &Paths, link_id: &str, key: &str, task_id: &str, text: impl 
     })
 }
 
-/// From here on neither the card nor ChatGPT can do anything with this turn.
+/// From here on neither the card nor ChatGPT can do anything with this turn. ChatGPT itself may go on writing, so the
+/// chat gets nothing new until it is known to be free.
 pub fn cancel(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
     update(paths, link_id, |link| {
-        let Some(turn) = link.turn.as_mut().filter(|t| t.id == turn_id && t.state != TurnState::Answered) else {
+        let Some(turn) = link.turn.as_mut().filter(|t| t.id == turn_id && t.state.open()) else {
             return Ok((false, false));
         };
-        turn.state = TurnState::Cancelled;
-        turn.text = None;
+        if turn.state.maybe_running() {
+            link.stopping = Some(Stopping { turn_id: turn.id.clone(), token_sha256: turn.token_sha256.clone() });
+        }
+        turn.enter(TurnState::Cancelled);
         Ok((true, true))
     })
 }
@@ -234,15 +392,34 @@ fn split(token: &str) -> Res<(&str, String)> {
     }
 }
 
+fn closed<T>() -> Res<T> {
+    err("CLOSED", "thẻ này đã được thay bằng thẻ khác")
+}
+
 /// ChatGPT opened the card. Returns the secret only the card gets; an older card of this link stops working.
-pub fn open(paths: &Paths, code: &str, mock: bool) -> Res<(Link, String)> {
+pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
     let (id, hash) = split(code)?;
+    // Two cards in one chat would post the requests of two sessions into it.
+    if let Some(chat) = &caller.conversation {
+        let taken = |l: &Link| l.link_id != id && l.card.as_ref().is_some_and(|c| c.conversation.as_ref() == Some(chat));
+        if all(paths).iter().any(|l| taken(l) && l.card_alive()) {
+            return err("BUSY", "đoạn chat này đã nối với một phiên hoặc chế độ khác. Mở một đoạn chat mới cho mã này");
+        }
+    }
     let secret = random_hex(16)?;
     let link = update(paths, id, |link| {
         if link.code_sha256 != hash {
             return err("UNAUTHORIZED", "mã mở thẻ đã cũ. Xem mã mới trong OpenCode");
         }
-        link.card = Some(Card { secret_sha256: sha256(secret.as_bytes()), mock, seen_at: now() });
+        link.card = Some(Card {
+            secret_sha256: sha256(secret.as_bytes()),
+            mock: caller.mock,
+            seen_at: now(),
+            conversation: caller.conversation.clone(),
+            subject: caller.subject.clone(),
+        });
+        // A chat that runs a new tool call has finished what it was writing.
+        link.stopping = None;
         Ok((true, link.clone()))
     })?;
     Ok((link, format!("{id}.{secret}")))
@@ -259,16 +436,27 @@ pub fn next(paths: &Paths, card: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
         if (first || waiting) && !abort() {
             first = false;
             let found = update(paths, id, |link| {
-                let Some(card) = link.card.as_mut().filter(|c| c.secret_sha256 == hash) else {
-                    return err("CLOSED", "thẻ này đã được thay bằng thẻ khác");
-                };
+                let Some(card) = link.card.as_mut().filter(|c| c.secret_sha256 == hash) else { return closed() };
                 card.seen_at = now();
-                let turn = link.turn.as_mut().filter(|t| t.state == TurnState::Queued && now() < t.deadline);
-                let found = turn.and_then(|t| {
-                    t.state = TurnState::Delivered;
-                    Some(json!({"turn_id": t.id, "text": t.text.take()?}))
-                });
-                Ok((true, found.or_else(|| busy(link).then(|| json!({"turn_id": null, "busy": true})))))
+                if let Some(old) = &link.stopping {
+                    return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
+                }
+                let Some(turn) = link.turn.as_mut().filter(|t| t.open()) else { return Ok((true, None)) };
+                let found = match turn.state {
+                    TurnState::Queued => {
+                        turn.enter(TurnState::Delivered);
+                        json!({"turn_id": turn.id, "text": turn.text})
+                    }
+                    TurnState::NeedsClick => json!({"turn_id": turn.id, "text": turn.text, "click": true}),
+                    state => {
+                        // A card that had this turn would report on it before asking again, so it was loaded anew.
+                        if state == TurnState::Delivered {
+                            turn.enter(TurnState::DeliveryUnknown);
+                        }
+                        json!({"turn_id": null, "busy": true})
+                    }
+                };
+                Ok((true, Some(found)))
             })?;
             if let Some(found) = found {
                 return Ok(found);
@@ -281,19 +469,45 @@ pub fn next(paths: &Paths, card: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
     }
 }
 
-/// What the host said when the card posted the message.
-pub fn sent(paths: &Paths, card: &str, turn_id: &str, accepted: bool) -> Res<Value> {
+/// What the card reports about a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The host answered `ui/message` without an error.
+    Accepted,
+    /// The host answered with an error, so nothing was posted.
+    Refused,
+    /// No answer from the host in time.
+    Unknown,
+    /// The user pressed the button; may the card post now?
+    Clicked,
+    /// The user says ChatGPT stopped writing the answer to a cancelled turn.
+    Stopped,
+}
+
+/// `open` tells the card whether this turn is still its business.
+pub fn sent(paths: &Paths, card: &str, turn_id: &str, outcome: Outcome) -> Res<Value> {
     let (id, hash) = split(card)?;
     update(paths, id, |link| {
-        if link.card.as_ref().is_none_or(|c| c.secret_sha256 != hash) {
-            return err("CLOSED", "thẻ này đã được thay bằng thẻ khác");
+        if !link.holds(&hash) {
+            return closed();
         }
-        let turn = link.turn.as_mut().filter(|t| t.id == turn_id);
-        let Some(turn) = turn.filter(|t| matches!(t.state, TurnState::Delivered | TurnState::NeedsClick)) else {
-            // Answered before the host confirmed, or cancelled meanwhile. The card must not post it any more.
-            return Ok((false, json!({"open": false})));
+        if outcome == Outcome::Stopped {
+            let ours = link.stopping.take_if(|s| s.turn_id == turn_id).is_some();
+            return Ok((ours, json!({"open": ours})));
+        }
+        use TurnState::*;
+        let Some(turn) = link.turn.as_mut().filter(|t| t.id == turn_id) else { return Ok((false, json!({"open": false}))) };
+        let state = match (outcome, turn.state) {
+            (Outcome::Accepted, Delivered | DeliveryUnknown) => Sent,
+            (Outcome::Refused, Delivered) => NeedsClick,
+            (Outcome::Unknown, Delivered) => DeliveryUnknown,
+            // One click, one post: a second button for the same turn finds it delivered.
+            (Outcome::Clicked, NeedsClick) => Delivered,
+            // Answered or cancelled meanwhile, or ChatGPT is on it already. The card must not post it any more.
+            _ => return Ok((false, json!({"open": false}))),
         };
-        turn.state = if accepted { TurnState::Sent } else { TurnState::NeedsClick };
+        turn.enter(state);
         Ok((true, json!({"open": true})))
     })
 }
@@ -306,43 +520,84 @@ fn printable(text: &str) -> String {
 /// ChatGPT's answer. Counts once, for the turn whose token it carries, while that turn is open.
 /// `close` ends the turn's task first, so OpenCode never sees an answer whose task is still open to ChatGPT. It returns
 /// whether the task ended green.
-pub fn reply(paths: &Paths, token: &str, text: &str, mock: bool, close: impl FnOnce(&Link, &str) -> Res<bool>) -> Res<Value> {
+pub fn reply(
+    paths: &Paths,
+    token: &str,
+    text: &str,
+    caller: &Caller,
+    close: impl FnOnce(&Link, &str) -> Res<bool>,
+) -> Res<Value> {
     let (id, hash) = split(token)?;
     if text.trim().is_empty() || text.len() > MAX_ANSWER {
         return err("LIMIT", "câu trả lời rỗng hoặc dài hơn 256 KiB");
     }
     let answer = sha256(text.as_bytes());
-    let (result, link) = update(paths, id, |link| {
+    let late = || NtlError {
+        code: "STALE", message: "người dùng đã hủy lượt này. Dừng lại, không gọi thêm tool".into()
+    };
+    let outcome = update(paths, id, |link| {
+        // The last thing ChatGPT does with a turn is this call, so the chat is free again.
+        if link.stopping.take_if(|s| s.token_sha256 == hash).is_some() {
+            return Ok((true, Err(late())));
+        }
         let snapshot = link.clone();
         let Some(turn) = link.turn.as_mut().filter(|t| t.token_sha256 == hash) else {
             return err("STALE", "lượt này đã kết thúc. Dừng lại, không gọi thêm tool");
         };
+        let chat = snapshot.card.as_ref().and_then(|c| c.conversation.as_ref());
+        if let (Some(chat), Some(from)) = (chat, &caller.conversation)
+            && chat != from
+        {
+            return err("UNAUTHORIZED", "lượt này thuộc một đoạn chat khác");
+        }
         match turn.state {
             TurnState::Answered if turn.answer_sha256.as_deref() == Some(&answer) => {
-                return Ok((false, (json!({"accepted": true, "replayed": true}), None)));
+                return Ok((false, Ok((json!({"accepted": true, "replayed": true}), None))));
             }
             TurnState::Answered => return err("ID_REUSE", "lượt này đã có câu trả lời khác"),
-            TurnState::Cancelled => return err("STALE", "người dùng đã hủy lượt này. Dừng lại, không gọi thêm tool"),
+            TurnState::Cancelled => return Err(late()),
             // The card never fetched it, so nobody can know this token.
             TurnState::Queued => return err("STATE", "lượt này chưa được gửi"),
             _ if now() >= turn.deadline => return err("EXPIRED", "lượt này đã hết hạn"),
             _ => {}
         }
         let done = close(&snapshot, &turn.task_id)?;
-        turn.state = TurnState::Answered;
+        turn.enter(TurnState::Answered);
         turn.answer = Some(policy::redact(&printable(text)));
         turn.answer_sha256 = Some(answer);
-        Ok((true, (json!({"accepted": true, "replayed": false}), Some((snapshot, done)))))
+        Ok((true, Ok((json!({"accepted": true, "replayed": false}), Some((snapshot, done))))))
     })?;
-    if let Some((link, done)) = &link
-        && !mock
-        && link.card.as_ref().is_some_and(|c| !c.mock)
+    let (result, answered) = outcome?;
+    if let Some((link, done)) = answered
+        && let (Some(turn), Some(card)) = (link.turn, link.card)
+        && !caller.mock
+        && !card.mock
     {
-        prove(paths, link.mode, |p| {
-            p.answered_at = Some(now());
-            if *done {
-                p.task_done_at = p.answered_at;
+        let round = Round {
+            turn_id: turn.id,
+            link_id: link.link_id,
+            workspace_id: link.workspace_id,
+            session: link.session,
+            task_id: turn.task_id,
+            card: card.secret_sha256[..12].to_string(),
+            conversation: card.conversation,
+            subject: caller.subject.clone().or(card.subject),
+            answered_at: now(),
+        };
+        prove(paths, |all, epoch| {
+            // The site names another user than before, whatever the user told ntl: earlier rounds say nothing now.
+            let other = |p: &Proof| {
+                let seen = p.last.as_ref().and_then(|r| r.subject.as_ref());
+                seen.is_some() && round.subject.is_some() && seen != round.subject.as_ref()
+            };
+            all.retain(|_, p| !other(p));
+            let proof = all.entry(link.mode).or_default();
+            proof.account_epoch = epoch;
+            if done {
+                proof.task_done_at = Some(round.answered_at);
             }
+            proof.last = Some(round);
+            Ok(())
         })?;
     }
     Ok(result)
@@ -355,11 +610,12 @@ fn proofs(paths: &Paths) -> BTreeMap<WebMode, Proof> {
     all.into_iter().filter(|(_, p)| p.account_epoch == epoch).collect()
 }
 
-fn prove(paths: &Paths, mode: WebMode, change: impl FnOnce(&mut Proof)) -> Res<()> {
+fn prove(paths: &Paths, change: impl FnOnce(&mut BTreeMap<WebMode, Proof>, String) -> Res<()>) -> Res<()> {
+    let path = paths.state.join("locks/web-proof.lock");
+    let lock = open_lock(&path)?;
+    lock.lock().map_err(io(path.display()))?;
     let mut all = proofs(paths);
-    let proof = all.entry(mode).or_default();
-    proof.account_epoch = evidence::epoch(paths);
-    change(proof);
+    change(&mut all, evidence::epoch(paths))?;
     atomic_write(&paths.state.join("web-proof.json"), &serde_json::to_vec_pretty(&all).expect("serializable"), 0o600)
 }
 
@@ -367,26 +623,72 @@ pub fn proof(paths: &Paths, mode: WebMode) -> Proof {
     proofs(paths).remove(&mode).unwrap_or_default()
 }
 
-/// Real turns there and back, and the user saw the right mode. Nothing less puts a model in `/models`.
-pub fn verified(paths: &Paths, mode: WebMode) -> bool {
-    let p = proof(paths, mode);
-    p.answered_at.is_some() && p.seen == Some(mode)
+/// Why `/models` does not offer this mode now. `None` takes a real turn there and back, and the user's recent word that
+/// this very turn ran in the right mode.
+pub fn missing(paths: &Paths, mode: WebMode) -> Option<&'static str> {
+    proof(paths, mode).why_not(mode, now())
 }
 
 /// The user says which mode the chat really showed for the last answered turn of `asked`.
 pub fn attest(paths: &Paths, asked: WebMode, seen: WebMode) -> Res<()> {
-    if proof(paths, asked).answered_at.is_none_or(|at| now() > at + 1800) {
-        let what = clip(asked.name(), 16);
-        return err("STATE", format!("chưa có lượt {what} thật nào trong 30 phút qua. Chạy: ntl open --web --trial {what}"));
-    }
-    prove(paths, asked, |p| (p.seen, p.seen_at) = (Some(seen), Some(now())))
+    prove(paths, |all, _| {
+        let at = now();
+        let fresh = |r: &&Round| r.answered_at <= at + SKEW && at < r.answered_at + ATTEST_S;
+        let round = all.get(&asked).and_then(|p| p.last.as_ref()).filter(fresh).cloned();
+        let (Some(round), Some(proof)) = (round, all.get_mut(&asked)) else {
+            let what = clip(asked.name(), 16);
+            return err("STATE", format!("chưa có lượt {what} thật nào trong 30 phút qua. Chạy: ntl open --web --trial {what}"));
+        };
+        proof.confirmed = Some(Confirmed { round, seen, at });
+        Ok(())
+    })
 }
 
 /// For status screens. No secret and no text of a request or an answer.
-pub fn describe(paths: &Paths, session: &str) -> Vec<Value> {
-    all(paths)
-        .iter()
-        .filter(|l| l.session == session)
-        .map(|l| json!({"mode": l.mode, "card": if l.card_alive() { "open" } else { "closed" }, "turn": l.turn.as_ref().map(|t| t.state)}))
-        .collect()
+pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
+    let mut links = all(paths);
+    links.retain(|l| session.is_none_or(|s| l.session == s));
+    links.sort_by_key(|l| l.created_at);
+    let turn = |t: &Turn| {
+        json!({"id": t.id, "state": t.state, "clicks": t.trail.windows(2).filter(|w| (w[0].0, w[1].0) == (TurnState::NeedsClick, TurnState::Delivered)).count(),
+            "trail": t.trail, "answer_sha256": t.answer_sha256})
+    };
+    let one = |l: &Link| {
+        json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" },
+            "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
+            "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
+            "remote": l.stopping.as_ref().map(|_| "REMOTE_CANCEL_UNKNOWN")})
+    };
+    links.iter().map(one).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_confirmation_ends_on_time_and_distrusts_the_clock() {
+        let round = Round {
+            turn_id: "t".into(),
+            link_id: "l".into(),
+            workspace_id: "w".into(),
+            session: "s".into(),
+            task_id: "k".into(),
+            card: "c".into(),
+            conversation: None,
+            subject: None,
+            answered_at: 1000,
+        };
+        let mut p = Proof { last: Some(round.clone()), ..Proof::default() };
+        assert!(p.why_not(WebMode::Auto, 1001).is_some(), "nobody said anything about the mode");
+        p.confirmed = Some(Confirmed { round, seen: WebMode::Auto, at: 1010 });
+        assert_eq!(p.why_not(WebMode::Auto, 1010 + CONFIRMED_TTL_S - 1), None);
+        assert!(p.why_not(WebMode::Auto, 1010 + CONFIRMED_TTL_S).is_some());
+        assert_eq!(p.why_not(WebMode::Auto, 1010 - SKEW), None);
+        assert!(p.why_not(WebMode::Auto, 1010 - SKEW - 1).unwrap().contains("đồng hồ"));
+        assert!(p.why_not(WebMode::Think, 1011).unwrap().contains("chế độ khác"));
+        // A later round does not make an old confirmation younger.
+        p.last.as_mut().unwrap().answered_at = 1010 + CONFIRMED_TTL_S;
+        assert!(p.why_not(WebMode::Auto, 1011 + CONFIRMED_TTL_S).is_some());
+    }
 }

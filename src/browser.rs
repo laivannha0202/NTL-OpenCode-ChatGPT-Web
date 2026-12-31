@@ -303,6 +303,8 @@ pub fn forget(paths: &Paths, confirm: impl FnOnce(&str) -> Res<bool>) -> Res<Val
     }
     let state = State { browser: load(paths).browser, ..State::default() };
     save(paths, &state)?;
+    // Whoever signs in next starts from nothing.
+    crate::evidence::account_changed(paths)?;
     Ok(json!({"removed": existed, "profile": profile}))
 }
 
@@ -358,7 +360,7 @@ pub fn setup(paths: &Paths, asked: Option<&Path>, account: Option<Account>, mcp:
     if let Some(value) = account {
         let earlier = state.account.as_ref().is_some_and(|s| s.value == value && (s.launch < launch || state.kept_sign_in));
         state.kept_sign_in = earlier && value != Account::SignedOut;
-        if state.account.as_ref().is_some_and(|s| s.value != value) {
+        if value == Account::SignedOut || state.account.as_ref().is_some_and(|s| s.value != value) {
             // Another account may be allowed something else, and open runs belonged to the old one.
             state.custom_mcp = None;
             crate::evidence::account_changed(paths)?;

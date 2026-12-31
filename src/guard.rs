@@ -447,14 +447,14 @@ fn web_ready(
     }
     let modes: Vec<(WebMode, bool)> = [WebMode::Auto, WebMode::Think]
         .into_iter()
-        .map(|mode| (mode, relay::verified(paths, mode)))
+        .map(|mode| (mode, relay::missing(paths, mode).is_none()))
         .filter(|(mode, verified)| *verified || trial == Some(*mode))
         .collect();
     if modes.is_empty() {
         return err(
             "MODE_UNVERIFIED",
-            "chưa có chế độ nào được chứng minh đi và về thật trên tài khoản này. Thử một chế độ: ntl open --web --trial auto, \
-             hoặc --trial think",
+            "chưa có chế độ nào được chứng minh đi và về thật trên tài khoản này, hoặc lời xác nhận đã hết hạn. Xem: ntl modes. \
+             Thử một chế độ: ntl open --web --trial auto, hoặc --trial think",
         );
     }
     if !project.share_acknowledged {

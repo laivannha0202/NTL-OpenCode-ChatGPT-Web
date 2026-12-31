@@ -133,8 +133,8 @@ interface Dimension { id: string; state: string; checked_at: string | number | n
 const when = (at: string | number | null) => (typeof at === "number" ? new Date(at * 1000).toLocaleString("vi-VN") : (at ?? "chưa kiểm tra"))
 
 function showModes(r: Result): string {
-  const rows = r.modes as { mode: string; selected: boolean; in_models: boolean; account_access: string; manual: string; missing: string; next: string }[]
-  const relay = (r.relay as { mode: string; card: string; turn: string | null }[] | null) ?? []
+  const rows = r.modes as { mode: string; selected: boolean; in_models: boolean; mode_evidence: string; account_access: string; manual: string; missing: string | null; next: string }[]
+  const relay = r.relay as { mode: string; card: string; turn: string | null; remote: string | null }[]
   const label: Record<string, string> = {
     opencode_to_chatgpt: "OpenCode mở lượt trên ChatGPT Web",
     chatgpt_to_ntl: "ChatGPT gọi ntl qua MCP",
@@ -142,10 +142,13 @@ function showModes(r: Result): string {
   }
   return [
     ...rows.flatMap((m) => [
-      `${m.selected ? "●" : "○"} ${m.mode}: /models ${m.in_models ? "CÓ" : "KHÔNG"}, dán tay ${m.manual}, tài khoản ${m.account_access}, streaming không`,
+      `${m.selected ? "●" : "○"} ${m.mode}: /models ${m.in_models ? "CÓ" : "KHÔNG"}, ${m.mode_evidence}, dán tay ${m.manual}, tài khoản ${m.account_access}`,
       ...(m.missing ? [`  Còn thiếu: ${m.missing}. Cách thử: ${m.next}`] : []),
     ]),
-    ...relay.map((l) => `Phiên này, ${l.mode}: thẻ NTL ${l.card === "open" ? "đang mở" : "không mở"}, lượt ${l.turn ?? "chưa có"}`),
+    ...relay.flatMap((l) => [
+      `Phiên này, ${l.mode}: thẻ NTL ${l.card === "open" ? "đang mở" : "không mở"}, lượt ${l.turn ?? "chưa có"}`,
+      ...(l.remote ? [`  ${l.remote}: đã hủy trên máy, ChatGPT có thể vẫn đang trả lời. Bấm Dừng trên web nếu cần`] : []),
+    ]),
     "",
     ...(r.dimensions as Dimension[]).flatMap((d) => [
       `${label[d.id] ?? d.id}: ${d.state} (${when(d.checked_at)})`,
@@ -186,7 +189,7 @@ function showReport(r: Result): string {
     `Người thực thi: ${r.executor}`,
     ...changedLines(r),
     `Vòng sửa: ${r.rounds}. Số lần dán: ${r.user_pastes}. Phí: ${r.cost}`,
-    `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}`,
+    r.merge ? `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}` : `CONFLICT, chưa đưa vào repo gốc được: ${(r.conflicts as { path: string; with: string }[]).map((c) => `${c.path} (${c.with})`).join(", ")}. Bản vá: ${r.patch_file}`,
     "",
     String(r.diff || "(không có thay đổi)"),
   ].join("\n")

@@ -12,13 +12,17 @@ use crate::select::{self, Pick, Selection};
 use crate::util::{Res, atomic_write, clip, err, git, git_text, io, now, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+/// Making a worktree of a large repository takes seconds, and another session may be doing just that.
+const PROJECT_WAIT: Duration = Duration::from_secs(30);
+/// A cancelled test is killed at once; anything else that holds a task is a short write.
+const CANCEL_WAIT: Duration = Duration::from_secs(15);
 /// An MCP token sits in a chat transcript, so it lives shorter than its task and pays for a bounded number of calls.
 const TOKEN_TTL_S: u64 = 3600;
 const TOKEN_CALLS: u64 = 300;
@@ -39,7 +43,7 @@ pub enum Status {
 }
 
 impl Status {
-    /// Occupies the project's single job slot.
+    /// Occupies the single job slot of its session.
     fn active(self) -> bool {
         !matches!(self, Self::Paused | Self::Done | Self::Failed | Self::Blocked)
     }
@@ -192,15 +196,32 @@ impl Store<'_> {
         self.paths.state.join("tasks").join(task_id)
     }
 
-    /// Held for the whole of any mutating operation, including the test run. Released by the kernel on crash.
-    fn lock(&self) -> Res<File> {
+    /// Held while tasks of the project are made or cleaned up, never during a test or while anyone waits for a model.
+    fn lock_project(&self) -> Res<File> {
         let path = self.paths.state.join("locks").join(&self.project.workspace_id);
-        let file =
-            OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(io(path.display()))?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(_) => err("BUSY", "một thao tác khác đang chạy trên dự án này"),
+        lock_file(&path, PROJECT_WAIT, "một thao tác khác đang chạy trên dự án này")
+    }
+
+    /// Held for the whole of any operation that changes this task, including its test run. Released by the kernel on crash.
+    fn lock_task(&self, task_id: &str, wait: Duration) -> Res<File> {
+        lock_file(&self.dir(task_id).join("lock"), wait, "một thao tác khác đang chạy trên task này")
+    }
+
+    /// The task as it is once nobody else changes it. A cancellation nobody carried out yet comes first.
+    fn locked(&self, task_id: Option<&str>, session: Option<&str>) -> Res<(File, Task)> {
+        let id = self.pick(task_id, session)?.task_id;
+        let lock = self.lock_task(&id, Duration::ZERO)?;
+        let mut task = self.load(&id)?;
+        self.same_session(&task, session)?;
+        if self.cancel_flag(&task).exists() {
+            self.finish_cancel(&mut task)?;
         }
+        Ok((lock, task))
+    }
+
+    /// Another task of the same session, or of the command line, that still occupies the slot.
+    fn rival<'t>(tasks: &'t [Task], session: Option<&str>, than: &str) -> Option<&'t Task> {
+        tasks.iter().find(|t| t.status.active() && t.oc_session.as_deref() == session && t.task_id != than)
     }
 
     pub fn save(&self, task: &Task) -> Res<()> {
@@ -230,7 +251,8 @@ impl Store<'_> {
         tasks
     }
 
-    /// The named task, else this OpenCode session's own, else the active one, else the most recent.
+    /// The named task, else this OpenCode session's own, else the active one, else the most recent. With several active
+    /// ones and none of them the caller's, only the caller can say which is meant.
     pub fn pick(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Task> {
         if let Some(id) = task_id {
             return self.load(id);
@@ -239,11 +261,19 @@ impl Store<'_> {
         if tasks.is_empty() {
             return err("STATE", "dự án chưa có task nào. Chạy: ntl pack \"yêu cầu\"");
         }
-        let mine = |t: &Task| session.is_some() && t.oc_session.as_deref() == session;
-        let at = (tasks.iter().position(|t| mine(t) && t.status.active()))
-            .or_else(|| tasks.iter().position(mine))
-            .or_else(|| tasks.iter().position(|t| t.status.active()))
-            .unwrap_or(0);
+        let mine = |t: &Task| t.oc_session.as_deref() == session;
+        let own = (tasks.iter().position(|t| mine(t) && t.status.active()))
+            .or_else(|| tasks.iter().position(mine).filter(|_| session.is_some()));
+        let active: Vec<usize> = (0..tasks.len()).filter(|&i| tasks[i].status.active()).collect();
+        let at = match (own, &active[..]) {
+            (Some(at), _) => at,
+            (None, []) => 0,
+            (None, [one]) => *one,
+            _ => {
+                let ids: Vec<&str> = active.iter().map(|&i| tasks[i].task_id.as_str()).collect();
+                return err("NEEDS_CONFIRM", format!("có nhiều task đang mở, chọn một bằng --task: {}", ids.join(", ")));
+            }
+        };
         Ok(tasks.swap_remove(at))
     }
 
@@ -255,7 +285,7 @@ impl Store<'_> {
     }
 
     pub fn start(&mut self, options: StartOptions) -> Res<Value> {
-        let _lock = self.lock()?;
+        let project_lock = self.lock_project()?;
         let request = check_request(&options.request)?;
         let tasks = self.tasks();
         if let Some((id, hash)) = &options.rpc_request
@@ -266,7 +296,7 @@ impl Store<'_> {
             }
             return err("ID_REUSE", "request_id đã dùng cho yêu cầu khác");
         }
-        if let Some(task) = tasks.iter().find(|t| t.status.active()) {
+        if let Some(task) = Self::rival(&tasks, options.oc_session.as_deref(), "") {
             return err("BUSY", format!("task {} đang ở {:?}. Dùng ntl cancel hoặc hoàn tất trước", task.task_id, task.status));
         }
         let root = &self.project.root;
@@ -336,11 +366,15 @@ impl Store<'_> {
             picks: selection.picks,
         };
         atomic_write(&self.dir(&task.task_id).join("request.txt"), request.as_bytes(), 0o600)?;
+        let _lock = self.lock_task(&task.task_id, Duration::ZERO)?;
         self.save(&task)?;
         self.log(&task.task_id, "created", json!({"base_sha": task.base_sha, "channel": task.channel, "requested_mode": mode}))?;
+        // `ntl init` may have changed the record since this process read it.
+        self.project = Project::load_id(self.paths, &self.project.workspace_id)?;
         self.project.share_acknowledged = true;
         self.project.last_mode = Some(mode);
         self.project.save(self.paths)?;
+        drop(project_lock);
         let ready = (|| {
             if task.channel == Channel::Manual {
                 self.run_tests(&mut task, None, None, &never)?;
@@ -352,7 +386,7 @@ impl Store<'_> {
             self.issue_packet(&mut task, true)
         })();
         if let Err(e) = ready {
-            // Do not leave a half-prepared task holding the project's only job slot.
+            // Do not leave a half-prepared task holding the session's only job slot.
             task.reason = e.message.clone();
             self.set(&mut task, Status::Blocked)?;
             return Err(e);
@@ -379,8 +413,7 @@ impl Store<'_> {
 
     /// Add files, or more lines of a file, to the packet the user is working with. Same turn, same task.
     pub fn more(&self, specs: &[String], task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
-        let _lock = self.lock()?;
-        let mut task = self.pick(task_id, session)?;
+        let (_lock, mut task) = self.locked(task_id, session)?;
         self.writable(&task, session, &[Status::WaitingUser])?;
         if task.channel != Channel::Manual {
             return err("STATE", "task MCP tự đọc tệp bằng read_slice");
@@ -474,11 +507,9 @@ impl Store<'_> {
         task_id: Option<&str>,
         session: Option<&str>,
     ) -> Res<Value> {
-        let _lock = self.lock()?;
         let request = check_request(request)?;
-        let mut task = self.pick(task_id, session)?;
-        self.same_session(&task, session)?;
-        if let Some(other) = self.tasks().iter().find(|t| t.status.active() && t.task_id != task.task_id) {
+        let (_lock, mut task) = self.locked(task_id, session)?;
+        if let Some(other) = Self::rival(&self.tasks(), task.oc_session.as_deref(), &task.task_id) {
             return err("BUSY", format!("task {} đang hoạt động", other.task_id));
         }
         let ended = matches!(task.status, Status::Done | Status::Failed)
@@ -517,8 +548,7 @@ impl Store<'_> {
 
     /// ChatGPT gave its answer for this turn: nothing it still holds may touch the task. Returns the status that stays.
     pub fn end_web_turn(&self, task_id: &str) -> Res<Status> {
-        let _lock = self.lock()?;
-        let mut task = self.load(task_id)?;
+        let (_lock, mut task) = self.locked(Some(task_id), None)?;
         task.token_sha256 = None;
         let mut status = task.status;
         if status.active() && status != Status::NeedsApproval {
@@ -588,10 +618,8 @@ impl Store<'_> {
     }
 
     pub fn apply(&self, bytes: &[u8], dry_run: bool, session: Option<&str>, attested: Option<WebMode>) -> Res<Value> {
-        let _lock = self.lock()?;
         let response = parse_response(bytes)?;
-        let mut task = self.load(&response.task_id)?;
-        self.same_session(&task, session)?;
+        let (_lock, mut task) = self.locked(Some(&response.task_id), session)?;
         if task.channel != Channel::Manual {
             return err("STATE", "task này dùng MCP, không nhận phản hồi dán tay");
         }
@@ -687,7 +715,11 @@ impl Store<'_> {
     /// Journal, write, record. A crash at any point leaves either no journal or one that `resume` can classify.
     fn commit(&self, task: &mut Task, key: &str, hash: &str, planned: &[Planned]) -> Res<()> {
         self.check_round(task)?;
-        let _ = fs::remove_file(self.cancel_flag(task));
+        // The last moment to stop. Once the first file is written the rest follows, and the cancellation comes after.
+        if self.cancel_flag(task).exists() {
+            self.finish_cancel(task)?;
+            return err("STATE", "người dùng đã hủy, chưa ghi gì");
+        }
         let dir = self.dir(&task.task_id);
         let backups = dir.join("backup");
         private_dir(&backups)?;
@@ -760,7 +792,7 @@ impl Store<'_> {
     }
 
     /// Files checked out in the same second as the index was written look possibly modified to Git, which then hashes
-    /// all of them for every diff. One refresh in a later second ends that. Callers hold the project lock, so this never
+    /// all of them for every diff. One refresh in a later second ends that. Callers hold the task's lock, so this never
     /// takes `index.lock` from a write.
     fn refresh_index(&self, task: &Task) {
         let index = fs::read_to_string(task.worktree.join(".git"))
@@ -796,7 +828,6 @@ impl Store<'_> {
             Some(id) => vec![self.project.test(id)?],
             None => self.project.tests.iter().collect(),
         };
-        let _ = fs::remove_file(self.cancel_flag(task));
         self.refresh_index(task);
         let before = task.status;
         self.set(task, Status::Testing)?;
@@ -866,9 +897,7 @@ impl Store<'_> {
     }
 
     pub fn test(&self, task_id: Option<&str>, only: Option<&str>, session: Option<&str>) -> Res<Value> {
-        let _lock = self.lock()?;
-        let mut task = self.pick(task_id, session)?;
-        self.same_session(&task, session)?;
+        let (_lock, mut task) = self.locked(task_id, session)?;
         if self.dir(&task.task_id).join("journal.json").exists() {
             return err("RECOVERY", "lần ghi trước chưa rõ kết quả. Chạy: ntl resume");
         }
@@ -884,37 +913,43 @@ impl Store<'_> {
     pub fn cancel(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
         let task = self.pick(task_id, session)?;
         self.same_session(&task, session)?;
-        // The flag first: if another process holds the lock, its test runner sees the flag and stops.
+        // The flag first: if another process holds the lock, its test runner sees the flag and stops. Whoever has the
+        // lock next carries the cancellation out, so it holds even when this process does not live to see it.
         atomic_write(&self.cancel_flag(&task), b"", 0o600)?;
-        let Ok(_lock) = self.lock() else {
+        let Ok(_lock) = self.lock_task(&task.task_id, CANCEL_WAIT) else {
             return Ok(json!({"task_id": task.task_id, "cancel": "requested"}));
         };
+        let generation = task.generation;
         let mut task = self.load(&task.task_id)?;
-        if !task.status.active() {
+        if !task.status.active() && task.token_sha256.is_none() {
             let _ = fs::remove_file(self.cancel_flag(&task));
-            return Ok(json!({"task_id": task.task_id, "cancel": "not_running", "status": task.status}));
+            let done = task.status == Status::Paused && task.generation > generation;
+            let what = if done { "done" } else { "not_running" };
+            return Ok(json!({"task_id": task.task_id, "cancel": what, "status": task.status}));
         }
         self.finish_cancel(&mut task)?;
         Ok(json!({"task_id": task.task_id, "cancel": "done", "status": task.status}))
     }
 
-    /// Bumping the generation and dropping the token isolates any reply still in flight.
+    /// Bumping the generation and dropping the token isolates any reply still in flight. A finished task stays finished:
+    /// what its patch and tests showed is not undone by cancelling the talk about it.
     fn finish_cancel(&self, task: &mut Task) -> Res<()> {
-        let _ = fs::remove_file(self.cancel_flag(task));
         task.generation += 1;
         task.token_sha256 = None;
-        task.reason = "người dùng đã hủy".into();
-        self.set(task, Status::Paused)?;
+        if !matches!(task.status, Status::Done | Status::Failed) {
+            task.reason = "người dùng đã hủy".into();
+            task.status = Status::Paused;
+        }
+        self.save(task)?;
+        let _ = fs::remove_file(self.cancel_flag(task));
         evidence::revoke(self.paths, &task.task_id, "task đã bị hủy")?;
         self.log(&task.task_id, "cancelled", json!({"generation": task.generation}))
     }
 
     /// Never re-runs a write. It classifies an interrupted one by hash, then reopens the task.
     pub fn resume(&self, task_id: Option<&str>, rollback: bool, session: Option<&str>) -> Res<Value> {
-        let _lock = self.lock()?;
-        let mut task = self.pick(task_id, session)?;
-        self.same_session(&task, session)?;
-        if let Some(other) = self.tasks().iter().find(|t| t.status.active() && t.task_id != task.task_id) {
+        let (_lock, mut task) = self.locked(task_id, session)?;
+        if let Some(other) = Self::rival(&self.tasks(), task.oc_session.as_deref(), &task.task_id) {
             return err("BUSY", format!("task {} đang hoạt động", other.task_id));
         }
         let recovery = self.recover(&mut task, rollback)?;
@@ -996,7 +1031,10 @@ impl Store<'_> {
             "origin": r["origin"], "next": r["next"]})
         });
         let calls = fs::metadata(self.calls_path(&task.task_id)).map_or(0, |m| m.len());
+        let others: Vec<String> =
+            self.tasks().into_iter().filter(|t| t.status.active() && t.task_id != task.task_id).map(|t| t.task_id).collect();
         Ok(json!({
+            "other_active_tasks": others,
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
             "progress": progress, "model_stream": false,
             "generation": task.generation, "round": task.round - task.round_base, "max_rounds": self.project.max_rounds,
@@ -1011,6 +1049,44 @@ impl Store<'_> {
         }))
     }
 
+    /// Files this task wrote, from its own receipts.
+    fn touched(task: &Task) -> BTreeSet<&str> {
+        let applied = task.receipts.values().filter(|r| r.result["applied"] == true);
+        applied.flat_map(|r| r.result["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str())).collect()
+    }
+
+    /// Where this task's patch would meet someone else's change: another task that wrote the same file, or the user's own
+    /// tree when the file is no longer as it was at the base commit. ntl never merges; the user decides.
+    fn conflicts(&self, task: &Task, changed: &[&str]) -> Res<Vec<Value>> {
+        let mut found = vec![];
+        for other in self.tasks() {
+            if other.task_id == task.task_id
+                || matches!(other.status, Status::Failed | Status::Blocked)
+                || !other.worktree.is_dir()
+            {
+                continue;
+            }
+            let touched = Self::touched(&other);
+            let both = changed.iter().filter(|p| touched.contains(**p));
+            found.extend(both.map(|p| json!({"path": p, "with": format!("task {}", other.task_id)})));
+        }
+        let read = |dir: &Path, path: &str| match Root::open(dir)?.read(path) {
+            Ok((bytes, _)) => Ok(Some(bytes)),
+            Err(e) if e.code == "NOT_FOUND" => Ok(None),
+            Err(e) => Err(e),
+        };
+        for path in changed {
+            let base = git(&self.project.root, &["cat-file", "blob", &format!("{}:{path}", task.base_sha)]).ok();
+            let mine = read(&task.worktree, path)?;
+            // Unreadable, for example replaced by a symlink, is as good as changed.
+            let theirs = read(&self.project.root, path);
+            if !theirs.is_ok_and(|t| t == base || t == mine) {
+                found.push(json!({"path": path, "with": "repo gốc đã đổi sau commit gốc của task"}));
+            }
+        }
+        Ok(found)
+    }
+
     pub fn report(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
         let task = self.pick(task_id, session)?;
         let diff = self.diff(&task)?;
@@ -1018,7 +1094,10 @@ impl Store<'_> {
         atomic_write(&path, diff.as_bytes(), 0o600)?;
         let changed = git_text(&task.worktree, &["diff", "--name-only", &task.base_sha, "--"])?;
         let empty = sha256(b"");
+        let conflicts = self.conflicts(&task, &changed.lines().collect::<Vec<_>>())?;
+        let merge = conflicts.is_empty().then(|| format!("git -C {} apply {}", self.project.root.display(), path.display()));
         Ok(json!({
+            "merge_state": if conflicts.is_empty() { "CLEAN" } else { "CONFLICT" }, "conflicts": conflicts,
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
             "executor": "ntl (Rust), không phải tool native của OpenCode",
             "inference_api_calls_by_ntl": 0, "cost": "UNKNOWN", "cost_guard": guard::last_report(self.paths), "streaming": false,
@@ -1027,15 +1106,24 @@ impl Store<'_> {
             "rounds": task.round, "user_pastes": task.user_pastes, "changed_files": changed.lines().collect::<Vec<_>>(),
             "before": task.runs.iter().filter(|r| r.tree == empty).map(brief).collect::<Vec<_>>(),
             "after": task.runs.iter().filter(|r| r.tree != empty).map(brief).collect::<Vec<_>>(),
-            "diff": diff, "patch_file": path, "merge": format!("git -C {} apply {}", self.project.root.display(), path.display()),
+            "diff": diff, "patch_file": path, "merge": merge,
         }))
     }
 
     pub fn approve(&self, hash: &str, session: Option<&str>) -> Res<Value> {
-        let _lock = self.lock()?;
-        let Some(mut task) = self.tasks().into_iter().find(|t| t.proposals.contains_key(hash)) else {
-            return err("STATE", "không có đề xuất nào mang hash này");
+        // Two sessions may propose the very same change, and approving one says nothing about the other.
+        let open = |t: &Task| t.proposals.get(hash).is_some_and(|p| !p.applied);
+        let mine = |t: &Task| session.is_none_or(|s| t.oc_session.as_deref().is_none_or(|o| o == s));
+        let all: Vec<Task> = self.tasks().into_iter().filter(|t| t.proposals.contains_key(hash)).collect();
+        let id = match all.iter().filter(|t| open(t) && mine(t)).collect::<Vec<_>>()[..] {
+            [one] => one.task_id.clone(),
+            [] => match all.first() {
+                Some(other) => other.task_id.clone(),
+                None => return err("STATE", "không có đề xuất nào mang hash này"),
+            },
+            _ => return err("NEEDS_CONFIRM", "nhiều phiên cùng đề xuất bản vá này. Duyệt trong từng phiên bằng /ntl-approve"),
         };
+        let (_lock, mut task) = self.locked(Some(&id), session)?;
         self.writable(&task, session, &[Status::NeedsApproval, Status::Running, Status::WaitingUser])?;
         task.proposals.get_mut(hash).expect("found above").approved = true;
         self.set(&mut task, Status::Running)?;
@@ -1051,6 +1139,9 @@ impl Store<'_> {
         let Ok(task) = self.load(id) else { return denied() };
         let end = task.token_deadline.map_or(task.deadline, |t| t.min(task.deadline));
         if task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str()) || now() > end {
+            return denied();
+        }
+        if self.cancel_flag(&task).exists() {
             return denied();
         }
         // One appended byte per call: atomic without the project lock, which a running test may hold.
@@ -1070,8 +1161,8 @@ impl Store<'_> {
     /// still authenticates was only disconnected and may continue.
     fn mcp_gate(&self, task: &mut Task) -> Res<()> {
         self.writable(task, None, &[Status::WaitingUser, Status::Running, Status::NeedsApproval, Status::Paused])?;
-        if task.status == Status::Paused && self.tasks().iter().any(|t| t.status.active()) {
-            return err("BUSY", "một task khác của dự án đang hoạt động");
+        if task.status == Status::Paused && Self::rival(&self.tasks(), task.oc_session.as_deref(), &task.task_id).is_some() {
+            return err("BUSY", "một task khác của phiên này đang hoạt động");
         }
         if matches!(task.status, Status::Paused | Status::WaitingUser) {
             task.status = Status::Running;
@@ -1080,9 +1171,9 @@ impl Store<'_> {
     }
 
     /// The MCP transport closed. Finished work is already recorded; only mark the pause.
-    pub fn disconnected(&self) -> Res<()> {
-        let _lock = self.lock()?;
-        for mut task in self.tasks().into_iter().filter(|t| t.channel == Channel::WebMcp && t.status == Status::Running) {
+    pub fn disconnected(&self, task_id: &str) -> Res<()> {
+        let (_lock, mut task) = self.locked(Some(task_id), None)?;
+        if task.channel == Channel::WebMcp && task.status == Status::Running {
             task.reason = "mất kết nối MCP, gọi lại tool hoặc chạy ntl resume".into();
             self.set(&mut task, Status::Paused)?;
             self.log(&task.task_id, "disconnected", json!({}))?;
@@ -1090,9 +1181,19 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// The task a token names, locked. The token is checked again under the lock: it may have been withdrawn meanwhile.
+    fn authorize_locked(&self, token: &str) -> Res<(File, Task)> {
+        let id = self.authorize(token)?.task_id;
+        let (lock, task) = self.locked(Some(&id), None)?;
+        let secret = token.split_once('.').map_or("", |(_, secret)| secret);
+        if task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str()) {
+            return err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
+        }
+        Ok((lock, task))
+    }
+
     pub fn propose(&self, token: &str, request_id: &str, changes: Vec<Change>, summary: String) -> Res<Value> {
-        let _lock = self.lock()?;
-        let mut task = self.authorize(token)?;
+        let (_lock, mut task) = self.authorize_locked(token)?;
         let patch_sha = sha256(&serde_json::to_vec(&changes).expect("serializable"));
         let key = format!("propose:{}", check_request_id(request_id)?);
         if let Some(done) = Self::receipt(&task, &key, &patch_sha)? {
@@ -1115,8 +1216,7 @@ impl Store<'_> {
     }
 
     pub fn apply_proposal(&self, token: &str, request_id: &str, patch_sha: &str) -> Res<Value> {
-        let _lock = self.lock()?;
-        let mut task = self.authorize(token)?;
+        let (_lock, mut task) = self.authorize_locked(token)?;
         let key = format!("apply:{}", check_request_id(request_id)?);
         if let Some(done) = Self::receipt(&task, &key, patch_sha)? {
             return Ok(done);
@@ -1142,8 +1242,7 @@ impl Store<'_> {
 
     /// `abort` is the client cancelling this one request, or going away. The task itself stays open.
     pub fn mcp_test(&self, token: &str, request_id: &str, test_id: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
-        let _lock = self.lock()?;
-        let mut task = self.authorize(token)?;
+        let (_lock, mut task) = self.authorize_locked(token)?;
         let key = format!("test:{}", check_request_id(request_id)?);
         if let Some(done) = Self::receipt(&task, &key, &sha256(test_id.as_bytes()))? {
             return Ok(done);
@@ -1164,14 +1263,32 @@ impl Store<'_> {
 
     /// Stop tracking a finished task: drops its worktree, keeps its report files.
     pub fn clean(&self) -> Res<Value> {
-        let _lock = self.lock()?;
+        let _project = self.lock_project()?;
         let mut removed = vec![];
         for task in self.tasks().iter().filter(|t| matches!(t.status, Status::Done | Status::Failed) && t.worktree.exists()) {
+            // A follow-up may have reopened it a moment ago.
+            let (_lock, task) = self.locked(Some(&task.task_id), None)?;
+            if task.status.active() {
+                continue;
+            }
             self.report(Some(&task.task_id), None)?;
             git(&self.project.root, &["worktree", "remove", "--force", &task.worktree.to_string_lossy()])?;
             removed.push(task.task_id.clone());
         }
         Ok(json!({"removed_worktrees": removed}))
+    }
+}
+
+/// A lock nobody releases by hand: it goes with the process that holds it, so none is ever stale.
+fn lock_file(path: &Path, wait: Duration, busy: &str) -> Res<File> {
+    let file = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path).map_err(io(path.display()))?;
+    let end = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(_) if Instant::now() >= end => return err("BUSY", busy),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
     }
 }
 

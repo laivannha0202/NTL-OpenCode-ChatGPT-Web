@@ -9,7 +9,7 @@
 </style>
 <p><b>NTL</b> <span id="mode"></span></p>
 <p id="state" role="status">Đang nối…</p>
-<button id="send" hidden>Gửi yêu cầu này vào đoạn chat</button>
+<button id="send" hidden></button>
 <script type="module">
 // Speaks only the MCP Apps bridge. It never looks at the page around it, and the host decides about every message.
 const state = document.getElementById("state"), button = document.getElementById("send")
@@ -18,37 +18,67 @@ const pending = new Map()
 let count = 0, card = null, running = false
 
 const post = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*")
-const request = (method, params) => new Promise((resolve, reject) => {
+// `refused` is set only when the host itself answered with an error. A host that asks the user first may take minutes.
+const request = (method, params, seconds) => new Promise((resolve, reject) => {
   const id = ++count
-  pending.set(id, { resolve, reject })
+  const timer = setTimeout(() => {
+    pending.delete(id)
+    reject(new Error("host không trả lời"))
+  }, seconds * 1000)
+  pending.set(id, { resolve, reject, timer })
   post({ id, method, params })
 })
 async function tool(name, args) {
-  const result = await request("tools/call", { name, arguments: { card, ...args } })
-  if (result.isError) throw Object.assign(new Error(result.structuredContent?.message ?? "tool lỗi"), { code: result.structuredContent?.error })
+  const result = await request("tools/call", { name, arguments: { card, ...args } }, 130)
+  if (result?.isError) throw Object.assign(new Error(result.structuredContent?.message ?? "tool lỗi"), { code: result.structuredContent?.error })
   return result.structuredContent
 }
 const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+const click = async (label) => {
+  button.textContent = label
+  button.hidden = false
+  await new Promise((done) => { button.onclick = done })
+  button.hidden = true
+}
+const lost = (error) => error.code === "CLOSED" || error.code === "UNAUTHORIZED"
+
+/** Losing one report must not lose the turn: say it again until ntl has heard it. Repeating a report changes nothing. */
+async function report(turn_id, outcome) {
+  for (let failures = 0; ;) {
+    try {
+      return (await tool("relay_sent", { turn_id, outcome })).open
+    } catch (error) {
+      if (lost(error)) throw error
+      say("Mất kết nối tới máy của bạn. Đang thử lại…")
+      await pause(Math.min(30000, 1000 * 2 ** ++failures))
+    }
+  }
+}
+
+/** "accepted", "refused" when the host said no, or "unknown" when it said nothing and the message may be in the chat. */
+async function send(text) {
+  try {
+    const answer = await request("ui/message", { role: "user", content: [{ type: "text", text }] }, 120)
+    return answer?.isError ? "refused" : "accepted"
+  } catch (error) {
+    return error.refused ? "refused" : "unknown"
+  }
+}
 
 async function deliver(turn) {
-  const send = async () => {
-    const answer = await request("ui/message", { role: "user", content: [{ type: "text", text: turn.text }] })
-    if (answer?.isError) throw new Error("bị từ chối")
+  for (let asks = Boolean(turn.click); ;) {
+    if (asks) {
+      say("ChatGPT chưa nhận tin tự động. Bấm nút để gửi.")
+      await click("Gửi yêu cầu này vào đoạn chat")
+      if (!(await report(turn.turn_id, "clicked"))) return
+    }
+    say("Đang gửi yêu cầu. Nếu ChatGPT hỏi, bạn tự quyết định.")
+    const outcome = await send(turn.text)
+    const open = await report(turn.turn_id, outcome)
+    // Refused means nothing was posted. From here only the user's own click may post it.
+    if (outcome !== "refused" || !open) return
+    asks = true
   }
-  try {
-    await send()
-  } catch {
-    // Refused, so nothing was posted. From here only the user's own click may post it.
-    await tool("relay_sent", { turn_id: turn.turn_id, accepted: false })
-    say("ChatGPT chưa nhận tin tự động. Bấm nút để gửi.")
-    button.hidden = false
-    await new Promise((done) => { button.onclick = done })
-    button.hidden = true
-    const { open } = await tool("relay_sent", { turn_id: turn.turn_id, accepted: false })
-    if (!open) return
-    await send()
-  }
-  await tool("relay_sent", { turn_id: turn.turn_id, accepted: true })
 }
 
 async function run() {
@@ -57,14 +87,18 @@ async function run() {
   for (let failures = 0; ;) {
     try {
       const turn = await tool("relay_next", {})
-      say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")
-      if (turn.turn_id) {
-        say("Đang gửi yêu cầu…")
-        await deliver(turn)
-      } else if (turn.busy) await pause(2000) // the tunnel carries one call at a time; leave it to ChatGPT's tools
+      if (turn.stopped) {
+        say("Đã hủy trên máy. ChatGPT có thể vẫn đang trả lời. Bấm Dừng trên web nếu cần.")
+        await click("ChatGPT đã dừng, nhận yêu cầu mới")
+        await report(turn.stopped, "stopped")
+      } else if (turn.turn_id) await deliver(turn)
+      else {
+        say(turn.busy ? "ChatGPT đang làm yêu cầu từ OpenCode." : "Đang chờ yêu cầu từ OpenCode. Giữ đoạn chat này mở.")
+        if (turn.busy) await pause(2000) // the tunnel carries one call at a time; leave it to ChatGPT's tools
+      }
       failures = 0
     } catch (error) {
-      if (error.code === "CLOSED" || error.code === "UNAUTHORIZED") return say(`Thẻ này đã đóng. ${error.message}`)
+      if (lost(error)) return say(`Thẻ này đã đóng. ${error.message}`)
       failures++
       say("Mất kết nối tới máy của bạn. Kiểm tra tunnel-client. Đang thử lại…")
       await pause(Math.min(30000, 1000 * 2 ** failures))
@@ -86,7 +120,8 @@ addEventListener("message", ({ source, data }) => {
   if (data.id !== undefined && data.method === undefined) {
     const waiting = pending.get(data.id)
     pending.delete(data.id)
-    if (data.error) waiting?.reject(new Error(data.error.message))
+    clearTimeout(waiting?.timer)
+    if (data.error) waiting?.reject(Object.assign(new Error(data.error.message), { refused: true }))
     else waiting?.resolve(data.result)
   } else if (data.method === "ui/notifications/tool-result") opened(data.params)
   else if (data.id !== undefined) post({ id: data.id, result: {} })
@@ -94,9 +129,9 @@ addEventListener("message", ({ source, data }) => {
 
 await request("ui/initialize", {
   protocolVersion: "2026-01-26",
-  appInfo: { name: "ntl", version: "1" },
+  appInfo: { name: "ntl", version: "2" },
   appCapabilities: { availableDisplayModes: ["inline", "pip"] },
-})
+}, 60).catch(() => say("ChatGPT không trả lời thẻ này. Tải lại trang."))
 post({ method: "ui/notifications/initialized", params: {} })
 const size = () => post({ method: "ui/notifications/size-changed", params: { height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth } })
 new ResizeObserver(size).observe(document.body)

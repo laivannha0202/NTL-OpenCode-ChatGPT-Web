@@ -93,9 +93,14 @@ pub fn setup(paths: &Paths, tunnel_id: &str, client: Option<&Path>, control_plan
     if running(paths).is_some() {
         return err("STATE", "tunnel đang chạy. Chạy trước: ntl tunnel stop");
     }
+    let moved = load(paths).is_ok_and(|old| old.tunnel_id != tunnel_id);
     let key = hidden_line("Dán runtime key chỉ có quyền Tunnels Read + Use, rồi Enter. Khóa không hiện ra: ")?;
     if key.len() < 20 || !key.starts_with("sk-") || key.contains(char::is_whitespace) {
         return err("SCHEMA", "đây không giống một API key. Chưa lưu gì");
+    }
+    // A second paste goes on the same hidden line, where the user cannot see it.
+    if ["sk-proj-", "sk-svcacct-", "sk-admin-"].iter().any(|start| key[3..].contains(start)) {
+        return err("SCHEMA", "có hai khóa dính liền nhau. Chạy lại và dán đúng một lần. Chưa lưu gì");
     }
     if key.starts_with("sk-admin") {
         return err("POLICY", "đây là admin key, quá rộng. Tạo runtime key giới hạn Tunnels Read + Use. Chưa lưu gì");
@@ -103,6 +108,10 @@ pub fn setup(paths: &Paths, tunnel_id: &str, client: Option<&Path>, control_plan
     atomic_write(&key_path(paths), key.as_bytes(), 0o600)?;
     let config = Config { tunnel_id: tunnel_id.into(), client, client_sha256: hash, control_plane };
     atomic_write(&config_path(paths), &serde_json::to_vec_pretty(&config).expect("serializable"), 0o600)?;
+    if moved {
+        // Another tunnel may lead to another workspace. Cards and proofs made through the old one end here.
+        crate::evidence::account_changed(paths)?;
+    }
     Ok(json!({"saved": true, "client": config.client, "client_version": known,
         "client_checksum": if known.is_some() { "khớp bản phát hành chính thức" } else { "UNKNOWN: không có trong danh sách đã kiểm tra" },
         "next": "ntl tunnel start"}))
@@ -118,19 +127,47 @@ fn running(paths: &Paths) -> Option<Pid> {
     (ours && owner == getuid().as_raw()).then(|| Pid::from_raw(pid)).flatten()
 }
 
-fn healthy(paths: &Paths, path: &str) -> bool {
-    let ask = || -> std::io::Result<bool> {
-        let mut stream = UnixStream::connect(run_dir(paths).join("health.sock"))?;
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
-        let mut first = String::new();
-        BufReader::new(stream).read_line(&mut first)?;
-        Ok(first.split(' ').nth(1) == Some("200"))
-    };
-    ask().unwrap_or(false)
+/// The body of a page of the client's own health server, if it answers 200.
+fn ask(paths: &Paths, path: &str) -> Option<String> {
+    let mut stream = UnixStream::connect(run_dir(paths).join("health.sock")).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
+    let mut answer = String::new();
+    stream.take(1024 * 1024).read_to_string(&mut answer).ok()?;
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    (head.split(' ').nth(1) == Some("200")).then(|| body.to_string())
 }
 
-/// Starts the tunnel unless it runs already, and waits until it is ready.
+fn healthy(paths: &Paths, path: &str) -> bool {
+    ask(paths, path).is_some()
+}
+
+/// When OpenAI last answered this client's question for work. A poll may stay open for a while before its answer.
+fn polled_at(paths: &Paths) -> Option<u64> {
+    let metrics = ask(paths, "/metrics")?;
+    let line = metrics.lines().find(|l| l.starts_with("commands_poll_last_successful_timestamp_seconds"))?;
+    let at: f64 = line.rsplit(' ').next()?.parse().ok()?;
+    (at > 0.0).then_some(at as u64)
+}
+
+/// HTTP statuses OpenAI has given this client. `/readyz` says ready even while every one of them is a refusal.
+fn answers(paths: &Paths) -> Vec<u16> {
+    let metrics = ask(paths, "/metrics").unwrap_or_default();
+    let ours = |l: &&str| l.starts_with("http_client_request_duration_seconds_count") && l.contains("/v1/tunnel");
+    let status = |l: &str| l.split_once("http_response_status_code=\"")?.1.split('"').next()?.parse().ok();
+    metrics.lines().filter(ours).filter_map(status).collect()
+}
+
+fn refusal(status: Option<u16>) -> (&'static str, &'static str) {
+    match status {
+        Some(401) => ("BLOCKED", "khóa sai hoặc đã bị xóa (401). Tạo khóa mới rồi chạy lại ntl tunnel setup"),
+        Some(403) => ("BLOCKED_PERMISSION", "khóa thiếu quyền Tunnels Read + Use, hoặc thuộc tổ chức khác (403)"),
+        Some(404) => ("BLOCKED", "không thấy tunnel này trong tổ chức của khóa (404)"),
+        _ => ("BLOCKED", "mất mạng, hoặc khóa hay tunnel bị từ chối"),
+    }
+}
+
+/// Starts the tunnel unless it runs already, and waits until OpenAI has accepted the key.
 pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     let config = load(paths)?;
     let dir = run_dir(paths);
@@ -172,21 +209,18 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     atomic_write(&dir.join("pid"), child.id().to_string().as_bytes(), 0o600)?;
     let end = Instant::now() + START_LIMIT;
     loop {
-        if healthy(paths, "/readyz") {
+        let answers = answers(paths);
+        if answers.iter().any(|s| (200..300).contains(s)) && healthy(paths, "/readyz") {
             return Ok(status(paths));
         }
+        let refused = answers.iter().copied().find(|s| matches!(s, 401 | 403 | 404));
         let ended = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
-        if ended || Instant::now() >= end {
+        if ended || refused.is_some() || Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_file(dir.join("pid"));
-            return err(
-                "BLOCKED",
-                format!(
-                    "tunnel-client không sẵn sàng. Khóa thiếu quyền, sai tunnel hoặc mất mạng. Xem {}",
-                    dir.join("client.log").display()
-                ),
-            );
+            let (code, why) = refusal(refused);
+            return err(code, format!("tunnel-client không sẵn sàng: {why}. Xem {}", dir.join("client.log").display()));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -214,7 +248,7 @@ pub fn status(paths: &Paths) -> Value {
     json!({
         "configured": configured(paths), "running": pid.is_some(), "pid": pid.map(Pid::as_raw_nonzero),
         "live": pid.is_some() && healthy(paths, "/healthz"), "ready": pid.is_some() && healthy(paths, "/readyz"),
-        "log": run_dir(paths).join("client.log"),
+        "polled_at": pid.and_then(|_| polled_at(paths)), "openai_answers": pid.map(|_| answers(paths)), "log": run_dir(paths).join("client.log"),
         "note": "ready chỉ nói tunnel-client hoạt động. Bằng chứng ChatGPT gọi tới là lượt thật, xem ntl modes",
     })
 }
