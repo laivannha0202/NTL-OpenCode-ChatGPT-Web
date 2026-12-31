@@ -47,7 +47,7 @@ pub enum Status {
 
 impl Status {
     /// Occupies the single job slot of its session.
-    fn active(self) -> bool {
+    pub fn active(self) -> bool {
         !matches!(self, Self::Paused | Self::Done | Self::Failed | Self::Blocked)
     }
 }

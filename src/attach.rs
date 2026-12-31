@@ -640,10 +640,13 @@ fn entries(dir: &Path) -> Vec<Meta> {
     all
 }
 
-fn discard(dir: &Path, id: &str) {
-    for ext in ["json", "bin"] {
-        let _ = fs::remove_file(dir.join(format!("{id}.{ext}")));
-    }
+/// Whether nothing of it is left.
+fn discard(dir: &Path, id: &str) -> bool {
+    let gone = |ext: &str| {
+        let removed = fs::remove_file(dir.join(format!("{id}.{ext}")));
+        removed.map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |()| true)
+    };
+    ["json", "bin"].map(gone) == [true, true]
 }
 
 /// Keeps `media` in `dir`, readable by this user only. Returns one summary per item, in order. All or nothing.
@@ -685,7 +688,9 @@ pub fn store(paths: &Paths, dir: &Path, media: &[Media]) -> Res<Vec<Value>> {
         .collect::<Res<Vec<_>>>()
         .and_then(|kept| sync_dir(dir).map(|()| kept));
     if kept.is_err() {
-        media.iter().for_each(|m| discard(dir, &m.id));
+        for m in media {
+            discard(dir, &m.id);
+        }
     }
     kept
 }
@@ -766,10 +771,14 @@ fn tray(paths: &Paths, session: &str) -> Res<Tray> {
         match fate {
             // Another process, or this one, is between the turn and this very step.
             Fate::Committed => {
-                for id in handover.items.iter().filter(|id| valid_id(id).is_ok() && valid_session(&handover.session).is_ok()) {
-                    discard(&root.join(&handover.session), id);
+                let known = |id: &&String| valid_id(id).is_ok() && valid_session(&handover.session).is_ok();
+                let dir = root.join(&handover.session);
+                let stuck: Vec<_> = handover.items.iter().filter(known).filter(|id| !discard(&dir, id)).cloned().collect();
+                // They went with their request. As long as they cannot be removed, the note keeps them out of the next one.
+                if stuck.is_empty() {
+                    relay::end_handover(paths, &link_id);
                 }
-                relay::end_handover(paths, &link_id);
+                leaving.extend(stuck);
             }
             Fate::Pending => leaving.extend(handover.items),
             Fate::Unknown => {
@@ -794,7 +803,8 @@ fn tray(paths: &Paths, session: &str) -> Res<Tray> {
         // What a crash left half written has no entry. Everything here is written under the lock held above.
         for file in fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()) {
             let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if !all.iter().any(|m| m.id == stem) {
+            // An entry that is there and cannot be read just now is not half written.
+            if !all.iter().any(|m| m.id == stem) && !dir.join(format!("{stem}.json")).exists() {
                 let _ = fs::remove_file(file);
             }
         }

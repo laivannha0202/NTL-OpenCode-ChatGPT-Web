@@ -7,6 +7,7 @@
   new-closed A   như trên khi Brave của NTL đã đóng, chỉ một câu. L0-A-dong
   alive      B   phiên đã ghép, thẻ đang sống: một câu tính. L0-B, L2-B
   closed     C   phiên đã ghép, Brave đã đóng: một câu tính. L0-C, R2
+  hidden         P0-03: thu nhỏ mọi cửa sổ NTL, để yên 11 phút, rồi một câu tính. NEN-THU-NHO
   code           L4: một yêu cầu, nhiều tệp, bài chấm độc lập ngoài repo
   clip           L10-clip: bitmap PNG trong clipboard X11 riêng, Ctrl+V trong TUI
   tray           L10-khay: một ảnh dán thẳng và một ảnh qua /ntl-paste, kiểm đúng thứ tự
@@ -175,10 +176,10 @@ def ui(live, results):
     v6.ui(live, results)
 
 
-def small(live, results, cases, closed=False):
+def small(live, results, cases, closed=False, **more):
     if closed:
         ntl(live.ntl, "browser", "close")
-    elif not any(l["mock"] is False and l["card"] == "open" for l in live.links()):
+    elif not more and not any(l["mock"] is False and l["card"] == "open" for l in live.links()):
         raise Stop("chưa có thẻ nào đang mở của phiên này")
     known = {l["session"] for l in live.links()}
     tui = Tui(live)
@@ -188,9 +189,39 @@ def small(live, results, cases, closed=False):
         good = f"{tag}-{a + b}" in flat(screen)
         same = tui.session in known
         for case in cases:
-            results.add(case, good and same and seen["sends"] == 1 and seen["clicks"] == 0, "" if good and same else "sai kết quả hoặc sang phiên khác", same_session=same, **seen)
+            results.add(case, good and same and seen["sends"] == 1 and seen["clicks"] == 0, "" if good and same else "sai kết quả hoặc sang phiên khác", same_session=same, **more, **seen)
     finally:
         tui.close()
+
+
+def minimize(binary):
+    """Thu nhỏ đúng các cửa sổ của trình duyệt NTL, như bấm nút thu nhỏ. Trả số cửa sổ đang thu nhỏ thật."""
+    import ctypes
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XIconifyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int]
+    x.XFlush.argtypes = x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    pid, display = str(ntl(binary, "browser", "status")["pid"]), x.XOpenDisplay(None)
+    mine = [r.split()[0] for r in subprocess.run(["wmctrl", "-lp"], capture_output=True, text=True).stdout.splitlines() if r.split()[2] == pid]
+    for window in mine:
+        x.XIconifyWindow(display, int(window, 16), 0)
+    x.XFlush(display)
+    x.XCloseDisplay(display)
+    time.sleep(2)
+    return sum("window state: Iconic" in subprocess.run(["xprop", "-id", w, "WM_STATE"], capture_output=True, text=True).stdout for w in mine), len(mine)
+
+
+def hidden(live, results):
+    if not windows(live.ntl):
+        # Lấy lại các cửa sổ lần trước bằng chính ntl go, rồi mới thu nhỏ.
+        Tui(live).close()
+        time.sleep(20)
+    small_now, total = minimize(live.ntl)
+    if not total or small_now != total:
+        raise Stop(f"chỉ thu nhỏ được {small_now}/{total} cửa sổ")
+    began = time.time()
+    time.sleep(660)
+    small(live, results, ["NEN-THU-NHO"], minimized=total, hidden_s=round(time.time() - began))
 
 
 class Clipboard:
@@ -285,14 +316,14 @@ def main():
     parser.add_argument("--manifest", type=pathlib.Path)
     parser.add_argument("--again", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("cases", nargs="+", choices=["new", "new-closed", "alive", "closed", "code", "clip", "tray", "images", "pdf", "ui", "two", "models", "status"])
+    parser.add_argument("cases", nargs="+", choices=["new", "new-closed", "alive", "closed", "hidden", "code", "clip", "tray", "images", "pdf", "ui", "two", "models", "status"])
     args = parser.parse_args()
     if not os.path.isabs(args.ntl):
         parser.error("--ntl phải là đường dẫn tuyệt đối")
     manifest = json.loads(args.manifest.read_text()) if args.manifest else None
     if manifest and (why := check(args.ntl, manifest)):
         raise SystemExit(f"FAIL {why}")
-    ids = {"new": "L4-nho", "new-closed": "L0-A-dong", "alive": "L0-B", "closed": "L0-C", "code": "L4", "clip": "L10-clip", "tray": "L10-khay", "images": "L10-anh", "pdf": "L10-pdf", "ui": "L10-ui", "two": "L6", "models": "L5"}
+    ids = {"new": "L4-nho", "new-closed": "L0-A-dong", "alive": "L0-B", "closed": "L0-C", "hidden": "NEN-THU-NHO", "code": "L4", "clip": "L10-clip", "tray": "L10-khay", "images": "L10-anh", "pdf": "L10-pdf", "ui": "L10-ui", "two": "L6", "models": "L5"}
     # Tunnel phải dẫn tới đúng binary này trước khi ca đầu tiên gửi đi.
     tunnel = ntl(args.ntl, "tunnel", "status" if args.dry_run else "start")
     ready = {"tunnel sẵn sàng": tunnel.get("ready"), "tunnel dẫn tới đúng bản này": tunnel.get("other_build") is False and served(args.ntl) == [sha(args.ntl)], "đã xác nhận gói Free": ntl(args.ntl, "browser", "status")["account"] == "free"}
@@ -312,7 +343,7 @@ def main():
             continue
         v6.Tui = Tui
         try:
-            {"new": new, "new-closed": lambda *a: new(*a, closed=True), "alive": lambda *a: small(*a, ["L0-B", "L2-B"]), "closed": lambda *a: small(*a, ["L0-C", "R2"], closed=True), "code": code, "ui": ui, "two": v6.two, "models": v6.models,
+            {"new": new, "new-closed": lambda *a: new(*a, closed=True), "alive": lambda *a: small(*a, ["L0-B", "L2-B"]), "closed": lambda *a: small(*a, ["L0-C", "R2"], closed=True), "hidden": hidden, "code": code, "ui": ui, "two": v6.two, "models": v6.models,
              "clip": lambda *a: pictures(*a, "L10-clip"), "tray": lambda *a: pictures(*a, "L10-khay"), "images": lambda *a: pictures(*a, "L10-anh"), "pdf": lambda *a: pictures(*a, "L10-pdf")}[case](live, results)
         except Stop as why:
             results.add(ids[case], False, f"DỪNG: {why}")

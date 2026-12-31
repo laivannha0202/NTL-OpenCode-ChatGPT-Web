@@ -552,8 +552,8 @@ fn files(paths: &Paths, project: Option<&Project>, id: &str, scope: &str) -> Vec
 }
 
 /// One reference of the skill a task was given. `None`: there is no such file, or the skill was changed or turned off.
-pub fn reference(paths: &Paths, project: &Project, id: &str, name: &str) -> Option<String> {
-    let entry = catalog(paths, Some(project)).into_iter().find(|e| e.id == id && e.state == "enabled")?;
+pub fn reference(paths: &Paths, project: &Project, id: &str, version: &str, name: &str) -> Option<String> {
+    let entry = catalog(paths, Some(project)).into_iter().find(|e| e.id == id && e.version == version && e.state == "enabled")?;
     let found = files(paths, Some(project), id, entry.scope).into_iter().find(|(file, _)| file == name && name != "SKILL.md");
     found.map(|(_, text)| text)
 }

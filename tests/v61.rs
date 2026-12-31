@@ -789,3 +789,63 @@ fn three_rounds_are_all_a_task_gets() {
     assert_eq!(env.ntl(&["status"]).json["round"], 3);
     mcp.close();
 }
+
+#[test]
+fn a_card_that_only_asks_about_its_button_does_not_swallow_another_sessions_request() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    let host = web.host(json!([ask("s0", 'a', text("chờ bấm"))]), &[]);
+    let turn = until("a turn", || Some(idle(&mut mcp, &card)).filter(|t| t["text"].is_string()));
+    mcp.call("relay_sent", json!({"card": card, "turn_id": turn["turn_id"], "outcome": "refused"})).unwrap();
+    // The card shows a button now, and asks every other second whether it still holds.
+    assert_eq!(idle(&mut mcp, &card)["click"], true);
+    drop(host);
+    let _next = web.host(json!([ask("s1", 'b', text("của phiên khác"))]), &[]);
+    web.queued("s1");
+    let answer = until("the button to go", || Some(idle(&mut mcp, &card)).filter(|t| t["click"].is_null()));
+    assert_eq!((&answer["turn_id"], &answer["pair"]), (&Value::Null, &Value::Null), "this answer only ends the button");
+    assert!(taken(&mut mcp, &card)["text"].as_str().unwrap().contains("của phiên khác"));
+}
+
+#[test]
+fn a_request_nobody_waits_for_is_not_carried_and_a_silent_carrier_is_reported() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    let host = web.host(json!([ask("s1", 'a', text("đã tắt"))]), &[]);
+    web.queued("s1");
+    until("an offer", || {
+        let offered = web.links().into_iter().find(|l| l["session"] == "s1")?["carry_until"].is_u64();
+        offered.then_some(())
+    });
+    drop(host);
+    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..2 {
+        assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
+    }
+    let host = web.host(json!([ask("s2", 'b', text("thẻ im lặng"))]), &[]);
+    taken(&mut mcp, &card);
+    host.wait(0, "ĐANG CHỜ ĐOẠN CHAT NHẬN");
+    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null, "and it is not posted again");
+}
+
+#[test]
+fn two_tries_at_one_request_at_the_same_moment_are_one_turn() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    for round in ['a', 'b', 'c'] {
+        let before = web.tasks();
+        let word = format!("cùng lúc {round}");
+        let tries: Vec<_> = (0..3).map(|_| web.host(json!([ask("s0", round, text(&word))]), &[])).collect();
+        let (message, _, token) = receive(&mut mcp, &card);
+        assert!(message.contains(&word));
+        reply(&mut mcp, &token, &format!("trả lời {round}")).unwrap();
+        for host in &tries {
+            host.wait(0, &format!("trả lời {round}"));
+        }
+        assert_eq!(idle(&mut mcp, &card)["text"], Value::Null, "one message for all of them");
+        assert_eq!(web.tasks(), before, "in the task of the session");
+    }
+}

@@ -520,8 +520,9 @@ impl Server {
                 let task = store.authorize(&a.task_token)?;
                 if let Some(name) = a.path.strip_prefix(skills::REFERENCE) {
                     // Only the skill this very request came with.
-                    let id = task.skill.as_deref().and_then(|s| s.split(' ').next()).unwrap_or_default();
-                    return match skills::reference(&self.paths, &store.project, id, name) {
+                    let mut skill = task.skill.as_deref().unwrap_or_default().split(' ');
+                    let (id, version) = (skill.next().unwrap_or_default(), skill.next().unwrap_or_default());
+                    return match skills::reference(&self.paths, &store.project, id, version, name) {
                         Some(text) => Ok(slice(&a, &text, &sha256(text.as_bytes()))),
                         None => err("NOT_FOUND", format!("{}: skill của yêu cầu này không có tệp đó", a.path)),
                     };

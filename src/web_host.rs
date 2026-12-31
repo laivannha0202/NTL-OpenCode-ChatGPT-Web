@@ -341,11 +341,16 @@ impl Host {
                 }
                 // As it is now that nobody else can change it.
                 let link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
-                if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
-                    // Its OpenCode died without saying so.
-                    self.stop(&link, old, project.clone());
+                // The other one may have been an earlier try at this very request.
+                if let Some(turn) = relay::existing(&link, &key) {
+                    turn
+                } else {
+                    if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
+                        // Its OpenCode died without saying so.
+                        self.stop(&link, old, project.clone());
+                    }
+                    self.start(&link, &key, project.clone(), &text, files)?
                 }
-                self.start(&link, &key, project.clone(), &text, files)?
             }
         };
         self.waiting.lock().expect("no panic while held").push((link.clone(), turn.clone(), project.clone()));
@@ -528,7 +533,9 @@ impl Host {
                     }
                 }
                 Some((TurnState::Delivered, _)) => {
-                    if !lost.handed && link.seen_at().is_some_and(|at| now() >= at + resume::GRACE_S) {
+                    // A card that carries it is another chat's, and says nothing here until it is done.
+                    let silent = link.turn.as_ref().filter(|t| t.carried).map(|t| t.changed_at()).or(link.seen_at());
+                    if !lost.handed && silent.is_some_and(|at| now() >= at + resume::GRACE_S) {
                         lost.handed = true;
                         reply.note(
                             "ĐANG CHỜ ĐOẠN CHAT NHẬN: thẻ đã cầm yêu cầu nhưng chưa báo lại. Xem cửa sổ ChatGPT của NTL: có thể nó \
@@ -646,8 +653,17 @@ impl Host {
         attach::finish(&self.paths, &link.session)?;
         // This process holds the link, so whoever wrote the note is gone.
         if let Some((left, _)) = relay::handover(&self.paths, &link.link_id) {
-            if let Some(task_id) = &left.task_id {
-                store.cancel(Some(task_id), Some(&link.session))?;
+            match &left.task_id {
+                Some(task_id) => drop(store.cancel(Some(task_id), Some(&link.session))?),
+                // It may have died right after the task began, before the note could name it.
+                None => {
+                    for task in store.tasks().iter().filter(|t| t.oc_session.as_ref() == Some(&link.session) && t.status.active())
+                    {
+                        if relay::of_task(&self.paths, &task.task_id).is_none() {
+                            store.cancel(Some(&task.task_id), Some(&link.session))?;
+                        }
+                    }
+                }
             }
             relay::end_handover(&self.paths, &link.link_id);
         }

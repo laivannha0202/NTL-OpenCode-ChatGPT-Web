@@ -12,10 +12,11 @@ use crate::settings;
 use crate::util::{NtlError, Res, atomic_write, clip, err, io, now, now_ms, private_dir, random_hex, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// tunnel-client passes one request at a time to a stdio server, so a waiting card holds up every other tool. Short
@@ -541,7 +542,15 @@ impl Link {
 /// own: whatever happens next, it is never handed out again unless the host says that nothing was posted.
 fn carried_by(paths: &Paths, asking: &str, card: &str) -> Res<Option<Value>> {
     let waits = |l: &Link| l.offered() && l.turn.as_ref().is_some_and(|t| t.open() && t.state == TurnState::Queued);
-    let Some(waiting) = all(paths).into_iter().find(|l| l.link_id != asking && waits(l)) else { return Ok(None) };
+    let links = all(paths);
+    let who = |l: &Link| l.card.as_ref().and_then(|c| c.subject.clone());
+    let me = links.iter().find(|l| l.link_id == asking).and_then(who);
+    // Somebody still waits for it, and as far as the site told, it is the same user's.
+    let fits = |l: &&Link| {
+        let other = who(l).is_some_and(|them| me.as_ref().is_some_and(|me| *me != them));
+        l.link_id != asking && waits(l) && !other && orphan(paths, l).is_none()
+    };
+    let Some(waiting) = links.iter().find(fits) else { return Ok(None) };
     let _gate = gate(paths)?;
     if place(paths, &waiting.link_id).is_some() {
         return Ok(None);
@@ -845,35 +854,29 @@ pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str)
         link.turn = Some(turn.clone());
         Ok((true, turn))
     })?;
-    // The tray lets go of its files after this, so the name of the new file has to be on the disk first.
-    crate::util::sync_dir(&dir(paths, link_id))?;
+    // The tray lets go of its files after this, so the name of the new file had better be on the disk first. The cards see
+    // the turn already, so it stands whatever the disk says now.
+    let _ = crate::util::sync_dir(&dir(paths, link_id));
     Ok(turn)
 }
 
 /// From here on neither the card nor ChatGPT can do anything with this turn. ChatGPT itself may go on writing, so the
 /// chat gets nothing new until it is known to be free.
 pub fn cancel(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
-    end(paths, link_id, turn_id, TurnState::Cancelled)
+    end(paths, link_id, turn_id, TurnState::Cancelled, false)
 }
 
 /// The same for a turn whose OpenCode is gone. Nobody called it off, so what ChatGPT says is kept for `ntl report`.
 pub fn leave(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
-    let ended = cancel(paths, link_id, turn_id)?;
-    if ended {
-        update(paths, link_id, |link| {
-            let turn = link.turn.as_mut().filter(|t| t.id == turn_id);
-            Ok((true, turn.map_or((), |t| t.left = true)))
-        })?;
-    }
-    Ok(ended)
+    end(paths, link_id, turn_id, TurnState::Cancelled, true)
 }
 
 /// The same for a turn whose time ran out.
 pub fn expire(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
-    end(paths, link_id, turn_id, TurnState::Expired)
+    end(paths, link_id, turn_id, TurnState::Expired, false)
 }
 
-fn end(paths: &Paths, link_id: &str, turn_id: &str, how: TurnState) -> Res<bool> {
+fn end(paths: &Paths, link_id: &str, turn_id: &str, how: TurnState, left: bool) -> Res<bool> {
     update(paths, link_id, |link| {
         let Some(turn) = link.turn.as_mut().filter(|t| t.id == turn_id && t.state.open()) else {
             return Ok((false, false));
@@ -883,6 +886,7 @@ fn end(paths: &Paths, link_id: &str, turn_id: &str, how: TurnState) -> Res<bool>
             link.stopping = Some(Stopping { turn_id: turn.id.clone(), token_sha256: turn.token_sha256.clone() });
         }
         turn.enter(how);
+        turn.left = left;
         Ok((true, true))
     })
 }
@@ -992,8 +996,25 @@ impl Asker {
     }
 }
 
+/// Pages of cards that were told "nothing for you" last. While a card shows a button it asks only whether the button still
+/// holds, and would drop a request of another session. After its first idle answer it is back in its loop.
+static IDLE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
 /// The card's question: is there something to post? Answers at once if so, or if a turn is under way.
 pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) -> Res<Value> {
+    let view = asker.view.clone().unwrap_or_default();
+    let was_idle = IDLE.lock().expect("no panic while held").contains(&view);
+    let found = look(paths, card, asker, was_idle, abort)?;
+    let mut idle = IDLE.lock().expect("no panic while held");
+    if found["turn_id"].is_null() && found["pair"].is_null() && found["busy"] == false {
+        idle.insert(view);
+    } else {
+        idle.remove(&view);
+    }
+    Ok(found)
+}
+
+fn look(paths: &Paths, card: &str, asker: &Asker, was_idle: bool, abort: &dyn Fn() -> bool) -> Res<Value> {
     let (id, hash) = split(card)?;
     // Every open chat gets its turn in the tunnel, however many there are.
     let open = all(paths).iter().filter(|l| l.card_alive()).count().max(1) as u32;
@@ -1055,12 +1076,13 @@ pub fn next(paths: &Paths, card: &str, asker: &Asker, abort: &dyn Fn() -> bool) 
                 return Ok(found);
             }
         }
-        if !abort()
-            && asker.begins()
-            && load(paths, id).is_some_and(|l| !busy(&l) && l.mode == WebMode::Auto)
-            && let Some(pair) = carried_by(paths, id, &hash)?
-        {
-            return Ok(pair);
+        if !abort() && asker.begins() && load(paths, id).is_some_and(|l| !busy(&l) && l.mode == WebMode::Auto) {
+            if !was_idle {
+                return Ok(json!({"turn_id": null, "busy": false}));
+            }
+            if let Some(pair) = carried_by(paths, id, &hash)? {
+                return Ok(pair);
+            }
         }
         if abort() || Instant::now() >= end {
             return Ok(json!({"turn_id": null, "busy": false}));
@@ -1194,6 +1216,10 @@ pub fn reply(
             && chat != from
         {
             return err("UNAUTHORIZED", "lượt này thuộc một đoạn chat khác");
+        }
+        let known = snapshot.card.as_ref().and_then(|c| c.subject.as_ref());
+        if turn.carried && known.is_some_and(|k| caller.subject.as_ref().is_some_and(|s| s != k)) {
+            return err("UNAUTHORIZED", "lượt này thuộc một tài khoản khác");
         }
         // The host shows this answer with a card of its own.
         let next = snapshot.card.as_ref().map(|c| Card {
