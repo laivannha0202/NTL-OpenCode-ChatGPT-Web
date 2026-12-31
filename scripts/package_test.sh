@@ -3,6 +3,7 @@
 # OLD_NTL=/đường/dẫn/ntl-cũ để thử thêm nâng cấp và quay lại, với dữ liệu mẫu do bản cũ tạo.
 set -euo pipefail
 cd "$(dirname "$0")/../dist"
+dist=$PWD
 sha256sum -c SHA256SUMS
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ntl gói XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 tar -xzf ntl-*-linux-x86_64.tar.gz -C "$tmp"
@@ -64,6 +65,40 @@ mkdir -p "$HOME/.local/share/ntl/browser/chatgpt"; touch "$HOME/.local/share/ntl
 [ -f "$HOME/.local/share/ntl/browser/chatgpt/đăng nhập" ]; echo "PASS gỡ sạch vẫn giữ đăng nhập trình duyệt"
 ./ntl browser forget --yes >/dev/null
 [ ! -e "$HOME/.local/share/ntl/browser/chatgpt" ]; echo "PASS browser forget xóa đăng nhập khi được yêu cầu"
+
+# Cập nhật từ gói cục bộ, trên bản sao của gói trong dist/.
+pkg="$tmp/gói"; mkdir "$pkg"; cp "$dist"/ntl-*-linux-x86_64.tar.gz "$dist/SHA256SUMS" "$pkg/"
+archive=$(echo "$pkg"/ntl-*.tar.gz)
+new=${want#ntl }
+versions="$HOME/.local/share/ntl-versions"
+refused() { if "$@" > "$tmp/refused.txt" 2>&1; then echo "FAIL không bị từ chối: $*" >&2; exit 1; fi; }
+./ntl --json update check "$archive" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["checksum"] == "MATCH" and v["signature"] == "MISSING" and v["arch_ok"] and v["glibc_ok"], v'
+echo "PASS update check"
+refused ./ntl update stage "$archive"; grep -q -- --unsigned "$tmp/refused.txt"; [ ! -e "$versions/$new" ]; echo "PASS gói chưa ký cần --unsigned"
+head -c 100000 "$archive" > "$pkg/hỏng.tar.gz"
+refused ./ntl update stage --unsigned "$pkg/hỏng.tar.gz"; echo "PASS gói hỏng bị từ chối"
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/khóa đúng"; ssh-keygen -q -t ed25519 -N '' -f "$tmp/khóa khác"
+./ntl update trust "$tmp/khóa đúng.pub" >/dev/null
+ssh-keygen -q -Y sign -n ntl-release -f "$tmp/khóa khác" "$archive"
+refused ./ntl update stage --unsigned "$archive"; [ ! -e "$versions/$new" ]; echo "PASS chữ ký sai bị từ chối"
+rm "$archive.sig"
+ssh-keygen -q -Y sign -n ntl-release -f "$tmp/khóa đúng" "$archive"
+old=
+if [ -n "${OLD_NTL:-}" ]; then
+  old=$("$OLD_NTL" --version); old=${old#ntl }
+  if [ "$old" != "$new" ]; then
+    mkdir -p "$versions/$old"; cp "$OLD_NTL" "$versions/$old/ntl"; ln -s "$old" "$versions/current"
+  else old=; fi
+fi
+./ntl --json update stage "$archive" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["status"] == "STAGED" and v["signature"] == "VALID", v'
+./ntl update activate "$new" --yes >/dev/null
+[ "$("$versions/current/ntl" --version)" = "$want" ]; echo "PASS stage và activate $new"
+if [ -n "$old" ]; then
+  ./ntl update rollback --yes >/dev/null
+  [ "$("$versions/current/ntl" --version)" = "ntl $old" ]; echo "PASS update rollback về $old"
+fi
 ./ntl uninstall --purge >/dev/null
+[ -x "$versions/$new/ntl" ]; echo "PASS gỡ sạch giữ các bản trong ntl-versions"
+rm -rf "$versions"
 find "$HOME" -depth -type d -empty -delete
 [ "$before" = "$(cd "$HOME" && find . -type f -exec sha256sum {} + | sort)" ]; echo "PASS gỡ sạch, cấu hình có sẵn còn nguyên"
