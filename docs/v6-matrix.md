@@ -123,9 +123,9 @@ Không thấy lần gọi API model trả phí nào từ ntl. Phí tunnel và h�
 | web_auto | 140 |
 | web_think | 136 |
 | browser | 22 |
-| dashboard | 30 |
-| tunnel | 44 |
-| cargo | 141 |
+| dashboard | 29 |
+| tunnel | 45 |
+| cargo | 140 |
 
 Lần CI: `docs/ci-local.json`, chạy trên máy của chủ repo từ clone sạch, không phải GitHub Actions.
 

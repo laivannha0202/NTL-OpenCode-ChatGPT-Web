@@ -23,7 +23,9 @@ DOCS = re.compile(r"docs/|[^/]+\.md$")
 
 
 def rust_tests():
-    return sum(p.read_text().count("#[test]\n") for folder in ("src", "tests") for p in (ROOT / folder).rglob("*.rs"))
+    # Trong tests/ chỉ tính dòng không thụt vào: mã mẫu trong chuỗi cũng có #[test].
+    count = lambda folder, pattern: sum(len(re.findall(pattern, p.read_text(), re.M)) for p in (ROOT / folder).rglob("*.rs"))
+    return count("src", r"^ *#\[test\]$") + count("tests", r"^#\[test\]$")
 
 
 def problems(report, tests):
