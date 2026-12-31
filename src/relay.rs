@@ -463,9 +463,21 @@ fn may_carry(link: &Link) -> bool {
     card && link.mode == WebMode::Auto && !busy(link) && !link.chat_may_be_busy()
 }
 
+/// Whether the chats of last time, opened again, would bring a card that can carry a request of this link.
+pub fn could_carry(paths: &Paths, link_id: &str) -> bool {
+    let able = |l: &Link| l.link_id != link_id && l.mode == WebMode::Auto && l.card.as_ref().is_some_and(|c| c.begins_chats);
+    all(paths).iter().any(able)
+}
+
 /// Whether a request of this link could go into a new chat right now without the user.
 pub fn can_carry(paths: &Paths, link_id: &str) -> bool {
     all(paths).iter().any(|l| l.link_id != link_id && may_carry(l))
+}
+
+/// The same as `carry`, for cards heard at `since` or later: the others went with a browser that was closed.
+pub fn carry_since(paths: &Paths, link_id: &str, since: u64) -> Res<bool> {
+    let back = |l: &Link| l.link_id != link_id && may_carry(l) && l.seen_at().is_some_and(|at| at >= since);
+    if all(paths).iter().any(back) { carry(paths, link_id) } else { Ok(false) }
 }
 
 /// Offers the waiting request of a link to the cards of other chats, which can post it into a new one. The message has to

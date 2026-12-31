@@ -356,8 +356,19 @@ impl Recovery {
         }
     }
 
+    /// A new session needs the card of another chat, and all of them went with the browser.
+    fn reopen(&self, paths: &Paths) {
+        let helped = |l: &Link| !l.has_card() && l.mode == WebMode::Auto && relay::could_carry(paths, &l.link_id);
+        if !browser::is_running(paths) && relay::waiting(paths, &self.workspace_id).iter().any(helped) {
+            let _ = browser::restore(paths, false);
+        }
+    }
+
     pub fn tick(&mut self, paths: &Paths) {
         self.invite(paths);
+        if settings::load(paths).recover_windows {
+            self.reopen(paths);
+        }
         let Some(link) = self.target(paths).filter(|_| settings::load(paths).recover_windows) else {
             self.lost = None;
             return;

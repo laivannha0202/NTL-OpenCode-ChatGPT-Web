@@ -7,6 +7,7 @@
 //! OpenCode repeats a request after an error inside a stream. So failures are reported before the stream starts, as a
 //! status it does not repeat, or as plain text once it has started; and a repeated request joins the turn it already has.
 use crate::attach;
+use crate::browser;
 use crate::config::{Paths, Project, WebMode};
 use crate::context;
 use crate::policy;
@@ -39,6 +40,8 @@ const HOLD_WAIT: Duration = Duration::from_secs(2);
 const REPAIR_S: u64 = 120;
 /// How long a chat that was lost may take to come back before the request goes to a new one, when that can be done.
 const CARRY_AFTER_S: u64 = 60;
+/// How long the browser and its cards get to come back for a session that has no chat of its own. Measured: 17 seconds.
+const REOPEN_S: u64 = 45;
 /// ChatGPT sometimes writes its answer in the chat and never hands it in. Its tools have long been quiet by then.
 const UNSENT_S: u64 = 90;
 
@@ -354,9 +357,20 @@ impl Host {
         turn: &Turn,
         project: Project,
     ) -> Result<(), Refusal> {
-        // A session without a chat of its own: the card of another chat may post the request into a new one.
-        let mut carrying = !link.has_card() && relay::carry(&self.paths, &link.link_id)?;
-        let code = if link.has_card() || carrying { None } else { Some(relay::new_code(&self.paths, &link.link_id, windows())?) };
+        // A session without a chat of its own: the card of another chat may post the request into a new one. However lately
+        // such a card was heard, it went with the browser.
+        let closed = windows() && !browser::is_running(&self.paths);
+        let mut carrying = !link.has_card() && !closed && relay::carry(&self.paths, &link.link_id)?;
+        let mut reopening = !link.has_card()
+            && !carrying
+            && link.mode == WebMode::Auto
+            && windows()
+            && relay::could_carry(&self.paths, &link.link_id);
+        let code = if link.has_card() || carrying || reopening {
+            None
+        } else {
+            Some(relay::new_code(&self.paths, &link.link_id, windows())?)
+        };
         let store = Store { paths: &self.paths, project: project.clone() };
         let mut work = Work::of(store.load(&turn.task_id).ok().as_ref());
         let began = work.clone();
@@ -368,6 +382,10 @@ impl Host {
             reply.note(
                 "ĐANG MỞ ĐOẠN CHAT MỚI: một thẻ NTL đang mở gửi yêu cầu này vào một đoạn chat riêng, chế độ mặc định của tài khoản. \
                  Bạn không cần làm gì.",
+            );
+        } else if reopening {
+            reply.note(
+                "ĐANG MỞ LẠI cửa sổ ChatGPT của NTL để có thẻ gửi yêu cầu này vào một đoạn chat mới. Bạn không cần làm gì.",
             );
         } else if let Some(code) = code {
             let others = relay::paired(&self.paths, &link.workspace_id, link.mode).len();
@@ -476,7 +494,13 @@ impl Host {
                     });
                 }
                 Some((TurnState::Queued, _)) => {
-                    if std::mem::replace(&mut carrying, link.offered()) && !carrying && !link.has_card() {
+                    let mut nobody = std::mem::replace(&mut carrying, link.offered()) && !carrying && !link.has_card();
+                    if reopening {
+                        carrying = relay::carry_since(&self.paths, &link.link_id, lost.asked + 1)?;
+                        reopening = !carrying && now() < lost.asked + REOPEN_S;
+                        nobody = !carrying && !reopening;
+                    }
+                    if nobody {
                         let code = relay::new_code(&self.paths, &link.link_id, windows())?;
                         reply.note(
                             "Không thẻ nào gửi được yêu cầu vào đoạn chat mới. Chưa có gì được gửi, bạn không phải gõ lại.",
