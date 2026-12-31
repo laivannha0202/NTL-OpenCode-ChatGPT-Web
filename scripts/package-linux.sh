@@ -21,7 +21,11 @@ stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 root="$stage/$name"
 mkdir -p "$root/scripts" "$root/fixtures"
 install -m 755 "$bin" "$root/ntl"
-install -m 755 scripts/demo.sh scripts/fixture.sh scripts/live_test.py scripts/live_web.py scripts/nhap-khoa.sh "$root/scripts/"
+install -m 755 scripts/demo.sh scripts/fixture.sh scripts/nhap-khoa.sh "$root/scripts/"
+# Mọi công cụ thử thật, trừ bài tự kiểm của chúng (cần mã nguồn). Skills đã nhúng trong binary.
+for tool in scripts/live*.py; do
+  case $tool in scripts/live_test_test.py | scripts/live_web_test.py) ;; *) install -m 755 "$tool" "$root/scripts/" ;; esac
+done
 install -m 644 scripts/terminal.py "$root/scripts/"
 cp -r fixtures/sum "$root/fixtures/"
 cp ./*.md LICENSE "$root/"
