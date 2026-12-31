@@ -67,7 +67,7 @@ def visits(count, seconds=20):
 
 
 def recovers():
-    """ntl go khi thẻ vắng: cửa sổ cũ trước, rồi đoạn chat đã lưu. Thẻ còn sống thì không đụng tới trình duyệt."""
+    """ntl go khi thẻ vắng: đoạn chat đã lưu, không có thì cửa sổ cũ. Thẻ còn sống thì không đụng tới trình duyệt."""
     repo, state, link = WORK / "repo", WORK / "home/.local/state/ntl", "a" * 16
     subprocess.run([HERE / "scripts/fixture.sh", repo], check=True)
     fake = WORK / "bin/opencode"
@@ -111,12 +111,17 @@ esac
     ok(go(3) == [] and ntl("browser", "status")["running"] is False, "thẻ còn sống: ntl go không mở cửa sổ hay thẻ nào")
     card(500)
     lines = go(26)
-    ok(len(lines) == 2 and "--restore-last-session" in lines[0] and chat not in lines[0], "thẻ vắng, trình duyệt đóng: mở lại cửa sổ với các thẻ lần trước", lines)
-    ok(lines[1].endswith(" " + chat) and "--new-window" not in lines[1], "vẫn vắng: mở đúng đoạn chat đã lưu trong cửa sổ đang có, một lần", lines)
+    ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}") and "--restore-last-session" not in lines[0], "thẻ vắng, đã lưu đoạn chat: mở đúng đoạn đó trong cửa sổ riêng, một lần", lines)
     ok(go(24) == [], "vừa mở rồi: lần sau không mở chồng thêm")
     card(500, "hai")
     (WORK / "argv").write_text("")
-    ok(go(24) == [], "thẻ đã sang đoạn chat khác: liên kết cũ không được dùng", argv())
+    ntl("browser", "close")
+    lines = go(24)
+    ok(len(lines) == 1 and "--restore-last-session" in lines[0] and chat not in lines[0], "thẻ đã sang đoạn chat khác: liên kết cũ không được dùng, chỉ mở lại cửa sổ với các thẻ lần trước", lines)
+    run("settings", "recover_windows", "off")
+    card(500, "ba")
+    ntl("browser", "close")
+    ok(go(8) == [], "tắt recover_windows: ntl không tự mở gì")
     shown = json.loads(run("modes").stdout)["relay"][0]
     ok(shown["chat_saved"] is False and "chatgpt.com/c/" not in json.dumps(shown), "ntl modes không in liên kết")
 
