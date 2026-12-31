@@ -123,7 +123,7 @@ Không thấy lần gọi API model trả phí nào từ ntl. Phí tunnel và h�
 | web_auto | 140 |
 | web_think | 136 |
 | browser | 22 |
-| dashboard | 29 |
+| dashboard | 34 |
 | tunnel | 45 |
 | cargo | 140 |
 
