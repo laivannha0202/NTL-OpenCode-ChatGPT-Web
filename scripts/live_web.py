@@ -147,7 +147,7 @@ def flat(screen):
 
 def check_fix(live, task):
     """Bằng chứng của Rust và một bài thử riêng mà ChatGPT không biết, chạy trong sandbox."""
-    report = live.call("report")
+    report = live.call("report", "--task", task)
     if report.get("task_id") != task:
         return "không đọc được báo cáo của đúng task"
     if report["changed_files"] != ["calc.py"]:

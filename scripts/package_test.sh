@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Thử gói trong dist/ như người dùng mới: HOME tạm có dấu cách, không có mã nguồn, không sudo.
-# OLD_NTL=/đường/dẫn/ntl-0.3.0 để thử thêm nâng cấp và quay lại, với dữ liệu mẫu do bản cũ tạo.
+# OLD_NTL=/đường/dẫn/ntl-cũ để thử thêm nâng cấp và quay lại, với dữ liệu mẫu do bản cũ tạo.
 set -euo pipefail
 cd "$(dirname "$0")/../dist"
 sha256sum -c SHA256SUMS
@@ -17,12 +17,15 @@ for k in sys.argv[1].split("."): v=v[int(k)] if k.isdigit() else v[k]
 print(v)' "$1"; }
 
 find . -type f -printf '%P\n' | grep -v '^MANIFEST.txt$' | LC_ALL=C sort | diff - MANIFEST.txt
-for f in ntl scripts/demo.sh scripts/fixture.sh; do [ -x "$f" ] || { echo "FAIL $f không chạy được" >&2; exit 1; }; done
+for f in ntl scripts/demo.sh scripts/fixture.sh scripts/live_web.py scripts/nhap-khoa.sh; do [ -x "$f" ] || { echo "FAIL $f không chạy được" >&2; exit 1; }; done
 if grep -rIlE '/home/[a-z]|ghp_|sk-[A-Za-z0-9]{16}' . | grep -v THIRD_PARTY_LICENSES; then echo "FAIL gói chứa đường dẫn cá nhân hoặc khóa" >&2; exit 1; fi
 want=$(python3 -c 'import json; print("ntl", json.load(open("BUILD.json"))["version"])')
 [ "$(./ntl --version)" = "$want" ]; echo "PASS $want"
 ./ntl doctor > "$tmp/doctor.txt" || { cat "$tmp/doctor.txt"; exit 1; }
 grep -q '^PASS *sandbox' "$tmp/doctor.txt"; echo "PASS doctor offline"
+scripts/nhap-khoa.sh --help | grep -q TUNNEL_ID
+scripts/live_web.py --ntl ./ntl status | grep -q '^think L1=NOT_RUN'; echo "PASS công cụ thử thật chạy được từ gói"
+rm -rf "$HOME/.config/ntl" "$HOME/.local" "$HOME/.cache" scripts/__pycache__
 scripts/demo.sh ./ntl | grep -q '+    return a + b'; echo "PASS demo đỏ rồi xanh"
 
 if [ -n "${OLD_NTL:-}" ]; then

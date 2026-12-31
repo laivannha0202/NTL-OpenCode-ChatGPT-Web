@@ -95,6 +95,8 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/check_report.py
       - run: python3 scripts/check_report_v4.py
+      - run: python3 scripts/check_report_v51.py
+      - run: python3 scripts/check_secrets.py
       - run: python3 scripts/live_test_test.py
 
   # The one check to require: a skipped or cancelled job fails it.

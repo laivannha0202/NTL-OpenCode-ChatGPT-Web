@@ -9,16 +9,25 @@ cargo build --release --locked
 cargo build --locked
 python3 scripts/check_report.py
 python3 scripts/check_report_v4.py
+python3 scripts/check_report_v51.py
+python3 scripts/check_secrets.py
 python3 scripts/live_test_test.py
+python3 scripts/live_web_test.py target/release/ntl
 python3 scripts/check_docs.py target/release/ntl
 if [ "${SKIP_OPENCODE:-}" = 1 ]; then
   echo "SKIPPED plugin và TUI: SKIP_OPENCODE=1"
 else
   scripts/typecheck-plugin.sh
+  echo "== opencode"
   python3 scripts/opencode_test.py target/release/ntl
-  # Hai bài này tự in SKIPPED khi máy không có trình duyệt họ Chromium.
-  python3 scripts/web_test.py target/release/ntl
+  # Ba bài này tự in SKIPPED khi máy không có trình duyệt họ Chromium.
+  for mode in auto think; do
+    echo "== web_$mode"
+    python3 scripts/web_test.py target/release/ntl "$mode"
+  done
+  echo "== browser"
   python3 scripts/browser_test.py target/debug/ntl
 fi
 # Tự in SKIPPED khi chưa có tunnel-client.
+echo "== tunnel"
 python3 scripts/tunnel_test.py target/release/ntl
