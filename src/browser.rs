@@ -205,6 +205,10 @@ fn running(profile: &Path) -> Option<Pid> {
     (ours && owner == getuid().as_raw()).then(|| Pid::from_raw(pid)).flatten()
 }
 
+pub fn is_running(paths: &Paths) -> bool {
+    running(&profile(paths)).is_some()
+}
+
 fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + limit;
     while !done() {

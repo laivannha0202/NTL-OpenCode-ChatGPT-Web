@@ -332,13 +332,16 @@ impl Recovery {
     }
 
     fn target(&mut self, paths: &Paths) -> Option<Link> {
+        // Without a browser there is no card to wait for, however lately it was heard.
+        let lost = |l: &Link| l.silent() || (l.paired() && !l.chat_may_be_busy() && !browser::is_running(paths));
         if let Some(link) = self.first.as_ref().and_then(|id| relay::load(paths, id)) {
-            if !link.silent() {
+            let lost = lost(&link);
+            if !lost {
                 self.first = None;
             }
-            return Some(link).filter(Link::silent);
+            return lost.then_some(link);
         }
-        relay::waiting(paths, &self.workspace_id).into_iter().find(Link::silent)
+        relay::waiting(paths, &self.workspace_id).into_iter().find(lost)
     }
 
     fn invite(&self, paths: &Paths) {
