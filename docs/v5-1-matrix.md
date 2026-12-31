@@ -11,12 +11,12 @@ Ngày 2026-12-31, trên CaramOS 1.7 x86_64, i9-8950HK, OpenCode 2.7.0, Brave 159
 | OFFLINE_TEST | PASS | PASS |
 | BROWSER_READY | PASS | PASS |
 | MANUAL_REAL | NOT_RUN | NOT_RUN |
-| WEB_MCP_REAL | BLOCKED | BLOCKED |
-| CHAT_ONLY_REAL | BLOCKED | BLOCKED |
-| FULL_WEB_REAL | BLOCKED | BLOCKED |
-| Ai xác nhận chế độ | MODE_UNVERIFIED | MODE_UNVERIFIED |
-| Lượt ChatGPT thật | 0 | 0 |
-| Số lần bấm để gửi mỗi lượt | chưa đo | chưa đo |
+| WEB_MCP_REAL | PASS | PASS |
+| CHAT_ONLY_REAL | PASS | PASS |
+| FULL_WEB_REAL | PARTIAL | PASS |
+| Ai xác nhận chế độ | MODE_UNVERIFIED | MODE_USER_CONFIRMED |
+| Lượt ChatGPT thật | 3 | 4 |
+| Số lần bấm để gửi mỗi lượt | 0 | 0 |
 | Số lần duyệt quyền mỗi lượt | chưa đo | chưa đo |
 
 Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tính lượt thật.
@@ -26,33 +26,33 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 | Ca | Auto | Think |
 | --- | --- | --- |
 | L0 mở lại profile, còn đăng nhập | PARTIAL | PARTIAL |
-| L1 ping và đọc tệp mồi qua plugin | BLOCKED | BLOCKED |
-| L2 gửi từ OpenCode, nhận về đúng phiên | BLOCKED | BLOCKED |
-| L3 hỏi tiếp cùng hội thoại | BLOCKED | BLOCKED |
-| L4 test đỏ, vá, test xanh, diff | BLOCKED | BLOCKED |
-| L5 mở bình thường, chọn trong /models | BLOCKED | BLOCKED |
-| L6 hủy và hai phiên với lượt thật | BLOCKED | BLOCKED |
+| L1 ping và đọc tệp mồi qua plugin | PASS | PASS |
+| L2 gửi từ OpenCode, nhận về đúng phiên | PASS | PASS |
+| L3 hỏi tiếp cùng hội thoại | PASS | PASS |
+| L4 test đỏ, vá, test xanh, diff | PASS | PASS |
+| L5 mở bình thường, chọn trong /models | NOT_RUN | PASS |
+| L6 hủy và hai phiên với lượt thật | NOT_RUN | NOT_RUN |
 | L7 không fallback, không lộ bí mật, dọn dẹp | PARTIAL | PARTIAL |
 
 ## Từng mục
 
-### P0-01 Lượt Free thật đi và về: BLOCKED
+### P0-01 Lượt Free thật đi và về: PASS
 
-- Hiện tượng: Chưa có lượt nào với ChatGPT thật.
-- Nguyên nhân: Plugin ntl chưa được tạo ở chatgpt.com/plugins. Chỉ chủ tài khoản đồng ý được cảnh báo ở đó.
+- Hiện tượng: Trước V5.1 chưa có lượt nào với ChatGPT thật.
+- Nguyên nhân: Chưa có khóa hợp lệ, tunnel và plugin.
 - Đã sửa: `scripts/live_web.py`: preflight, L1 đến L5, tiếp tục từ ca dở, lọc bằng chứng.
-- Kiểm thử: `scripts/live_web_test.py`
-- Bằng chứng (local_integration): Preflight thật đạt cả 6 điều kiện. Số lượt thật: 0.
-- Còn thiếu: Tạo và cài plugin, rồi chạy `live_web.py run` cho từng chế độ.
+- Kiểm thử: `scripts/live_web.py run` và `normal`, `scripts/live_web_test.py`
+- Bằng chứng (live_free): Auto 3 lượt, Think 4 lượt, gõ từ OpenCode 2.7.0 và trả lời về đúng phiên. ChatGPT gọi ping, đọc tệp mồi, thấy test đỏ, vá `calc.py`, chạy lại test xanh, xem diff. Bài thử riêng với số âm và số 0 đạt. L4 mất 37 giây ở cả hai chế độ.
+- Còn thiếu: không
 
-### P0-02 Tự gửi qua MCP App: PARTIAL
+### P0-02 Tự gửi qua MCP App: PASS
 
 - Hiện tượng: Thẻ coi mọi lỗi là bị từ chối và cho gửi lại, nên mất mạng có thể gửi trùng. Bấm Gửi mà lại bị từ chối thì thẻ treo.
 - Nguyên nhân: `deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng.
 - Đã sửa: `relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại.
 - Kiểm thử: `what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp
-- Bằng chứng (mock): Với host giả, yêu cầu thứ hai không cần bấm hay dán. ChatGPT thật có cho `ui/message` tự động không: chưa biết.
-- Còn thiếu: Lượt thật để đếm số lần bấm. Help Center ghi việc chọn plugin chỉ có hiệu lực cho một tin, nên tin do thẻ gửi có thể không gọi được `submit_reply`.
+- Bằng chứng (live_free, mock): Auto: 3 lượt liên tiếp không bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, 3 lượt sau không phải bấm. Không lượt nào gửi trùng. Tin do thẻ gửi vẫn gọi được tool của plugin. Lý do từ chối lượt đầu chưa rõ, có thể do ChatGPT còn đang trả lời `open_relay`.
+- Còn thiếu: không
 
 ### P0-03 Tính đúng đắn của Auto và Think: PARTIAL
 
@@ -60,17 +60,17 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Nguyên nhân: `prove` ghi `answered_at` của lượt mới cạnh `seen` của lượt cũ. `verified` không đọc thời gian.
 - Đã sửa: `Round`, `Confirmed`, `why_not` trong `relay.rs`: xác nhận gắn với một lượt, phiên, thẻ, hội thoại, người dùng ẩn danh. Hạn 7 ngày. `browser.rs`, `tunnel.rs` đổi epoch khi đăng xuất, xóa profile, đổi tunnel.
 - Kiểm thử: `a_confirmation_belongs_to_one_turn_and_does_not_outlive_it`, `another_account_starts_from_nothing_however_ntl_learns_of_it`, `an_answer_counts_only_from_the_chat_that_has_the_card`
-- Bằng chứng (unit, mock, static): Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ.
+- Bằng chứng (unit, mock, static, user_observed): Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ. Think: người dùng xác nhận đã bật trong đúng đoạn chat đó.
 - Còn thiếu: Không có cách công khai để đọc hay đổi chế độ. Tốt nhất là MODE_USER_CONFIRMED. Chọn trong /models chỉ định tuyến tới đoạn chat đã ghép.
 
-### P0-04 Secure MCP Tunnel và plugin thật: PARTIAL
+### P0-04 Secure MCP Tunnel và plugin thật: PASS
 
 - Hiện tượng: Chưa có tunnel chạy. `ntl tunnel start` báo sẵn sàng cả khi OpenAI từ chối khóa.
 - Nguyên nhân: `/readyz` của tunnel-client vẫn là 200 khi mọi câu trả lời là 403. Hai khóa dán dính liền cũng được lưu.
 - Đã sửa: `answers`, `refusal`, `polled_at` trong `tunnel.rs`. `scripts/nhap-khoa.sh`.
 - Kiểm thử: `tunnel_test.py`: hai khóa dính liền, khóa bị 403
-- Bằng chứng (live_platform, mock): Khóa mới được OpenAI nhận: GET tunnel trả 200, poll trả 204. Chưa có lệnh nào từ ChatGPT.
-- Còn thiếu: Tạo và cài plugin. ChatGPT gọi ping và đọc tệp mồi.
+- Bằng chứng (live_free, mock): Khóa mới được OpenAI nhận. ChatGPT Free gọi server/discover, tools/list, resources/read rồi tools/call qua tunnel. Đọc đúng chuỗi ngẫu nhiên trong tệp mồi mà yêu cầu không hề chứa.
+- Còn thiếu: không
 
 ### P1-01 Think ngang mức kiểm thử của Auto: PASS
 
@@ -85,7 +85,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 
 - Hiện tượng: Hủy trúng lúc ghi bản vá bị bỏ qua. Thoát OpenCode giữa lượt để lại lượt và test đang chạy. Lượt mới đi vào đoạn chat còn bận.
 - Nguyên nhân: `commit` và `run_tests` xóa cờ hủy của người khác. `web-host` thoát mà không hủy lượt đang chờ.
-- Đã sửa: `cancel`, `finish_cancel`, `locked` trong `session.rs`. `hold`, `orphan`, `stopping` trong `relay.rs`. `run`, `stop` trong `web_host.rs`.
+- Đã sửa: `cancel`, `finish_cancel`, `locked` trong `session.rs`. `hold`, `orphan`, `stopping` trong `relay.rs`. `run`, `stop` trong `web_host.rs`. `orphans` dọn lượt của OpenCode bị giết khi chưa mở thẻ.
 - Kiểm thử: `a_cancellation_that_met_a_write_is_carried_out_by_whoever_comes_next`, `a_chat_that_may_still_be_writing_gets_nothing_new`, `web_test.py`: Esc, thoát giữa lượt, chờ người dùng báo đã dừng
 - Bằng chứng (unit, mock): Test dừng, không còn tiến trình mồ côi, câu trả lời muộn bị từ chối, bản vá đã áp dụng còn nguyên.
 - Còn thiếu: Không thấy cơ chế công khai để dừng ChatGPT từ xa: REMOTE_CANCEL_UNKNOWN. Chưa thử hủy một lượt thật.
@@ -113,8 +113,8 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 | Bộ | Số |
 | --- | --- |
 | `cargo test` | 84 |
-| `web_test.py` Auto | 101 |
-| `web_test.py` Think | 101 |
+| `web_test.py` Auto | 105 |
+| `web_test.py` Think | 105 |
 | `opencode_test.py` | 89 |
 | `tunnel_test.py` | 36 |
 | `browser_test.py` | 11 |

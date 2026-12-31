@@ -220,7 +220,9 @@ def normal(live):
     if not live.preflight():
         raise Stop("chưa đủ điều kiện, chưa gửi gì")
     tag, a, b = secrets.token_hex(3), secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
-    tui = Tui(live)
+    # Thẻ còn mở thì dùng lại phiên của nó, để không phải ghép thêm một đoạn chat.
+    old = next((l for l in live.call("modes")["relay"] if l["mode"] == live.mode and l["card"] == "open" and not l["mock"]), None)
+    tui = Tui(live, session=old and old["session"])
     try:
         name = f"GPT Web Free {live.mode.capitalize()}"
         tui.term.slash("/models", f"{name} [MODE_USER_CONFIRMED]", "/models có chế độ này, không cần --trial")

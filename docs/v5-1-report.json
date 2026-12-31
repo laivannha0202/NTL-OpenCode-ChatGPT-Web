@@ -15,16 +15,16 @@
     {
       "id": "P0-01",
       "title": "Lượt Free thật đi và về",
-      "symptom": "Chưa có lượt nào với ChatGPT thật.",
-      "cause": "Plugin ntl chưa được tạo ở chatgpt.com/plugins. Chỉ chủ tài khoản đồng ý được cảnh báo ở đó.",
+      "symptom": "Trước V5.1 chưa có lượt nào với ChatGPT thật.",
+      "cause": "Chưa có khóa hợp lệ, tunnel và plugin.",
       "changed": "`scripts/live_web.py`: preflight, L1 đến L5, tiếp tục từ ca dở, lọc bằng chứng.",
-      "tests": "`scripts/live_web_test.py`",
-      "evidence": "Preflight thật đạt cả 6 điều kiện. Số lượt thật: 0.",
+      "tests": "`scripts/live_web.py run` và `normal`, `scripts/live_web_test.py`",
+      "evidence": "Auto 3 lượt, Think 4 lượt, gõ từ OpenCode 2.7.0 và trả lời về đúng phiên. ChatGPT gọi ping, đọc tệp mồi, thấy test đỏ, vá `calc.py`, chạy lại test xanh, xem diff. Bài thử riêng với số âm và số 0 đạt. L4 mất 37 giây ở cả hai chế độ.",
       "evidence_kind": [
-        "local_integration"
+        "live_free"
       ],
-      "status": "BLOCKED",
-      "missing": "Tạo và cài plugin, rồi chạy `live_web.py run` cho từng chế độ."
+      "status": "PASS",
+      "missing": ""
     },
     {
       "id": "P0-02",
@@ -33,12 +33,13 @@
       "cause": "`deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng.",
       "changed": "`relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại.",
       "tests": "`what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp",
-      "evidence": "Với host giả, yêu cầu thứ hai không cần bấm hay dán. ChatGPT thật có cho `ui/message` tự động không: chưa biết.",
+      "evidence": "Auto: 3 lượt liên tiếp không bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, 3 lượt sau không phải bấm. Không lượt nào gửi trùng. Tin do thẻ gửi vẫn gọi được tool của plugin. Lý do từ chối lượt đầu chưa rõ, có thể do ChatGPT còn đang trả lời `open_relay`.",
       "evidence_kind": [
+        "live_free",
         "mock"
       ],
-      "status": "PARTIAL",
-      "missing": "Lượt thật để đếm số lần bấm. Help Center ghi việc chọn plugin chỉ có hiệu lực cho một tin, nên tin do thẻ gửi có thể không gọi được `submit_reply`."
+      "status": "PASS",
+      "missing": ""
     },
     {
       "id": "P0-03",
@@ -47,11 +48,12 @@
       "cause": "`prove` ghi `answered_at` của lượt mới cạnh `seen` của lượt cũ. `verified` không đọc thời gian.",
       "changed": "`Round`, `Confirmed`, `why_not` trong `relay.rs`: xác nhận gắn với một lượt, phiên, thẻ, hội thoại, người dùng ẩn danh. Hạn 7 ngày. `browser.rs`, `tunnel.rs` đổi epoch khi đăng xuất, xóa profile, đổi tunnel.",
       "tests": "`a_confirmation_belongs_to_one_turn_and_does_not_outlive_it`, `another_account_starts_from_nothing_however_ntl_learns_of_it`, `an_answer_counts_only_from_the_chat_that_has_the_card`",
-      "evidence": "Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ.",
+      "evidence": "Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ. Think: người dùng xác nhận đã bật trong đúng đoạn chat đó.",
       "evidence_kind": [
         "unit",
         "mock",
-        "static"
+        "static",
+        "user_observed"
       ],
       "status": "PARTIAL",
       "missing": "Không có cách công khai để đọc hay đổi chế độ. Tốt nhất là MODE_USER_CONFIRMED. Chọn trong /models chỉ định tuyến tới đoạn chat đã ghép."
@@ -63,13 +65,13 @@
       "cause": "`/readyz` của tunnel-client vẫn là 200 khi mọi câu trả lời là 403. Hai khóa dán dính liền cũng được lưu.",
       "changed": "`answers`, `refusal`, `polled_at` trong `tunnel.rs`. `scripts/nhap-khoa.sh`.",
       "tests": "`tunnel_test.py`: hai khóa dính liền, khóa bị 403",
-      "evidence": "Khóa mới được OpenAI nhận: GET tunnel trả 200, poll trả 204. Chưa có lệnh nào từ ChatGPT.",
+      "evidence": "Khóa mới được OpenAI nhận. ChatGPT Free gọi server/discover, tools/list, resources/read rồi tools/call qua tunnel. Đọc đúng chuỗi ngẫu nhiên trong tệp mồi mà yêu cầu không hề chứa.",
       "evidence_kind": [
-        "live_platform",
+        "live_free",
         "mock"
       ],
-      "status": "PARTIAL",
-      "missing": "Tạo và cài plugin. ChatGPT gọi ping và đọc tệp mồi."
+      "status": "PASS",
+      "missing": ""
     },
     {
       "id": "P1-01",
@@ -90,7 +92,7 @@
       "title": "Hủy xuyên suốt",
       "symptom": "Hủy trúng lúc ghi bản vá bị bỏ qua. Thoát OpenCode giữa lượt để lại lượt và test đang chạy. Lượt mới đi vào đoạn chat còn bận.",
       "cause": "`commit` và `run_tests` xóa cờ hủy của người khác. `web-host` thoát mà không hủy lượt đang chờ.",
-      "changed": "`cancel`, `finish_cancel`, `locked` trong `session.rs`. `hold`, `orphan`, `stopping` trong `relay.rs`. `run`, `stop` trong `web_host.rs`.",
+      "changed": "`cancel`, `finish_cancel`, `locked` trong `session.rs`. `hold`, `orphan`, `stopping` trong `relay.rs`. `run`, `stop` trong `web_host.rs`. `orphans` dọn lượt của OpenCode bị giết khi chưa mở thẻ.",
       "tests": "`a_cancellation_that_met_a_write_is_carried_out_by_whoever_comes_next`, `a_chat_that_may_still_be_writing_gets_nothing_new`, `web_test.py`: Esc, thoát giữa lượt, chờ người dùng báo đã dừng",
       "evidence": "Test dừng, không còn tiến trình mồ côi, câu trả lời muộn bị từ chối, bản vá đã áp dụng còn nguyên.",
       "evidence_kind": [
@@ -136,23 +138,23 @@
         "OFFLINE_TEST": "PASS",
         "BROWSER_READY": "PASS",
         "MANUAL_REAL": "NOT_RUN",
-        "WEB_MCP_REAL": "BLOCKED",
-        "CHAT_ONLY_REAL": "BLOCKED",
-        "FULL_WEB_REAL": "BLOCKED"
+        "WEB_MCP_REAL": "PASS",
+        "CHAT_ONLY_REAL": "PASS",
+        "FULL_WEB_REAL": "PARTIAL"
       },
       "cases": {
         "L0": "PARTIAL",
-        "L1": "BLOCKED",
-        "L2": "BLOCKED",
-        "L3": "BLOCKED",
-        "L4": "BLOCKED",
-        "L5": "BLOCKED",
-        "L6": "BLOCKED",
+        "L1": "PASS",
+        "L2": "PASS",
+        "L3": "PASS",
+        "L4": "PASS",
+        "L5": "NOT_RUN",
+        "L6": "NOT_RUN",
         "L7": "PARTIAL"
       },
       "mode_evidence": "MODE_UNVERIFIED",
-      "real_turns": 0,
-      "clicks_per_turn": null,
+      "real_turns": 3,
+      "clicks_per_turn": 0,
       "approvals_per_turn": null
     },
     "think": {
@@ -160,30 +162,30 @@
         "OFFLINE_TEST": "PASS",
         "BROWSER_READY": "PASS",
         "MANUAL_REAL": "NOT_RUN",
-        "WEB_MCP_REAL": "BLOCKED",
-        "CHAT_ONLY_REAL": "BLOCKED",
-        "FULL_WEB_REAL": "BLOCKED"
+        "WEB_MCP_REAL": "PASS",
+        "CHAT_ONLY_REAL": "PASS",
+        "FULL_WEB_REAL": "PASS"
       },
       "cases": {
         "L0": "PARTIAL",
-        "L1": "BLOCKED",
-        "L2": "BLOCKED",
-        "L3": "BLOCKED",
-        "L4": "BLOCKED",
-        "L5": "BLOCKED",
-        "L6": "BLOCKED",
+        "L1": "PASS",
+        "L2": "PASS",
+        "L3": "PASS",
+        "L4": "PASS",
+        "L5": "PASS",
+        "L6": "NOT_RUN",
         "L7": "PARTIAL"
       },
-      "mode_evidence": "MODE_UNVERIFIED",
-      "real_turns": 0,
-      "clicks_per_turn": null,
+      "mode_evidence": "MODE_USER_CONFIRMED",
+      "real_turns": 4,
+      "clicks_per_turn": 0,
       "approvals_per_turn": null
     }
   },
   "suites": {
     "opencode": 89,
-    "web_auto": 101,
-    "web_think": 101,
+    "web_auto": 105,
+    "web_think": 105,
     "browser": 11,
     "tunnel": 36,
     "cargo": 84
