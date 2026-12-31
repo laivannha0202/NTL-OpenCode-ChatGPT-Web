@@ -104,6 +104,15 @@ pub fn run(paths: Paths, root: &Path, command: &[String]) -> Res<u8> {
     Ok(status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1) as u8)
 }
 
+/// Cancels a request under way as Esc in OpenCode does: the card and ChatGPT lose the turn, then its task ends.
+pub fn stop_turn(paths: &Paths, link: &Link, turn: &Turn, project: Option<Project>) {
+    if relay::cancel(paths, &link.link_id, &turn.id).unwrap_or(true)
+        && let Some(project) = project
+    {
+        let _ = Store { paths, project }.cancel(Some(&turn.task_id), Some(&link.session));
+    }
+}
+
 struct Request {
     session: String,
     model: String,
@@ -427,9 +436,7 @@ impl Host {
 
     /// The relay first, so a late answer is refused; then the task, which stops its test and drops its token.
     fn stop(&self, link: &Link, turn: &Turn, project: Project) {
-        if relay::cancel(&self.paths, &link.link_id, &turn.id).unwrap_or(true) {
-            let _ = Store { paths: &self.paths, project }.cancel(Some(&turn.task_id), Some(&link.session));
-        }
+        stop_turn(&self.paths, link, turn, Some(project));
     }
 }
 

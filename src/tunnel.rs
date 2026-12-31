@@ -1,7 +1,8 @@
 //! Runs OpenAI's tunnel-client in front of `ntl mcp serve --web`, so ChatGPT can reach this machine.
 //!
-//! The runtime key is typed once into a hidden prompt and kept in one private file. Only tunnel-client is told where it
-//! is; ntl never puts it on a command line, in an environment or in a log. ntl creates nothing on the Platform.
+//! The runtime key is typed once into a hidden prompt and kept in one private file, or, when the user asks, in the
+//! desktop's Secret Service. Only tunnel-client is told where it is; ntl never puts it on a command line, in an
+//! environment or in a log. ntl creates nothing on the Platform.
 use crate::capability::find_program;
 use crate::config::Paths;
 use crate::guard::{KEEP_ENV, KEEP_NETWORK_ENV};
@@ -34,6 +35,38 @@ struct Config {
     /// Only for a control plane on this machine, as in the tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_plane: Option<String>,
+    #[serde(default, skip_serializing_if = "KeyStore::is_file")]
+    key_store: KeyStore,
+}
+
+/// Where the runtime key rests between starts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyStore {
+    /// Tệp 0600 trong thư mục cấu hình
+    #[default]
+    File,
+    /// Secret Service của desktop, qua secret-tool
+    Keyring,
+}
+
+impl KeyStore {
+    fn is_file(&self) -> bool {
+        *self == Self::File
+    }
+
+    fn limits(self) -> &'static str {
+        match self {
+            Self::File => {
+                "khóa nằm không mã hóa trong tệp 0600: mọi chương trình chạy bằng user của bạn đọc được, và bản sao lưu \
+                 thư mục cấu hình mang theo nó"
+            }
+            Self::Keyring => {
+                "khóa được mã hóa khi keyring khóa, nhưng khi keyring mở mọi chương trình của user bạn vẫn hỏi được, và lúc \
+                 start nó nằm chốc lát trong tệp 0600 dưới XDG_RUNTIME_DIR"
+            }
+        }
+    }
 }
 
 fn config_path(paths: &Paths) -> PathBuf {
@@ -48,11 +81,140 @@ fn run_dir(paths: &Paths) -> PathBuf {
     paths.state.join("tunnel")
 }
 
+fn saved(paths: &Paths) -> Option<Config> {
+    fs::read(config_path(paths)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
 fn load(paths: &Paths) -> Res<Config> {
-    match fs::read(config_path(paths)).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
-        Some(config) if key_path(paths).exists() => Ok(config),
+    // The keyring is not asked here: that may pop up an unlock window, and `status` must never do so.
+    match saved(paths) {
+        Some(config) if config.key_store == KeyStore::Keyring || key_path(paths).exists() => Ok(config),
         _ => err("STATE", "chưa có tunnel. Đọc docs/tunnel.vi.md rồi chạy: ntl tunnel setup <tunnel_id>"),
     }
+}
+
+/// The key file is only trusted while it is what ntl wrote: a plain file of this user that nobody else can read.
+fn check_key_file(path: &Path) -> Res<()> {
+    let meta = fs::symlink_metadata(path).map_err(io(path.display()))?;
+    let wrong = if !meta.file_type().is_file() {
+        "không phải tệp thường (có thể là symlink)"
+    } else if meta.uid() != getuid().as_raw() {
+        "không thuộc về bạn"
+    } else if meta.mode() & 0o7777 != 0o600 {
+        "có quyền khác 0600"
+    } else {
+        return Ok(());
+    };
+    err(
+        "POLICY",
+        format!(
+            "{} {wrong}, ntl không dùng khóa này. Nếu chính bạn đổi thì chạy chmod 600; nếu không, thu hồi khóa trên \
+             Platform rồi chạy lại ntl tunnel setup",
+            path.display()
+        ),
+    )
+}
+
+const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+/// Long enough for the user to type the password of a locked keyring.
+const SECRET_LIMIT: Duration = Duration::from_secs(90);
+
+/// Runs secret-tool. The secret only ever travels through its stdin and stdout.
+fn secret_tool(args: &[&str], input: Option<&str>) -> Res<std::process::Output> {
+    // Tests stand in a script for the real keyring. Release builds have no such switch.
+    let tool = std::env::var_os("NTL_SECRET_TOOL").filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| SECRET_TOOL.into());
+    let fail = || io("secret-tool");
+    let mut child = Command::new(&tool)
+        .args(args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .or_else(|_| err("BLOCKED", format!("không chạy được {SECRET_TOOL}. Cài gói libsecret-tools, hoặc dùng --store file")))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(text.as_bytes()).map_err(fail())?;
+    }
+    let end = Instant::now() + SECRET_LIMIT;
+    while child.try_wait().map_err(fail())?.is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return err("BLOCKED", "keyring không trả lời. Mở khóa keyring trên desktop rồi chạy lại");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait_with_output().map_err(fail())
+}
+
+fn keyring_store(paths: &Paths, tunnel_id: &str, key: &str) -> Res<()> {
+    let label = format!("--label=ntl tunnel key ({})", paths.profile);
+    let out = secret_tool(&["store", &label, "service", "ntl", "profile", &paths.profile, "tunnel", tunnel_id], Some(key))?;
+    if !out.status.success() || keyring_lookup(paths, tunnel_id)? != key {
+        return err("BLOCKED", "keyring không lưu được khóa. Mở khóa keyring rồi chạy lại, hoặc dùng --store file");
+    }
+    Ok(())
+}
+
+fn keyring_lookup(paths: &Paths, tunnel_id: &str) -> Res<String> {
+    let out = secret_tool(&["lookup", "service", "ntl", "profile", &paths.profile, "tunnel", tunnel_id], None)?;
+    let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || key.is_empty() {
+        return err("BLOCKED", "không lấy được khóa từ keyring. Mở khóa keyring, hoặc chạy lại: ntl tunnel setup");
+    }
+    Ok(key)
+}
+
+/// Every key of this profile, or only the one kept for one tunnel.
+fn keyring_clear(paths: &Paths, tunnel_id: Option<&str>) -> Res<()> {
+    let mut args = vec!["clear", "service", "ntl", "profile", &paths.profile];
+    if let Some(id) = tunnel_id {
+        args.extend(["tunnel", id]);
+    }
+    let out = secret_tool(&args, None)?;
+    // Finding nothing to clear is a silent failure; anything it says is a real one.
+    if !out.status.success() && !out.stderr.is_empty() {
+        return err("BLOCKED", "keyring không xóa được khóa. Mở khóa keyring rồi chạy lại");
+    }
+    Ok(())
+}
+
+/// Where the key of a keyring profile lies while its client starts: tmpfs, private, one per set of state directories.
+fn runtime_key_path(paths: &Paths) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute())?;
+    let own = sha256(run_dir(paths).as_os_str().as_encoded_bytes());
+    Some(base.join(format!("ntl-key-{}", &own[..16])).join("tunnel.key"))
+}
+
+/// Gone again when `start` is over, whichever way it ended. tunnel-client resolves `file:` once, as it starts.
+struct RuntimeKey(PathBuf);
+
+impl Drop for RuntimeKey {
+    fn drop(&mut self) {
+        remove_runtime_key(&self.0);
+    }
+}
+
+fn remove_runtime_key(path: &Path) {
+    let _ = fs::remove_file(path);
+    if let Some(dir) = path.parent() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+fn runtime_key(paths: &Paths, tunnel_id: &str) -> Res<RuntimeKey> {
+    let Some(path) = runtime_key_path(paths) else {
+        return err("BLOCKED", "phiên này không có XDG_RUNTIME_DIR để đặt khóa tạm. Đăng nhập desktop, hoặc dùng --store file");
+    };
+    let dir = path.parent().expect("made with a parent");
+    let owner = |m: fs::Metadata| m.is_dir() && m.uid() == getuid().as_raw();
+    if fs::symlink_metadata(dir).is_ok_and(|m| !owner(m)) {
+        return err("POLICY", format!("{} không phải thư mục của bạn, không đặt khóa ở đó", dir.display()));
+    }
+    let key = keyring_lookup(paths, tunnel_id)?;
+    private_dir(dir)?;
+    let file = RuntimeKey(path);
+    atomic_write(&file.0, key.as_bytes(), 0o600)?;
+    Ok(file)
 }
 
 pub fn configured(paths: &Paths) -> bool {
@@ -80,7 +242,13 @@ fn hidden_line(question: &str) -> Res<String> {
     Ok(line.trim().to_string())
 }
 
-pub fn setup(paths: &Paths, tunnel_id: &str, client: Option<&Path>, control_plane: Option<String>) -> Res<Value> {
+pub fn setup(
+    paths: &Paths,
+    tunnel_id: &str,
+    client: Option<&Path>,
+    control_plane: Option<String>,
+    store: Option<KeyStore>,
+) -> Res<Value> {
     let valid = tunnel_id.strip_prefix("tunnel_").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
     if !valid {
         return err("SCHEMA", "tunnel_id có dạng tunnel_ và 32 ký tự hex. Đây không phải chỗ dán khóa");
@@ -97,6 +265,13 @@ pub fn setup(paths: &Paths, tunnel_id: &str, client: Option<&Path>, control_plan
         return err("STATE", "tunnel đang chạy. Chạy trước: ntl tunnel stop");
     }
     let moved = load(paths).is_ok_and(|old| old.tunnel_id != tunnel_id);
+    let old = saved(paths);
+    let before = old.as_ref().map(|c| c.key_store);
+    let store = store.or(before).unwrap_or_default();
+    if store == KeyStore::Keyring {
+        // Fails before the user is asked for a key that could not be kept.
+        secret_tool(&["--help"], None)?;
+    }
     let key = hidden_line("Dán runtime key chỉ có quyền Tunnels Read + Use, rồi Enter. Khóa không hiện ra: ")?;
     if key.len() < 20 || !key.starts_with("sk-") || key.contains(char::is_whitespace) {
         return err("SCHEMA", "đây không giống một API key. Chưa lưu gì");
@@ -108,14 +283,28 @@ pub fn setup(paths: &Paths, tunnel_id: &str, client: Option<&Path>, control_plan
     if key.starts_with("sk-admin") {
         return err("POLICY", "đây là admin key, quá rộng. Tạo runtime key giới hạn Tunnels Read + Use. Chưa lưu gì");
     }
-    atomic_write(&key_path(paths), key.as_bytes(), 0o600)?;
-    let config = Config { tunnel_id: tunnel_id.into(), client, client_sha256: hash, control_plane };
+    match store {
+        KeyStore::File => atomic_write(&key_path(paths), key.as_bytes(), 0o600)?,
+        KeyStore::Keyring => keyring_store(paths, tunnel_id, &key)?,
+    }
+    let config = Config { tunnel_id: tunnel_id.into(), client, client_sha256: hash, control_plane, key_store: store };
     atomic_write(&config_path(paths), &serde_json::to_vec_pretty(&config).expect("serializable"), 0o600)?;
+    // One copy of the key: the other store, and an entry for another tunnel, give theirs up.
+    if store == KeyStore::Keyring {
+        remove_file(&key_path(paths))?;
+    }
+    if let Some(old) = old.filter(|c| c.key_store == KeyStore::Keyring) {
+        if store == KeyStore::File {
+            keyring_clear(paths, None)?;
+        } else if old.tunnel_id != tunnel_id {
+            keyring_clear(paths, Some(&old.tunnel_id))?;
+        }
+    }
     if moved {
         // Another tunnel may lead to another workspace. Cards and proofs made through the old one end here.
         crate::evidence::account_changed(paths)?;
     }
-    Ok(json!({"saved": true, "client": config.client, "client_version": known,
+    Ok(json!({"saved": true, "client": config.client, "client_version": known, "key_store": store,
         "client_checksum": if known.is_some() { "khớp bản phát hành chính thức" } else { "UNKNOWN: không có trong danh sách đã kiểm tra" },
         "next": "ntl tunnel start"}))
 }
@@ -227,6 +416,14 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     let Some(exe) = exe.to_str().filter(|s| !s.contains(['"', '\\', '\n'])) else {
         return err("PATH", "đường dẫn của ntl có ký tự không hỗ trợ");
     };
+    let temporary = match config.key_store {
+        KeyStore::File => {
+            check_key_file(&key_path(paths))?;
+            None
+        }
+        KeyStore::Keyring => Some(runtime_key(paths, &config.tunnel_id)?),
+    };
+    let key_file = temporary.as_ref().map_or_else(|| key_path(paths), |t| t.0.clone());
     let log = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(dir.join("client.log"));
     let log: File = log.map_err(io("client.log"))?;
     let _ = fs::remove_file(dir.join("health.sock"));
@@ -237,7 +434,7 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
     c.envs(paths.inherited());
     c.args(["run", "--control-plane.tunnel-id", &config.tunnel_id])
         .arg("--control-plane.api-key")
-        .arg(format!("file:{}", key_path(paths).display()))
+        .arg(format!("file:{}", key_file.display()))
         .arg("--mcp.command")
         .arg(format!("\"{exe}\" mcp serve --web{}", if mock { " --mock" } else { "" }))
         .arg("--health.unix-socket")
@@ -273,6 +470,10 @@ pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
 pub fn stop(paths: &Paths) -> Res<Value> {
     private_dir(&run_dir(paths))?;
     atomic_write(&stopped_path(paths), b"", 0o600)?;
+    // Left behind only by a `start` that was killed.
+    if let Some(path) = runtime_key_path(paths) {
+        remove_runtime_key(&path);
+    }
     Ok(json!({"running": false, "stopped": end(paths)?}))
 }
 
@@ -296,7 +497,9 @@ fn end(paths: &Paths) -> Res<bool> {
 
 pub fn status(paths: &Paths) -> Value {
     let (pid, stalled) = (running(paths), stalled(paths));
+    let store = saved(paths).map(|c| c.key_store);
     json!({
+        "key_store": store, "key_limits": store.map(KeyStore::limits),
         "configured": configured(paths), "running": pid.is_some(), "pid": pid.map(Pid::as_raw_nonzero),
         "live": pid.is_some() && healthy(paths, "/healthz"), "ready": pid.is_some() && !stalled && healthy(paths, "/readyz"),
         "stalled": stalled, "polled_at": pid.and_then(|_| polled_at(paths)), "openai_answers": pid.map(|_| answers(paths)), "log": run_dir(paths).join("client.log"),
@@ -304,14 +507,22 @@ pub fn status(paths: &Paths) -> Value {
     })
 }
 
+fn remove_file(path: &Path) -> Res<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(path.display())(e)),
+        _ => Ok(()),
+    }
+}
+
 /// Stops the tunnel and deletes the key here. The key and the tunnel on the Platform are the user's to delete.
 pub fn forget(paths: &Paths) -> Res<Value> {
     stop(paths)?;
+    // Asked only when the key was put there, so a machine without a keyring can still forget a file.
+    if saved(paths).is_some_and(|c| c.key_store == KeyStore::Keyring) {
+        keyring_clear(paths, None)?;
+    }
     for path in [key_path(paths), config_path(paths)] {
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(path.display())(e)),
-            _ => {}
-        }
+        remove_file(&path)?;
     }
     Ok(
         json!({"removed": true, "next": "xóa runtime key và tunnel ở https://platform.openai.com/settings/organization, và plugin ntl ở https://chatgpt.com/plugins"}),
