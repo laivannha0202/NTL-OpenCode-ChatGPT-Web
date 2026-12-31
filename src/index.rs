@@ -316,8 +316,7 @@ struct Scan<'a> {
 }
 
 /// Brings the cache up to date with the worktree and collects the definitions that match `name`.
-fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &'a [u8], name: &str) -> Res<Scan<'a>> {
-    let files = files(listing);
+fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &[u8], files: &[File<'a>], name: &str) -> Res<Scan<'a>> {
     let dir = paths.cache.join("index");
     private_dir(&dir)?;
     // One builder at a time: a second caller waits, then finds the work done.
@@ -333,12 +332,16 @@ fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &'a [u8
 
     let cache_path = dir.join(workspace_id);
     let saved = fs::read(&cache_path).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
-    let mut cache = load(&saved);
-    let dirty = modified(worktree)?;
+    let (mut cache, dirty) = std::thread::scope(|scope| {
+        // Git compares the files while the cache is checked and read.
+        let dirty = scope.spawn(|| modified(worktree));
+        (load(&saved), dirty.join().expect("git does not panic"))
+    });
+    let dirty = dirty?;
 
     // One file per unknown blob, and every modified file.
     let (mut wanted, mut asked) = (vec![], HashSet::new());
-    for file in &files {
+    for file in files {
         let Some((key, lang)) = &file.key else { continue };
         let changed = dirty.contains(file.path);
         if changed || (!cache.entries.contains_key(key.as_str()) && asked.insert(key.as_str())) {
@@ -375,7 +378,7 @@ fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &'a [u8
 
     let mut definitions = vec![];
     let mut indexed = 0;
-    for file in &files {
+    for file in files {
         let Some((key, _)) = &file.key else { continue };
         let symbols = own.get(file.path).map(String::as_str).or_else(|| {
             // A modified file that could not be read has no symbols; its committed ones would be wrong.
@@ -429,9 +432,12 @@ pub fn find(paths: &Paths, workspace_id: &str, worktree: &Path, name: &str, limi
     }
     let limit = limit.clamp(1, MAX_LIMIT);
     let listing = git(worktree, LISTING)?;
-    let Scan { definitions, parsed, indexed } = scan(paths, workspace_id, worktree, &listing, name)?;
-    let mentions = grep_files(worktree, name, true)?;
     let tracked = files(&listing);
+    let (scanned, mentions) = std::thread::scope(|scope| {
+        let mentions = scope.spawn(|| grep_files(worktree, name, true));
+        (scan(paths, workspace_id, worktree, &listing, &tracked, name), mentions.join().expect("git does not panic"))
+    });
+    let (Scan { definitions, parsed, indexed }, mentions) = (scanned?, mentions?);
     let mut texts = Texts { root: Root::open(worktree)?, read: HashMap::new() };
     let mut truncated = false;
 
