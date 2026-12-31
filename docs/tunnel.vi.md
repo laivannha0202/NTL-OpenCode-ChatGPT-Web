@@ -93,7 +93,7 @@ Dán tệp `packet` vào một đoạn chat, duyệt hash khi được hỏi, r�
 | Tunnel không hiện trong ChatGPT | Tunnel chưa gắn workspace cá nhân |
 | Thẻ không hiện sau khi dán | Plugin chưa cài, hoặc cần Refresh. Gõ `@` và chọn `ntl` |
 | Thẻ báo mất kết nối, hay gặp sau khi máy ngủ | Mở OpenCode bằng `ntl open --web`: nó tự thay tunnel đã điếc. Hoặc `ntl tunnel start`. Thẻ tự nối lại |
-| Mở lại đoạn chat mà thẻ đứng im | Bấm **Refresh** ở plugin rồi tải lại trang. Vẫn vậy thì gõ yêu cầu ở OpenCode và dán dòng mới vào chính đoạn chat đó |
+| Mở lại đoạn chat mà thẻ đứng im | Cuộn lên tới thẻ: ChatGPT chỉ chạy thẻ đang nhìn thấy. Vẫn đứng im thì bấm **Refresh** ở plugin rồi tải lại trang. Vẫn vậy thì gõ yêu cầu ở OpenCode và dán dòng mới vào chính đoạn chat đó |
 | `USER_ACTION_REQUIRED` | ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ |
 | `DELIVERY_UNKNOWN` | Không rõ tin đã vào đoạn chat chưa. Có rồi thì chờ. Chưa có thì Esc và gõ lại. `ntl` không tự gửi lại |
 | `REMOTE_CANCEL_UNKNOWN` | Bạn đã hủy trên máy, ChatGPT có thể còn viết. Bấm Dừng trên web, rồi bấm nút trong thẻ để nhận yêu cầu mới |

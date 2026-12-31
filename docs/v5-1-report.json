@@ -19,7 +19,7 @@
       "cause": "Chưa có khóa hợp lệ, tunnel và plugin.",
       "changed": "`scripts/live_web.py`: preflight, L1 đến L5, tiếp tục từ ca dở, lọc bằng chứng.",
       "tests": "`scripts/live_web.py run` và `normal`, `scripts/live_web_test.py`",
-      "evidence": "Auto 3 lượt, Think 4 lượt, gõ từ OpenCode 2.7.0 và trả lời về đúng phiên. ChatGPT gọi ping, đọc tệp mồi, thấy test đỏ, vá `calc.py`, chạy lại test xanh, xem diff. Bài thử riêng với số âm và số 0 đạt. L4 mất 37 giây ở cả hai chế độ.",
+      "evidence": "Auto 6 lượt, Think 5 lượt, gõ từ OpenCode 2.7.0 và trả lời về đúng phiên, gồm một lượt cố ý hủy. ChatGPT đọc tệp mồi, thấy test đỏ, vá `calc.py`, chạy lại test xanh, xem diff. Bài thử riêng với số âm và số 0 đạt. L4 mất khoảng 37 giây ở cả hai chế độ. Chọn từng model trong /models rồi gõ một lần: đạt ở cả hai.",
       "evidence_kind": [
         "live_free"
       ],
@@ -33,7 +33,7 @@
       "cause": "`deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng. Thẻ chỉ tìm mã của nó ở lớp ngoài của `toolResponseMetadata`. tunnel-client giữ mãi kết nối đã chết.",
       "changed": "`relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại. Thẻ tìm mã trong kết quả đã lưu và tự lưu lại, hỏi ngay khi tab hay mạng trở lại, xin lại yêu cầu mất trên đường về. `stalled`, `revive` trong `tunnel.rs`: phiên `ntl open --web` tự thay tunnel đã điếc.",
       "tests": "`what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp, `a_request_lost_on_its_way_goes_again_only_to_the_page_that_missed_it`, `tunnel_test.py`: tunnel điếc, tunnel chết giữa phiên, người dùng tự ngắt",
-      "evidence": "Auto: 3 lượt liên tiếp không bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, 3 lượt sau không phải bấm. Không lượt nào gửi trùng. Tin do thẻ gửi vẫn gọi được tool của plugin. Lý do từ chối lượt đầu chưa rõ, có thể do ChatGPT còn đang trả lời `open_relay`.",
+      "evidence": "Auto: không lượt nào phải bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, các lượt sau không phải bấm. Không lượt nào gửi trùng. Sau khi máy ngủ và trình duyệt đóng rồi mở lại, hai thẻ thật tự nối lại, không dán mã. Tunnel điếc sau khi ngủ được tái hiện trong bài thử, chưa thử bằng cách cho máy ngủ lần nữa.",
       "evidence_kind": [
         "live_free",
         "mock"
@@ -48,7 +48,7 @@
       "cause": "`prove` ghi `answered_at` của lượt mới cạnh `seen` của lượt cũ. `verified` không đọc thời gian.",
       "changed": "`Round`, `Confirmed`, `why_not` trong `relay.rs`: xác nhận gắn với một lượt, phiên, thẻ, hội thoại, người dùng ẩn danh. Hạn 7 ngày. `browser.rs`, `tunnel.rs` đổi epoch khi đăng xuất, xóa profile, đổi tunnel.",
       "tests": "`a_confirmation_belongs_to_one_turn_and_does_not_outlive_it`, `another_account_starts_from_nothing_however_ntl_learns_of_it`, `an_answer_counts_only_from_the_chat_that_has_the_card`",
-      "evidence": "Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ. Think: người dùng xác nhận đã bật trong đúng đoạn chat đó.",
+      "evidence": "Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ. Người dùng xác nhận đoạn chat Think đã bật Think và đoạn chat Auto không bật.",
       "evidence_kind": [
         "unit",
         "mock",
@@ -94,13 +94,14 @@
       "cause": "`commit` và `run_tests` xóa cờ hủy của người khác. `web-host` thoát mà không hủy lượt đang chờ.",
       "changed": "`cancel`, `finish_cancel`, `locked` trong `session.rs`. `hold`, `orphan`, `stopping` trong `relay.rs`. `run`, `stop` trong `web_host.rs`. `orphans` dọn lượt của OpenCode bị giết khi chưa mở thẻ.",
       "tests": "`a_cancellation_that_met_a_write_is_carried_out_by_whoever_comes_next`, `a_chat_that_may_still_be_writing_gets_nothing_new`, `web_test.py`: Esc, thoát giữa lượt, chờ người dùng báo đã dừng",
-      "evidence": "Test dừng, không còn tiến trình mồ côi, câu trả lời muộn bị từ chối, bản vá đã áp dụng còn nguyên.",
+      "evidence": "Lượt Auto thật bị hủy bằng Esc: LOCAL_CANCELLED và REMOTE_CANCEL_UNKNOWN. ChatGPT vẫn viết xong và nộp muộn, câu đó bị từ chối. Phiên Think chạy cùng lúc không bị ảnh hưởng. Dừng test và tiến trình con chỉ thử với host giả.",
       "evidence_kind": [
+        "live_free",
         "unit",
         "mock"
       ],
-      "status": "PARTIAL",
-      "missing": "Không thấy cơ chế công khai để dừng ChatGPT từ xa: REMOTE_CANCEL_UNKNOWN. Chưa thử hủy một lượt thật."
+      "status": "PASS",
+      "missing": ""
     },
     {
       "id": "P1-03",
@@ -109,10 +110,11 @@
       "cause": "Một khóa và một task cho cả dự án, giữ suốt lúc test chạy.",
       "changed": "`lock_task`, `lock_project`, `rival`, `pick`, `conflicts` trong `session.rs`. Khóa riêng cho `modes.json` và `web-proof.json`.",
       "tests": "`two_sessions_of_one_project_work_side_by_side`, `the_same_file_changed_twice_is_a_conflict_and_nothing_is_merged`, `web_test.py`: hai phiên một dự án, hai phiên hai dự án",
-      "evidence": "Hai phiên sửa và test song song trong hai worktree. Cùng tệp thì CONFLICT, không in lệnh merge.",
+      "evidence": "Hai phiên sửa và test song song trong hai worktree. Cùng tệp thì CONFLICT, không in lệnh merge. Hai phiên thật ở hai repo mồi cũng không lẫn. Hai phiên trong cùng một dự án mới thử với host giả.",
       "evidence_kind": [
         "unit",
-        "mock"
+        "mock",
+        "live_free"
       ],
       "status": "PASS",
       "missing": ""
@@ -140,22 +142,22 @@
         "MANUAL_REAL": "NOT_RUN",
         "WEB_MCP_REAL": "PASS",
         "CHAT_ONLY_REAL": "PASS",
-        "FULL_WEB_REAL": "PARTIAL"
+        "FULL_WEB_REAL": "PASS"
       },
       "cases": {
-        "L0": "PARTIAL",
+        "L0": "PASS",
         "L1": "PASS",
         "L2": "PASS",
         "L3": "PASS",
         "L4": "PASS",
-        "L5": "NOT_RUN",
-        "L6": "NOT_RUN",
-        "L7": "PARTIAL"
+        "L5": "PASS",
+        "L6": "PASS",
+        "L7": "PASS"
       },
-      "mode_evidence": "MODE_UNVERIFIED",
-      "real_turns": 3,
+      "mode_evidence": "MODE_USER_CONFIRMED",
+      "real_turns": 6,
       "clicks_per_turn": 0,
-      "approvals_per_turn": null
+      "approvals_per_turn": 0
     },
     "think": {
       "levels": {
@@ -167,19 +169,19 @@
         "FULL_WEB_REAL": "PASS"
       },
       "cases": {
-        "L0": "PARTIAL",
+        "L0": "PASS",
         "L1": "PASS",
         "L2": "PASS",
         "L3": "PASS",
         "L4": "PASS",
         "L5": "PASS",
-        "L6": "NOT_RUN",
-        "L7": "PARTIAL"
+        "L6": "PASS",
+        "L7": "PASS"
       },
       "mode_evidence": "MODE_USER_CONFIRMED",
-      "real_turns": 4,
+      "real_turns": 5,
       "clicks_per_turn": 0,
-      "approvals_per_turn": null
+      "approvals_per_turn": 0
     }
   },
   "suites": {
@@ -206,6 +208,8 @@
   ],
   "limits": [
     "`ntl` không đọc hay đổi được chế độ trên chatgpt.com. Người dùng chọn và xác nhận.",
+    "ChatGPT chỉ dựng thẻ khi nó nằm trong vùng nhìn thấy. Sau khi tải lại trang phải cuộn tới thẻ NTL ở đầu đoạn chat.",
+    "Số lần duyệt quyền bằng 0 vì plugin trên tài khoản này đang đặt Permission là Allow all. Đặt chặt hơn thì ChatGPT sẽ hỏi.",
     "`ntl` không dừng được ChatGPT từ xa, và không đọc được thông báo hết hạn mức: ghi UNKNOWN.",
     "Mỗi phiên OpenCode và mỗi chế độ cần một đoạn chat riêng, mở thẻ một lần.",
     "Phí Secure MCP Tunnel: tài liệu không nêu, ghi UNKNOWN. Hạn mức tài liệu nêu: 600 yêu cầu mỗi phút, 120 giây mỗi yêu cầu.",

@@ -13,11 +13,11 @@ Ngày 2026-12-31, trên CaramOS 1.7 x86_64, i9-8950HK, OpenCode 2.7.0, Brave 159
 | MANUAL_REAL | NOT_RUN | NOT_RUN |
 | WEB_MCP_REAL | PASS | PASS |
 | CHAT_ONLY_REAL | PASS | PASS |
-| FULL_WEB_REAL | PARTIAL | PASS |
-| Ai xác nhận chế độ | MODE_UNVERIFIED | MODE_USER_CONFIRMED |
-| Lượt ChatGPT thật | 3 | 4 |
+| FULL_WEB_REAL | PASS | PASS |
+| Ai xác nhận chế độ | MODE_USER_CONFIRMED | MODE_USER_CONFIRMED |
+| Lượt ChatGPT thật | 6 | 5 |
 | Số lần bấm để gửi mỗi lượt | 0 | 0 |
-| Số lần duyệt quyền mỗi lượt | chưa đo | chưa đo |
+| Số lần duyệt quyền mỗi lượt | 0 | 0 |
 
 Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tính lượt thật.
 
@@ -25,14 +25,14 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 
 | Ca | Auto | Think |
 | --- | --- | --- |
-| L0 mở lại profile, còn đăng nhập | PARTIAL | PARTIAL |
+| L0 mở lại profile, còn đăng nhập | PASS | PASS |
 | L1 ping và đọc tệp mồi qua plugin | PASS | PASS |
 | L2 gửi từ OpenCode, nhận về đúng phiên | PASS | PASS |
 | L3 hỏi tiếp cùng hội thoại | PASS | PASS |
 | L4 test đỏ, vá, test xanh, diff | PASS | PASS |
-| L5 mở bình thường, chọn trong /models | NOT_RUN | PASS |
-| L6 hủy và hai phiên với lượt thật | NOT_RUN | NOT_RUN |
-| L7 không fallback, không lộ bí mật, dọn dẹp | PARTIAL | PARTIAL |
+| L5 mở bình thường, chọn trong /models | PASS | PASS |
+| L6 hủy và hai phiên với lượt thật | PASS | PASS |
+| L7 không fallback, không lộ bí mật, dọn dẹp | PASS | PASS |
 
 ## Từng mục
 
@@ -42,7 +42,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Nguyên nhân: Chưa có khóa hợp lệ, tunnel và plugin.
 - Đã sửa: `scripts/live_web.py`: preflight, L1 đến L5, tiếp tục từ ca dở, lọc bằng chứng.
 - Kiểm thử: `scripts/live_web.py run` và `normal`, `scripts/live_web_test.py`
-- Bằng chứng (live_free): Auto 3 lượt, Think 4 lượt, gõ từ OpenCode 2.7.0 và trả lời về đúng phiên. ChatGPT gọi ping, đọc tệp mồi, thấy test đỏ, vá `calc.py`, chạy lại test xanh, xem diff. Bài thử riêng với số âm và số 0 đạt. L4 mất 37 giây ở cả hai chế độ.
+- Bằng chứng (live_free): Auto 6 lượt, Think 5 lượt, gõ từ OpenCode 2.7.0 và trả lời về đúng phiên, gồm một lượt cố ý hủy. ChatGPT đọc tệp mồi, thấy test đỏ, vá `calc.py`, chạy lại test xanh, xem diff. Bài thử riêng với số âm và số 0 đạt. L4 mất khoảng 37 giây ở cả hai chế độ. Chọn từng model trong /models rồi gõ một lần: đạt ở cả hai.
 - Còn thiếu: không
 
 ### P0-02 Tự gửi qua MCP App: PASS
@@ -51,7 +51,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Nguyên nhân: `deliver` trong `relay.html` không phân biệt host trả lỗi với host im lặng. Thẻ chỉ tìm mã của nó ở lớp ngoài của `toolResponseMetadata`. tunnel-client giữ mãi kết nối đã chết.
 - Đã sửa: `relay.html`, `TurnState`, `next`, `sent`, `started` trong `relay.rs`: ACCEPTED, STARTED, USER_ACTION_REQUIRED và DELIVERY_UNKNOWN tách riêng. Tin không rõ số phận không được gửi lại. Thẻ tìm mã trong kết quả đã lưu và tự lưu lại, hỏi ngay khi tab hay mạng trở lại, xin lại yêu cầu mất trên đường về. `stalled`, `revive` trong `tunnel.rs`: phiên `ntl open --web` tự thay tunnel đã điếc.
 - Kiểm thử: `what_the_chat_did_with_a_request_is_never_guessed`, `web_test.py`: từ chối hai lần, tải lại thẻ giữa lúc gửi, hai yêu cầu liên tiếp, `a_request_lost_on_its_way_goes_again_only_to_the_page_that_missed_it`, `tunnel_test.py`: tunnel điếc, tunnel chết giữa phiên, người dùng tự ngắt
-- Bằng chứng (live_free, mock): Auto: 3 lượt liên tiếp không bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, 3 lượt sau không phải bấm. Không lượt nào gửi trùng. Tin do thẻ gửi vẫn gọi được tool của plugin. Lý do từ chối lượt đầu chưa rõ, có thể do ChatGPT còn đang trả lời `open_relay`.
+- Bằng chứng (live_free, mock): Auto: không lượt nào phải bấm Gửi. Think: lượt đầu ChatGPT từ chối tin tự động nên phải bấm một lần, các lượt sau không phải bấm. Không lượt nào gửi trùng. Sau khi máy ngủ và trình duyệt đóng rồi mở lại, hai thẻ thật tự nối lại, không dán mã. Tunnel điếc sau khi ngủ được tái hiện trong bài thử, chưa thử bằng cách cho máy ngủ lần nữa.
 - Còn thiếu: không
 
 ### P0-03 Tính đúng đắn của Auto và Think: PARTIAL
@@ -60,7 +60,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Nguyên nhân: `prove` ghi `answered_at` của lượt mới cạnh `seen` của lượt cũ. `verified` không đọc thời gian.
 - Đã sửa: `Round`, `Confirmed`, `why_not` trong `relay.rs`: xác nhận gắn với một lượt, phiên, thẻ, hội thoại, người dùng ẩn danh. Hạn 7 ngày. `browser.rs`, `tunnel.rs` đổi epoch khi đăng xuất, xóa profile, đổi tunnel.
 - Kiểm thử: `a_confirmation_belongs_to_one_turn_and_does_not_outlive_it`, `another_account_starts_from_nothing_however_ntl_learns_of_it`, `an_answer_counts_only_from_the_chat_that_has_the_card`
-- Bằng chứng (unit, mock, static, user_observed): Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ. Think: người dùng xác nhận đã bật trong đúng đoạn chat đó.
+- Bằng chứng (unit, mock, static, user_observed): Tài liệu công khai có `openai/session` và `openai/subject`, không có trường nào cho chế độ. Người dùng xác nhận đoạn chat Think đã bật Think và đoạn chat Auto không bật.
 - Còn thiếu: Không có cách công khai để đọc hay đổi chế độ. Tốt nhất là MODE_USER_CONFIRMED. Chọn trong /models chỉ định tuyến tới đoạn chat đã ghép.
 
 ### P0-04 Secure MCP Tunnel và plugin thật: PASS
@@ -81,14 +81,14 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Bằng chứng (mock): Hai chế độ đạt cùng số kiểm tra trên OpenCode 2.7.0.
 - Còn thiếu: không
 
-### P1-02 Hủy xuyên suốt: PARTIAL
+### P1-02 Hủy xuyên suốt: PASS
 
 - Hiện tượng: Hủy trúng lúc ghi bản vá bị bỏ qua. Thoát OpenCode giữa lượt để lại lượt và test đang chạy. Lượt mới đi vào đoạn chat còn bận.
 - Nguyên nhân: `commit` và `run_tests` xóa cờ hủy của người khác. `web-host` thoát mà không hủy lượt đang chờ.
 - Đã sửa: `cancel`, `finish_cancel`, `locked` trong `session.rs`. `hold`, `orphan`, `stopping` trong `relay.rs`. `run`, `stop` trong `web_host.rs`. `orphans` dọn lượt của OpenCode bị giết khi chưa mở thẻ.
 - Kiểm thử: `a_cancellation_that_met_a_write_is_carried_out_by_whoever_comes_next`, `a_chat_that_may_still_be_writing_gets_nothing_new`, `web_test.py`: Esc, thoát giữa lượt, chờ người dùng báo đã dừng
-- Bằng chứng (unit, mock): Test dừng, không còn tiến trình mồ côi, câu trả lời muộn bị từ chối, bản vá đã áp dụng còn nguyên.
-- Còn thiếu: Không thấy cơ chế công khai để dừng ChatGPT từ xa: REMOTE_CANCEL_UNKNOWN. Chưa thử hủy một lượt thật.
+- Bằng chứng (live_free, unit, mock): Lượt Auto thật bị hủy bằng Esc: LOCAL_CANCELLED và REMOTE_CANCEL_UNKNOWN. ChatGPT vẫn viết xong và nộp muộn, câu đó bị từ chối. Phiên Think chạy cùng lúc không bị ảnh hưởng. Dừng test và tiến trình con chỉ thử với host giả.
+- Còn thiếu: không
 
 ### P1-03 Hai phiên cùng dự án: PASS
 
@@ -96,7 +96,7 @@ Host giả không chứng minh gì về ChatGPT. Mức có chữ REAL chỉ tín
 - Nguyên nhân: Một khóa và một task cho cả dự án, giữ suốt lúc test chạy.
 - Đã sửa: `lock_task`, `lock_project`, `rival`, `pick`, `conflicts` trong `session.rs`. Khóa riêng cho `modes.json` và `web-proof.json`.
 - Kiểm thử: `two_sessions_of_one_project_work_side_by_side`, `the_same_file_changed_twice_is_a_conflict_and_nothing_is_merged`, `web_test.py`: hai phiên một dự án, hai phiên hai dự án
-- Bằng chứng (unit, mock): Hai phiên sửa và test song song trong hai worktree. Cùng tệp thì CONFLICT, không in lệnh merge.
+- Bằng chứng (unit, mock, live_free): Hai phiên sửa và test song song trong hai worktree. Cùng tệp thì CONFLICT, không in lệnh merge. Hai phiên thật ở hai repo mồi cũng không lẫn. Hai phiên trong cùng một dự án mới thử với host giả.
 - Còn thiếu: không
 
 ### P1-04 CI và bằng chứng V5.1: PASS
@@ -139,6 +139,8 @@ Lúc rảnh 15 giây, thẻ đang mở, PSS của cả nhóm tiến trình: `ntl
 ## Giới hạn
 
 - `ntl` không đọc hay đổi được chế độ trên chatgpt.com. Người dùng chọn và xác nhận.
+- ChatGPT chỉ dựng thẻ khi nó nằm trong vùng nhìn thấy. Sau khi tải lại trang phải cuộn tới thẻ NTL ở đầu đoạn chat.
+- Số lần duyệt quyền bằng 0 vì plugin trên tài khoản này đang đặt Permission là Allow all. Đặt chặt hơn thì ChatGPT sẽ hỏi.
 - `ntl` không dừng được ChatGPT từ xa, và không đọc được thông báo hết hạn mức: ghi UNKNOWN.
 - Mỗi phiên OpenCode và mỗi chế độ cần một đoạn chat riêng, mở thẻ một lần.
 - Phí Secure MCP Tunnel: tài liệu không nêu, ghi UNKNOWN. Hạn mức tài liệu nêu: 600 yêu cầu mỗi phút, 120 giây mỗi yêu cầu.

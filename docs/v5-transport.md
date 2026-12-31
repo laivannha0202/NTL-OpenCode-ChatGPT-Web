@@ -2,6 +2,8 @@
 
 Tài liệu đọc ngày 2026-12-30. OpenCode 2.6.7, tunnel-client 0.0.23. Bản trước: [v4-transport.md](v4-transport.md).
 
+Kết quả với ChatGPT thật từ V5.1: [v5-1-matrix.md](v5-1-matrix.md). Phần dưới là trạng thái của V5.
+
 **Trạng thái: có đường gửi và nhận bằng giao diện công khai, đã chạy trọn với host giả. Chưa có lượt nào với ChatGPT thật.** Vì vậy `/models` thật chưa có Auto hay Think. `ntl open --web` chỉ thêm một chế độ sau khi chính chế độ đó có lượt thật đi và về.
 
 ## Khác V4 ở đâu
