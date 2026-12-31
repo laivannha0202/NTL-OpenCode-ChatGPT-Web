@@ -1358,9 +1358,9 @@
     "web_auto": 140,
     "web_think": 136,
     "browser": 22,
-    "dashboard": 30,
-    "tunnel": 44,
-    "cargo": 141
+    "dashboard": 29,
+    "tunnel": 45,
+    "cargo": 140
   },
   "limits": [
     "ChatGPT đôi khi không đưa được câu trả lời về. Mã vẫn an toàn trên máy, và OpenCode nói phải làm gì sau 90 giây.",
