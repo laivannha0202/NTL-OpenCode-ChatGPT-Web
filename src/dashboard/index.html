@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>ntl: quản trị</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main" id="skip">Tới nội dung</a>
+<header id="top" hidden>
+  <strong class="brand">ntl</strong>
+  <span id="profile" class="chip"></span>
+  <span class="grow"></span>
+  <label class="switch"><input type="checkbox" role="switch" id="unlock"><span>Cho phép thay đổi</span><span id="left" class="muted"></span></label>
+  <button type="button" id="refresh">Làm mới</button>
+  <button type="button" id="logout">Đăng xuất</button>
+  <button type="button" id="emergency" class="danger">Dừng khẩn cấp</button>
+</header>
+<div id="banner" class="banner" role="alert" hidden></div>
+<div id="shell">
+  <nav id="nav" aria-label="Các trang" hidden></nav>
+  <main id="main" tabindex="-1">
+    <div id="result" role="status" aria-live="polite"></div>
+    <div id="page"><p class="muted">Đang tải…</p></div>
+  </main>
+</div>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text"></p>
+  <div class="actions">
+    <button type="button" id="confirm-no">Thôi</button>
+    <button type="button" id="confirm-yes" class="danger">Đồng ý</button>
+  </div>
+</dialog>
+<noscript><p>Trang này cần JavaScript.</p></noscript>
+<script src="/app.js"></script>
+</body>
+</html>
