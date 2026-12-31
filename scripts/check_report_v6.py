@@ -7,7 +7,7 @@
   check_report_v6.py --ci            thêm: lần CI cục bộ thuộc nhánh này, sau nó chỉ có tài liệu đổi, và số test khớp
 
 Từ chối: PASS không có bằng chứng, loại bằng chứng không đúng (mock không thành REAL_GPT_FREE), ca chưa chạy mà không nêu cách thử,
-lượt thật PASS mà gửi khác một lần, và số test Rust không khớp mã nguồn.
+lượt thật PASS mà gửi khác một lần, và số test Rust không khớp lần CI của V6.
 """
 import argparse, copy, json, pathlib, re, subprocess
 
@@ -23,9 +23,8 @@ DOCS = re.compile(r"docs/|[^/]+\.md$")
 
 
 def rust_tests():
-    # Trong tests/ chỉ tính dòng không thụt vào: mã mẫu trong chuỗi cũng có #[test].
-    count = lambda folder, pattern: sum(len(re.findall(pattern, p.read_text(), re.M)) for p in (ROOT / folder).rglob("*.rs"))
-    return count("src", r"^ *#\[test\]$") + count("tests", r"^#\[test\]$")
+    """Số test của chính V6, theo lần CI của nó. Mã đã đi tiếp từ V6.1."""
+    return json.loads((ROOT / "docs/ci-local.json").read_text())["suites"]["cargo"]
 
 
 def problems(report, tests):
