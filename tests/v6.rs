@@ -245,3 +245,23 @@ fn a_follow_up_on_green_work_may_test_first_and_still_change_things() {
     assert_eq!(test(&mut mcp, &t, "t3"), "DONE");
     mcp.close();
 }
+
+#[test]
+fn an_answer_with_a_miscopied_code_is_sent_back_and_one_with_the_task_code_counts() {
+    let env = Env::ready(&[]);
+    let task = web_task(&env);
+    let link = Link::new(&env, 'a', &task["task_id"], 0);
+    let mut mcp = Mcp::with(&env, MOCK, "it");
+    let first = link.open(&mut mcp);
+    let turn = next(&mut mcp, &first).unwrap()["turn_id"].clone();
+    mcp.call("relay_sent", json!({"card": first, "turn_id": turn, "outcome": "accepted"})).unwrap();
+    let id = "a".repeat(16);
+    let mut say = |token: String| mcp.call("submit_reply", json!({"turn_token": token, "text": "xong"}));
+    // Not STALE: that tells ChatGPT to stop, and the answer would be lost.
+    assert_eq!(say(format!("{id}.sai")), Err("UNAUTHORIZED".into()));
+    let t = common::token(&task);
+    assert_eq!(say(format!("{id}.{}", t.split_once('.').unwrap().1)).unwrap()["accepted"], true);
+    assert_eq!(link.read()["turn"]["answer"], "xong");
+    assert!(say(t).is_err(), "the code went with the turn");
+    mcp.close();
+}

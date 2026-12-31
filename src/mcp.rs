@@ -372,13 +372,26 @@ impl Server {
             }
             _ => {
                 let a: SubmitReply = args(value)?;
-                let project = relay::of_token(&self.paths, &a.turn_token)
-                    .and_then(|link| Project::load_id(&self.paths, &link.workspace_id).ok())
-                    .and_then(|p| Some(p.root.file_name()?.to_string_lossy().into_owned()));
-                let mut done = relay::reply(&self.paths, &a.turn_token, &a.text, caller, |link, task_id| {
+                let (id, secret) = a.turn_token.split_once('.').unwrap_or_default();
+                let link = relay::of_token(&self.paths, &a.turn_token).or_else(|| relay::of_task(&self.paths, id));
+                let store = link.as_ref().and_then(|l| Project::load_id(&self.paths, &l.workspace_id).ok());
+                let store = store.map(|project| Store { paths: &self.paths, project });
+                let project = store.as_ref().and_then(|s| Some(s.project.root.file_name()?.to_string_lossy().into_owned()));
+                let turn = link.as_ref().and_then(|l| l.turn.as_ref());
+                let by_task = match (&store, turn) {
+                    (Some(store), Some(turn)) => store.authorize(&format!("{}.{secret}", turn.task_id)).is_ok(),
+                    _ => false,
+                };
+                let token = link.as_ref().map_or_else(|| a.turn_token.clone(), |l| format!("{}.{secret}", l.link_id));
+                let done = relay::reply(&self.paths, &token, by_task, &a.text, caller, |link, task_id| {
                     let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
                     Ok(store.end_web_turn(task_id)? == Status::Done)
-                })?;
+                });
+                if let (Err(e), Some(store), Some(turn)) = (&done, &store, turn) {
+                    let seen = json!({"tool": "submit_reply", "path": null, "result": e.code, "client": "", "code_length": secret.len()});
+                    let _ = store.log(&turn.task_id, "call", seen);
+                }
+                let mut done = done?;
                 done["project"] = json!(project);
                 Ok(done)
             }

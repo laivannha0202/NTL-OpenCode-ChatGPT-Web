@@ -301,8 +301,8 @@ def tui(host):
             mcp.call("apply_approved_patch", task_token=unsent, request_id="u2", patch_sha256=patch["patch_sha256"])
             done = mcp.call("run_named_test", task_token=unsent, request_id="u3", test_id="unit")
             ok(done["outcome"] == "passed" and "submit_reply" in done["before_you_finish"], "test xanh: kết quả nhắc nộp câu trả lời", done)
-            ok(not term.wait("không nộp câu trả lời", 60), "OpenCode chờ câu trả lời trước đã")
-            ok(term.wait("không nộp câu trả lời", 60) and ntl("status")["status"] == "DONE", "ChatGPT quên nộp: OpenCode kết thúc lượt với bằng chứng trên máy", "\n" + term.screen())
+            ok(not term.wait("câu trả lời không về tới đây", 60), "OpenCode chờ câu trả lời trước đã")
+            ok(term.wait("câu trả lời không về tới đây", 60) and ntl("status")["status"] == "DONE", "ChatGPT quên nộp: OpenCode kết thúc lượt với bằng chứng trên máy", "\n" + term.screen())
             ok(mcp.call("submit_reply", turn_token=turn_unsent, text="nop-muon")["error"] == "ID_REUSE", "câu trả lời nộp sau đó bị từ chối")
 
         # Mở lại lần nữa, chỉ còn trạng thái do thẻ tự lưu, và câu trả lời cho thẻ mất trên đường về.

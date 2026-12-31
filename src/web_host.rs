@@ -361,6 +361,7 @@ impl Host {
         let first = !link.has_card();
         let mut told = None;
         let mut queued = false;
+        let mut reminded = false;
         let mut quiet = Instant::now();
         loop {
             let Some(current) = relay::load(&self.paths, &link.link_id) else {
@@ -370,6 +371,7 @@ impl Host {
             };
             link = current;
             let state = link.turn.as_ref().filter(|t| t.id == turn.id).map(|t| (t.state, t.answer.clone()));
+            let taken = link.turn.as_ref().map_or(0, Turn::changed_at);
             match state {
                 Some((TurnState::Answered, Some(answer))) => {
                     // One piece, because that is how it arrived.
@@ -433,8 +435,9 @@ impl Host {
                         for news in work.news(&task) {
                             reply.note(&news);
                         }
-                        if task.status == Status::Done
-                            && now() >= store.last_event(&turn.task_id) + UNSENT_S
+                        let silent = now() >= store.last_event(&turn.task_id).max(taken) + UNSENT_S;
+                        if silent
+                            && task.status == Status::Done
                             && let Some(result) = began.result(&store, &turn.task_id, &link.session)
                             && relay::unsent(&self.paths, &link.link_id, &turn.id, UNSENT)?
                         {
@@ -443,6 +446,9 @@ impl Host {
                             reply.text("\n\n");
                             reply.note(&result);
                             break;
+                        }
+                        if silent && !std::mem::replace(&mut reminded, true) {
+                            reply.note(REMIND);
                         }
                     }
                 }
@@ -519,7 +525,10 @@ impl Host {
     }
 }
 
-const UNSENT: &str = "ChatGPT đã sửa xong và test đạt, nhưng không nộp câu trả lời về đây. Lời giải thích, nếu có, nằm trong đoạn chat ở \
+/// Only the user can tell from here whether the answer is in the chat already, and ntl never posts a second message.
+const REMIND: &str = "ChatGPT im lặng đã 90 giây. Xem cửa sổ ChatGPT của NTL: nếu nó đã viết xong câu trả lời ở đó, gõ vào \
+                      đúng đoạn chat ấy: Gọi submit_reply với câu trả lời vừa viết. Nếu nó còn đang làm thì cứ chờ.";
+const UNSENT: &str = "ChatGPT đã sửa xong và test đạt, nhưng câu trả lời không về tới đây. Lời giải thích, nếu có, nằm trong đoạn chat ở \
                       cửa sổ ChatGPT của NTL. Kết quả dưới đây do ntl ghi trên máy.";
 
 fn windows() -> bool {

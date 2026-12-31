@@ -271,7 +271,8 @@ pub fn web_message(packet: &str, turn_token: &str) -> String {
         "{packet}\n\
          Nếu yêu cầu không cần đọc hay sửa mã thì bỏ qua các bước 1 đến 4.\n\
          CUỐI CÙNG, sau mọi bước khác: gọi submit_reply đúng một lần với turn_token {turn_token} và text là toàn bộ câu trả lời \
-         cho người dùng, viết bằng Markdown. Người dùng đọc câu trả lời ở OpenCode, không đọc đoạn chat này. \
+         cho người dùng, viết bằng Markdown. Người dùng đọc câu trả lời ở OpenCode, không đọc đoạn chat này: trả lời ở đây mà không gọi \
+         submit_reply thì họ không nhận được gì, kể cả khi câu trả lời chỉ có một dòng. \
          Nếu bản vá phải chờ duyệt, gọi submit_reply để nói rõ hash cần duyệt rồi dừng.\n"
     )
 }

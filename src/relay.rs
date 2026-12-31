@@ -101,6 +101,11 @@ impl Turn {
         self.state.open() && now() < self.deadline
     }
 
+    /// When it entered its present state, in seconds.
+    pub fn changed_at(&self) -> u64 {
+        self.trail.last().map_or(0, |(_, at)| at / 1000)
+    }
+
     fn enter(&mut self, state: TurnState) {
         self.state = state;
         self.trail.push((state, now_ms()));
@@ -786,9 +791,13 @@ fn printable(text: &str) -> String {
 /// ChatGPT's answer. Counts once, for the turn whose token it carries, while that turn is open.
 /// `close` ends the turn's task first, so OpenCode never sees an answer whose task is still open to ChatGPT. It returns
 /// whether the task ended green.
+///
+/// `by_task` says that the caller showed the task token of this link's open turn instead: ChatGPT mixes up the two codes of
+/// one message now and then.
 pub fn reply(
     paths: &Paths,
     token: &str,
+    by_task: bool,
     text: &str,
     caller: &Caller,
     close: impl FnOnce(&Link, &str) -> Res<bool>,
@@ -808,8 +817,18 @@ pub fn reply(
             return Ok((true, Err(late())));
         }
         let snapshot = link.clone();
-        let Some(turn) = link.turn.as_mut().filter(|t| t.token_sha256 == hash) else {
-            return err("STALE", "lượt này đã kết thúc. Dừng lại, không gọi thêm tool");
+        let running = link.turn.as_ref().is_some_and(|t| t.open() && matches!(t.state, TurnState::Sent | TurnState::Started));
+        let Some(turn) = link.turn.as_mut().filter(|t| t.token_sha256 == hash || by_task) else {
+            // Told that the turn is over, ChatGPT gives up, and an answer lost to one wrong character stays lost.
+            return if running {
+                err(
+                    "UNAUTHORIZED",
+                    "turn_token không khớp, câu trả lời CHƯA tới người dùng. So với turn_token trong đúng tin nhắn bạn đang trả lời: \
+                     nếu chép sai thì chép lại nguyên văn và gọi submit_reply lần nữa, nếu đã đúng thì lượt đó đã kết thúc, dừng lại",
+                )
+            } else {
+                err("STALE", "lượt này đã kết thúc. Dừng lại, không gọi thêm tool")
+            };
         };
         let chat = snapshot.card.as_ref().and_then(|c| c.conversation.as_ref());
         if let (Some(chat), Some(from)) = (chat, &caller.conversation)

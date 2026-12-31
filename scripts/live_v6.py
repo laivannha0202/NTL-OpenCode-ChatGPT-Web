@@ -9,6 +9,7 @@
   live_v6.py --ntl NTL --mode auto|think models  L5: mở cả hai chế độ, chọn trong /models. Chế độ kia chưa ghép thì không được rơi vào đoạn chat này
   live_v6.py --ntl NTL --mode auto|think ui      L10: gửi ảnh chụp một trang vỡ bố cục ở 390 và 1366 px, sửa, rồi đo lại bằng trình duyệt sạch
   live_v6.py --ntl NTL --mode auto|think rust    L12: sửa một lỗi cài sẵn trong bản sao mã ntl do ntl improve workspace tạo ở live6/ban-sao-ntl
+  live_v6.py --ntl NTL --mode auto|think read    L1: ping với nonce, rồi đọc một tệp có nội dung ngẫu nhiên vừa commit trong repo riêng
   live_v6.py --ntl NTL status                     các ca đã có kết quả với đúng binary này
 
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Ca đã PASS với cùng binary thì được bỏ qua, thêm --again để chạy lại.
@@ -313,7 +314,7 @@ def image(live, results, pdf=False):
                 part = answer.rsplit(f"ảnh{i + 1}:", 1)[-1].split(f"ảnh{i + 2}:")[0] if f"ảnh{i + 1}:" in answer else ""
                 if str(number) not in part:
                     missing.append(f"ảnh {i + 1}: số")
-                missing += [f"ảnh {i + 1}: {where}" for where, shape, color in shapes if flat(f"{where}={shape} {color}").lower() not in part and flat(f"{where}={shape}màu{color}").lower() not in part]
+                missing += [f"ảnh {i + 1}: {where}" for where, shape, color in shapes if not re.search(flat(f"{where}=(hình )?{shape.removeprefix('hình ')} (màu )?{color}").lower(), part)]
             # Các lượt của một phiên dùng chung task, nên chỉ đếm từ lúc lượt này bắt đầu.
             events = [json.loads(l) for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines()]
             tools = [e["detail"]["tool"] for e in events if e["event"] == "call" and e["at"] >= turn["trail"][0][1] // 1000]
@@ -379,6 +380,24 @@ def ui(live, results):
         good = bool(after) and report["status"] == "DONE" and all(a["overflow"] <= 0 and a["tap"] >= 44 and a["contrast"] >= 4.5 for a in after) and after[1]["rows"] == 1
         tools = [json.loads(l)["detail"].get("tool") for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines() if '"call"' in l]
         results.add("L10-ui", good, "" if good else report["reason"], before=before, after=after, files=report["changed_files"], viewed=tools.count("view_attachment"), rounds=report["rounds"], repo=live.repo.name, **seen)
+
+
+def read(live, results):
+    name, word = f"so-{secrets.token_hex(3)}.txt", secrets.token_hex(12)
+    (live.repo / name).write_text(f"dòng một\nma: {word}\n")
+    git = ["git", "-C", live.repo, "-c", "user.name=ntl", "-c", "user.email=ntl@localhost", "-c", "core.hooksPath=/dev/null"]
+    for args in (["add", name], ["commit", "-qm", "tệp ngẫu nhiên"]):
+        subprocess.run([*git, *args], check=True)
+    tui = Tui(live, "--new")
+    try:
+        turn, screen, seen = tui.ask(f"Gọi ping, rồi đọc tệp {name}. Trả lời đúng một dòng: nội dung sau 'ma: '. Không sửa gì, không chạy test.")
+    finally:
+        tui.close()
+    folder = STATE.parent / "tasks" / turn["task_id"]
+    events = [json.loads(l) for l in (folder / "events.jsonl").read_text().splitlines()]
+    was_read = any(e["event"] == "call" and e["detail"].get("path") == name for e in events)
+    pinged = bool(json.loads((folder / "run.json").read_text()).get("ping"))
+    results.add("L1", word in flat(screen) and was_read and pinged, "", pinged=pinged, was_read=was_read, repo=live.repo.name, **seen)
 
 
 def graded(live, task):
@@ -527,7 +546,7 @@ def main():
     parser.add_argument("--mode", choices=["auto", "think"], default="auto")
     parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
     parser.add_argument("--again", action="store_true")
-    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "models", "ui", "rust", "status"])
+    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "models", "ui", "rust", "read", "status"])
     args = parser.parse_args()
     if not args.ntl:
         parser.error("không thấy ntl trong PATH, dùng --ntl")
@@ -538,12 +557,12 @@ def main():
         for row in results.all:
             print(row["result"], row["case"], row["mode"], row["version"], "bản này" if row["binary_sha256"] == live.sha else "bản khác", row["why"])
         return
-    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6", "models": "L5", "ui": "L10-ui", "rust": "L12-rust"}[args.command]
+    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6", "models": "L5", "ui": "L10-ui", "rust": "L12-rust", "read": "L1"}[args.command]
     if results.done(case) and not args.again:
         print("BỎ QUA", case, args.mode, "đã PASS với đúng binary này")
         return
     try:
-        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two, "models": models, "ui": ui, "rust": rust}[args.command](live, results)
+        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two, "models": models, "ui": ui, "rust": rust, "read": read}[args.command](live, results)
     except Stop as why:
         results.add(case, False, f"DỪNG: {why}")
         raise SystemExit(6)
