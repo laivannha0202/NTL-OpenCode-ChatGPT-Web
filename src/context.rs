@@ -254,7 +254,8 @@ pub fn attachments(sent: &[serde_json::Value]) -> String {
     let line = |(i, a): (usize, &serde_json::Value)| {
         let text = |key: &str| a[key].as_str().unwrap_or("").to_string();
         let size = a["width"].as_u64().filter(|w| *w > 0).map_or(String::new(), |w| format!(", {w}x{}", a["height"]));
-        format!("{}. attachment_id {}: {} ({}{size})\n", i + 1, text("id"), text("name"), text("mime"))
+        let from = if a["from"] == "tray" { "từ khay" } else { "gửi trực tiếp" };
+        format!("{}. attachment_id {}: {} ({}{size}, {from})\n", i + 1, text("id"), text("name"), text("mime"))
     };
     format!(
         "\nTỆP NGƯỜI DÙNG GỬI KÈM, theo đúng thứ tự\n{}\

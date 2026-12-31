@@ -15,7 +15,7 @@ use crate::resume;
 use crate::runner::Outcome;
 use crate::session::{Channel, StartOptions, Status, Store, Task};
 use crate::tunnel;
-use crate::util::{NtlError, Res, err, io, now, random_hex, sha256};
+use crate::util::{NtlError, Res, broken, err, fault, io, now, random_hex, sha256};
 use base64::prelude::{BASE64_STANDARD as STANDARD, Engine};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -33,6 +33,8 @@ const MAX_HEAD: usize = 32 * 1024;
 const MAX_BODY: usize = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(200);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
+/// The request before this one may still be putting its last words on the wire.
+const HOLD_WAIT: Duration = Duration::from_secs(2);
 /// How long a paired chat may stay silent before OpenCode offers a new code. Until then the old one can still come back.
 const REPAIR_S: u64 = 120;
 /// ChatGPT sometimes writes its answer in the chat and never hands it in. Its tools have long been quiet by then.
@@ -123,6 +125,8 @@ pub fn stop_turn(paths: &Paths, link: &Link, turn: &Turn, project: Option<Projec
 struct Request {
     session: String,
     model: String,
+    /// The same for every try OpenCode makes at one request, and another one when the user sends again.
+    trace: String,
     body: Value,
 }
 
@@ -253,7 +257,8 @@ impl Host {
             ));
         }
         let session = header("x-opencode-session").unwrap_or("").to_string();
-        Ok(Request { session, model: body["model"].as_str().unwrap_or("").into(), body })
+        let trace = header("traceparent").and_then(|t| t.split('-').nth(1)).unwrap_or("").to_string();
+        Ok(Request { session, model: body["model"].as_str().unwrap_or("").into(), trace, body })
     }
 
     fn serve(&self, mut stream: TcpStream) {
@@ -302,19 +307,29 @@ impl Host {
                 "phiên này chưa có thẻ NTL đang mở. Mở nó trong TUI trước: ntl open --web, rồi dùng run với --session của phiên đó",
             ));
         }
-        let history = json!([request.model, messages.iter().filter(|m| m["role"] != "system").collect::<Vec<_>>()]);
-        let key = sha256(history.to_string().as_bytes());
-        let hold = relay::hold(&self.paths, &link.link_id)?;
+        // What the user said and attached so far, in order. Not what was answered: a try that broke off leaves half an
+        // answer behind, and the next try has to be known as the same request.
+        let said: Vec<&Value> = messages.iter().filter(|m| m["role"] == "user").collect();
+        let key = sha256(json!([request.model, request.trace, said]).to_string().as_bytes());
+        let mut hold = relay::hold(&self.paths, &link.link_id)?;
         let turn = match relay::existing(&link, &key) {
             Some(turn) => turn,
             None => {
+                let end = Instant::now() + HOLD_WAIT;
+                while hold.is_none() && Instant::now() < end {
+                    std::thread::sleep(TICK);
+                    hold = relay::hold(&self.paths, &link.link_id)?;
+                }
+                // Two terminals in one session: the other one is at it, and nothing of its may be touched.
+                if hold.is_none() {
+                    return Err(refuse(
+                        "400 Bad Request",
+                        "phiên này còn một lượt đang chờ ChatGPT, có thể ở terminal khác. Hủy lượt đó trước. Yêu cầu này chưa được gửi, khay tệp còn nguyên",
+                    ));
+                }
+                // As it is now that nobody else can change it.
+                let link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
                 if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
-                    if hold.is_none() {
-                        return Err(refuse(
-                            "400 Bad Request",
-                            "phiên này còn một lượt đang chờ ChatGPT. Bấm Esc để hủy nó trước",
-                        ));
-                    }
                     // Its OpenCode died without saying so.
                     self.stop(&link, old, project.clone());
                 }
@@ -358,6 +373,17 @@ impl Host {
                  (REMOTE_CANCEL_UNKNOWN). Bấm Dừng trên web nếu cần, rồi bấm nút trong thẻ NTL. Yêu cầu này sẽ được gửi sau đó.",
             );
         }
+        if !turn.files.is_empty() {
+            let files = attach::listed(&turn.files);
+            reply.note(&format!("TỆP GỬI KÈM, đúng thứ tự ChatGPT được báo:\n{files}"));
+        }
+        // Of the turn before, whose connection broke before the answer was on it.
+        if let Some(unseen) = link.last_answer().filter(|a| a.shown_at.is_none() && a.turn_id != turn.id) {
+            reply.note(&format!(
+                "CÓ CÂU TRẢ LỜI CHƯA HIỆN của yêu cầu trước{}. Xem lại, không tốn lượt: /ntl-report",
+                if unseen.late { ", ChatGPT nộp muộn" } else { "" }
+            ));
+        }
         let first = !link.has_card();
         let mut told = None;
         let mut queued = false;
@@ -374,8 +400,21 @@ impl Host {
             let taken = link.turn.as_ref().map_or(0, Turn::changed_at);
             match state {
                 Some((TurnState::Answered, Some(answer))) => {
+                    fault("answered");
                     // One piece, because that is how it arrived.
                     reply.text(&answer);
+                    if reply.intact {
+                        let _ = relay::shown(&self.paths, &link.link_id, &turn.id);
+                    }
+                    if let Some(turn) = link.turn.as_ref().filter(|t| t.viewed.len() < t.files.len()) {
+                        let missed: Vec<Value> =
+                            turn.files.iter().filter(|f| !turn.viewed.iter().any(|v| f["id"] == *v)).cloned().collect();
+                        reply.text("\n\n");
+                        reply.note(&format!(
+                            "ChatGPT CHƯA MỞ các tệp sau, đừng tin lời nói về chúng:\n{}",
+                            attach::listed(&missed)
+                        ));
+                    }
                     if let Some(result) = began.result(&store, &turn.task_id, &link.session) {
                         reply.text("\n\n");
                         reply.note(&result);
@@ -391,8 +430,15 @@ impl Host {
                     }
                     break;
                 }
-                None | Some((TurnState::Answered | TurnState::Cancelled, _)) => {
-                    reply.note("Lượt này đã bị hủy.");
+                Some((TurnState::ReplyMissing, _)) => {
+                    reply.note(MISSING);
+                    if let Some(result) = began.result(&store, &turn.task_id, &link.session) {
+                        reply.note(&result);
+                    }
+                    break;
+                }
+                None | Some((TurnState::Answered | TurnState::Cancelled | TurnState::Expired, _)) => {
+                    reply.note("Lượt này đã bị hủy hoặc hết hạn.");
                     break;
                 }
                 Some((state @ (TurnState::NeedsClick | TurnState::DeliveryUnknown), _)) if told != Some(state) => {
@@ -439,13 +485,16 @@ impl Host {
                         if silent
                             && task.status == Status::Done
                             && let Some(result) = began.result(&store, &turn.task_id, &link.session)
-                            && relay::unsent(&self.paths, &link.link_id, &turn.id, UNSENT)?
+                            && relay::reply_missing(&self.paths, &link.link_id, &turn.id)?
                         {
                             store.end_web_turn(&turn.task_id)?;
-                            reply.text(UNSENT);
-                            reply.text("\n\n");
+                            reply.note(MISSING);
                             reply.note(&result);
                             break;
+                        }
+                        // A long test says nothing while it runs, and is no reason to give up.
+                        if task.status == Status::Testing {
+                            relay::started(&self.paths, &link)?;
                         }
                         if silent && !std::mem::replace(&mut reminded, true) {
                             reply.note(REMIND);
@@ -454,12 +503,19 @@ impl Host {
                 }
                 _ => {}
             }
-            if now() >= turn.deadline {
-                self.stop(&link, turn, project);
+            // ChatGPT's tool calls move it, see `relay::started`.
+            if now() >= link.turn.as_ref().filter(|t| t.id == turn.id).map_or(turn.deadline, |t| t.deadline) {
+                let result = began.result(&store, &turn.task_id, &link.session);
+                if relay::expire(&self.paths, &link.link_id, &turn.id).unwrap_or(true) {
+                    let _ = store.cancel(Some(&turn.task_id), Some(&link.session));
+                }
                 reply.note(
-                    "Hết thời gian chờ, lượt đã bị hủy và sẽ không tự gửi lại. Xem cửa sổ ChatGPT: nếu trang báo hết hạn mức \
+                    "EXPIRED: hết thời gian chờ. Lượt đã đóng và sẽ không tự gửi lại. Xem cửa sổ ChatGPT: nếu trang báo hết hạn mức \
                      thì đây là LIMIT_REACHED. ntl không đọc được trang nên chỉ ghi UNKNOWN, và không tự đổi chế độ.",
                 );
+                if let Some(result) = result {
+                    reply.note(&result);
+                }
                 break;
             }
             if quiet.elapsed() >= KEEP_ALIVE {
@@ -480,8 +536,57 @@ impl Host {
     /// Gives the request to the session's task and puts the message for ChatGPT in the relay.
     fn start(&self, link: &Link, key: &str, project: Project, text: &str, files: Vec<attach::Input>) -> Res<Turn> {
         // First, because a file that cannot go must not leave half a task behind.
-        let mut media = attach::prepare(&self.paths, files)?;
+        let mut media = attach::prepare(files)?;
         let mut store = Store { paths: &self.paths, project };
+        let session = Some(link.session.as_str());
+        self.clear_up(link, &store)?;
+        let turn_id = random_hex(6)?;
+        media.extend(attach::reserve(&self.paths, link, &turn_id, &media)?);
+        fault("reserved");
+        let mut task_id = None;
+        let made = self.make(link, key, &mut store, text, &media, &turn_id, &mut task_id);
+        match &made {
+            // The turn exists, and with it the files are gone from the tray whatever happens to this process now.
+            Ok(_) => {
+                fault("queued");
+                let _ = attach::finish(&self.paths, &link.session);
+            }
+            Err(_) => {
+                if let Some(task_id) = &task_id {
+                    let _ = store.cancel(Some(task_id), session);
+                }
+                relay::end_handover(&self.paths, &link.link_id);
+            }
+        }
+        made
+    }
+
+    /// Closes the task of a request whose host died before its turn existed. ChatGPT never heard of it, and while its
+    /// token stood no other request of the session could begin.
+    fn clear_up(&self, link: &Link, store: &Store) -> Res<()> {
+        attach::finish(&self.paths, &link.session)?;
+        // This process holds the link, so whoever wrote the note is gone.
+        if let Some((left, _)) = relay::handover(&self.paths, &link.link_id) {
+            if let Some(task_id) = &left.task_id {
+                store.cancel(Some(task_id), Some(&link.session))?;
+            }
+            relay::end_handover(&self.paths, &link.link_id);
+        }
+        Ok(())
+    }
+
+    /// Everything between the files set aside and the turn. `task` names what has to be closed if this fails.
+    #[allow(clippy::too_many_arguments)]
+    fn make(
+        &self,
+        link: &Link,
+        key: &str,
+        store: &mut Store,
+        text: &str,
+        media: &[attach::Media],
+        turn_id: &str,
+        task: &mut Option<String>,
+    ) -> Res<Turn> {
         let session = Some(link.session.as_str());
         let mine = store
             .tasks()
@@ -501,22 +606,19 @@ impl Host {
                 rpc_request: None,
             })?,
         };
-        let task_id = started["task_id"].as_str().unwrap_or("").to_string();
+        let task_id = task.insert(started["task_id"].as_str().unwrap_or("").to_string()).as_str();
+        let tray = media.iter().filter(|m| m.tray).map(|m| m.id.clone()).collect();
+        relay::hand_over(&self.paths, link, turn_id, tray, Some(task_id))?;
+        fault("task-open");
         let packet = std::fs::read_to_string(started["packet"].as_str().unwrap_or("")).map_err(io("packet"))?;
-        let queued = attach::tray_take(&self.paths, &link.session)
-            .and_then(|tray| {
-                media.extend(tray);
-                attach::store(&store.dir(&task_id).join("attach"), &media)
-            })
-            .and_then(|sent| {
-                let before = link.turn.as_ref().and_then(|t| t.answer.as_deref());
-                let packet = format!("{packet}{}{}", context::answered(before), context::attachments(&sent));
-                relay::queue(&self.paths, &link.link_id, key, &task_id, |token| context::web_message(&packet, token))
-            });
-        if queued.is_err() {
-            let _ = store.cancel(Some(&task_id), session);
-        }
-        queued
+        let sent = attach::store(&self.paths, &store.dir(task_id).join("attach"), media)?;
+        fault("stored");
+        broken("queue")?;
+        // ChatGPT's own words of the last request it finished here. One that was called off has none to offer.
+        let before = link.last_answer().filter(|a| a.task_id == task_id).map(|a| a.text.as_str());
+        let packet = format!("{packet}{}{}", context::answered(before), context::attachments(&sent));
+        let new = relay::NewTurn { id: turn_id.into(), key, task_id, files: sent };
+        relay::queue(&self.paths, &link.link_id, new, |token| context::web_message(&packet, token))
     }
 
     /// The relay first, so a late answer is refused; then the task, which stops its test and drops its token.
@@ -528,8 +630,9 @@ impl Host {
 /// Only the user can tell from here whether the answer is in the chat already, and ntl never posts a second message.
 const REMIND: &str = "ChatGPT im lặng đã 90 giây. Xem cửa sổ ChatGPT của NTL: nếu nó đã viết xong câu trả lời ở đó, gõ vào \
                       đúng đoạn chat ấy: Gọi submit_reply với câu trả lời vừa viết. Nếu nó còn đang làm thì cứ chờ.";
-const UNSENT: &str = "ChatGPT đã sửa xong và test đạt, nhưng câu trả lời không về tới đây. Lời giải thích, nếu có, nằm trong đoạn chat ở \
-                      cửa sổ ChatGPT của NTL. Kết quả dưới đây do ntl ghi trên máy.";
+const MISSING: &str = "THIẾU LỜI GPT (REPLY_MISSING): việc đã xong và test đạt, nhưng câu trả lời không về tới đây. Lời giải thích, nếu có, \
+                       nằm trong đoạn chat ở cửa sổ ChatGPT của NTL. Nếu ChatGPT nộp muộn, xem bằng /ntl-report. Kết quả dưới đây do ntl \
+                       ghi trên máy, không phải lời của ChatGPT.";
 
 fn windows() -> bool {
     std::env::var_os(WINDOWS).is_some()
@@ -770,18 +873,20 @@ struct Reply<'a> {
     stream: &'a mut TcpStream,
     id: String,
     model: String,
+    /// Every write so far was taken by the connection.
+    intact: bool,
 }
 
 impl<'a> Reply<'a> {
     fn start(stream: &'a mut TcpStream, model: &str) -> Self {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        let mut reply = Self { stream, id: format!("ntl-{}", now()), model: model.into() };
+        let mut reply = Self { stream, id: format!("ntl-{}", now()), model: model.into(), intact: true };
         reply.raw("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
         reply
     }
 
     fn raw(&mut self, text: &str) {
-        let _ = self.stream.write_all(text.as_bytes()).and_then(|()| self.stream.flush());
+        self.intact &= self.stream.write_all(text.as_bytes()).and_then(|()| self.stream.flush()).is_ok();
     }
 
     fn chunk(&mut self, delta: Value, finish: Option<&str>) {

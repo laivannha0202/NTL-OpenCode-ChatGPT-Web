@@ -414,6 +414,7 @@ impl Server {
             return err("STALE", "phiên OpenCode của lượt này đã đóng. Dừng lại, không gọi thêm tool");
         }
         let path = value["path"].as_str().map(|p| clip(p, 200));
+        let file = value["attachment_id"].as_str().map(|id| clip(id, 32));
         let asked = Asked::of(name, &value);
         let mut result = self.run(name, value, client, abort);
         // The packet says it too, but by now that is many tool results ago, and an answer left in the chat never arrives.
@@ -431,13 +432,16 @@ impl Server {
             if store.load(&id).is_ok() {
                 if let Some(link) = &link {
                     relay::started(&self.paths, link)?;
+                    if let Some(file) = file.as_ref().filter(|_| result.is_ok()) {
+                        relay::viewed(&self.paths, link, file)?;
+                    }
                 }
                 self.used.lock().expect("no panic while held").insert(id.clone(), store.project.clone());
                 let code = result.as_ref().map_or_else(|e| e.code, |_| "OK");
                 store.log(
                     &id,
                     "call",
-                    json!({"tool": clip(name, 64), "path": path, "result": code, "client": policy::redact(client)}),
+                    json!({"tool": clip(name, 64), "path": path, "attachment": file, "result": code, "client": policy::redact(client)}),
                 )?;
                 if let Ok(result) = &result
                     && !abort()

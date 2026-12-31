@@ -31,6 +31,12 @@ const SETTLES_S: u64 = 25;
 const QUIET_S: u64 = 10;
 const SPARE_CARDS: usize = 8;
 pub const TURN_TTL_S: u64 = 1500;
+/// ChatGPT calling tools for a turn is progress, and keeps it open this much longer, up to `TURN_MAX_S` in all.
+const ACTIVE_S: u64 = 900;
+/// No longer than a task token lives.
+const TURN_MAX_S: u64 = 3600;
+/// How long an answer stays on this machine to be read again or built on.
+const KEPT_ANSWER_S: u64 = 7 * 24 * 3600;
 const MAX_ANSWER: usize = 256 * 1024;
 const KEPT_LINKS: usize = 100;
 /// How long after a turn the user may still say which mode it ran in.
@@ -56,12 +62,17 @@ pub enum TurnState {
     /// The card lost track before the chat said anything. Never posted again.
     DeliveryUnknown,
     Answered,
+    /// The work is done and green on this machine, and ChatGPT's own words never came. They still may.
+    ReplyMissing,
+    /// The user called it off.
     Cancelled,
+    /// Its time ran out.
+    Expired,
 }
 
 impl TurnState {
     fn open(self) -> bool {
-        !matches!(self, Self::Answered | Self::Cancelled)
+        !matches!(self, Self::Answered | Self::ReplyMissing | Self::Cancelled | Self::Expired)
     }
 
     /// ChatGPT may be writing because of this turn.
@@ -92,6 +103,26 @@ pub struct Turn {
     /// The card it was handed to, by the hash of its secret.
     #[serde(default)]
     card: Option<String>,
+    /// What went with the request, in the order ChatGPT was told: id, name, kind, size and where it came from.
+    #[serde(default)]
+    pub files: Vec<Value>,
+    /// Ids of `files` that ChatGPT really opened during this turn.
+    #[serde(default)]
+    pub viewed: Vec<String>,
+}
+
+/// The last answer ChatGPT handed in for a link, kept apart from the turn: a later request that is called off must not
+/// take it away.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Kept {
+    pub turn_id: String,
+    pub task_id: String,
+    pub at: u64,
+    pub text: String,
+    /// It came after OpenCode had stopped waiting for it.
+    pub late: bool,
+    /// When it was written to OpenCode's connection. `None`: the user has not seen it there.
+    pub shown_at: Option<u64>,
 }
 
 impl Turn {
@@ -102,6 +133,10 @@ impl Turn {
     /// When it entered its present state, in seconds.
     pub fn changed_at(&self) -> u64 {
         self.trail.last().map_or(0, |(_, at)| at / 1000)
+    }
+
+    fn began_at(&self) -> u64 {
+        self.trail.first().map_or(0, |(_, at)| at / 1000)
     }
 
     fn enter(&mut self, state: TurnState) {
@@ -170,9 +205,15 @@ pub struct Link {
     /// What ntl last did to bring the card back, and when.
     #[serde(default)]
     recovery: Option<(String, u64)>,
+    #[serde(default)]
+    last_answer: Option<Kept>,
 }
 
 impl Link {
+    /// ChatGPT's last answer in this chat, while it is kept.
+    pub fn last_answer(&self) -> Option<&Kept> {
+        self.last_answer.as_ref().filter(|a| now() < a.at + KEPT_ANSWER_S)
+    }
     pub fn card_alive(&self) -> bool {
         self.card.as_ref().is_some_and(|c| now() < c.seen_at + CARD_SILENT_S)
     }
@@ -424,8 +465,8 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         return Ok(links.swap_remove(at));
     }
     links.sort_by_key(|l| l.created_at);
-    // A chat with a turn in flight is never the one to forget.
-    links.retain(|l| !busy(l));
+    // A chat with a turn in flight, or files half way into one, is never the one to forget.
+    links.retain(|l| !busy(l) && !handover_path(paths, &l.link_id).exists());
     for old in links.iter().take(links.len().saturating_sub(KEPT_LINKS - 1)) {
         let _ = fs::remove_dir_all(dir(paths, &old.link_id));
     }
@@ -447,6 +488,7 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         turn: None,
         stopping: None,
         recovery: None,
+        last_answer: None,
     };
     private_dir(&dir(paths, &link.link_id))?;
     save(paths, &link)?;
@@ -506,55 +548,164 @@ pub fn of_task(paths: &Paths, task_id: &str) -> Option<Link> {
     all(paths).into_iter().find(|l| l.turn.as_ref().is_some_and(|t| t.task_id == task_id && t.state.open()))
 }
 
-/// ChatGPT used the turn's task token, which only the message carries.
+/// ChatGPT used the turn's task token, which only the message carries. Work that goes on also moves the deadline.
 pub fn started(paths: &Paths, link: &Link) -> Res<()> {
-    let waiting = |t: &Turn| t.state.open() && !matches!(t.state, TurnState::Queued | TurnState::Started);
-    let Some(id) = link.turn.as_ref().filter(|t| waiting(t)).map(|t| &t.id) else { return Ok(()) };
+    let later = |t: &Turn| (now() + ACTIVE_S).min(t.began_at() + TURN_MAX_S);
+    let waiting = |t: &Turn| t.open() && t.state != TurnState::Queued;
+    // Not for every call: each one writes the file.
+    let due = |t: &Turn| waiting(t) && (t.state != TurnState::Started || t.deadline + 60 < later(t));
+    let Some(id) = link.turn.as_ref().filter(|t| due(t)).map(|t| &t.id) else { return Ok(()) };
     update(paths, &link.link_id, |link| {
-        let turn = link.turn.as_mut().filter(|t| t.id == *id && waiting(t));
-        Ok((turn.map(|t| t.enter(TurnState::Started)).is_some(), ()))
+        let Some(turn) = link.turn.as_mut().filter(|t| t.id == *id && waiting(t)) else { return Ok((false, ())) };
+        if turn.state != TurnState::Started {
+            turn.enter(TurnState::Started);
+        }
+        turn.deadline = turn.deadline.max(later(turn));
+        Ok((true, ()))
+    })
+}
+
+/// ChatGPT opened one of the turn's files.
+pub fn viewed(paths: &Paths, link: &Link, file: &str) -> Res<()> {
+    let Some(turn_id) = link.turn.as_ref().map(|t| &t.id) else { return Ok(()) };
+    update(paths, &link.link_id, |link| {
+        let ours =
+            |t: &&mut Turn| t.id == *turn_id && t.files.iter().any(|f| f["id"] == file) && !t.viewed.iter().any(|v| v == file);
+        let new = link.turn.as_mut().filter(ours).map(|t| t.viewed.push(file.into()));
+        Ok((new.is_some(), ()))
     })
 }
 
 /// Joins the turn this request already has, or tells the caller to build one.
 pub fn existing(link: &Link, key: &str) -> Option<Turn> {
-    link.turn.clone().filter(|t| t.key == key && t.state != TurnState::Cancelled && now() < t.deadline)
+    let over = |t: &Turn| matches!(t.state, TurnState::Cancelled | TurnState::Expired);
+    // What has ended well stays the answer to this very request, however late OpenCode asks again.
+    link.turn.clone().filter(|t| t.key == key && !over(t) && (!t.state.open() || now() < t.deadline))
 }
 
 pub fn busy(link: &Link) -> bool {
     link.turn.as_ref().is_some_and(Turn::open)
 }
 
+/// Files on their way from a session's tray into a turn. Written before the first of them is copied, removed when the
+/// tray has let go of them. The turn itself, once it is in the link, says that they went: one atomic write decides.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Handover {
+    pub turn_id: String,
+    pub session: String,
+    account_epoch: String,
+    /// Ids in the tray.
+    pub items: Vec<String>,
+    /// The task that was opened for the request, so that it does not stay open when the turn never came to be.
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// The process that began it is still at it.
+    Pending,
+    /// The turn has the files; the tray must not give them to another.
+    Committed,
+    /// The turn never came to be. The files are the tray's again.
+    Dropped,
+    /// Nothing here can tell, for example after a change of account. The files stay put until the user decides.
+    Unknown,
+}
+
+fn handover_path(paths: &Paths, link_id: &str) -> PathBuf {
+    dir(paths, link_id).join("handover.json")
+}
+
+pub fn hand_over(paths: &Paths, link: &Link, turn_id: &str, items: Vec<String>, task_id: Option<&str>) -> Res<()> {
+    let handover = Handover {
+        turn_id: turn_id.into(),
+        session: link.session.clone(),
+        account_epoch: link.account_epoch.clone(),
+        items,
+        task_id: task_id.map(str::to_string),
+    };
+    atomic_write(&handover_path(paths, &link.link_id), &serde_json::to_vec(&handover).expect("serializable"), 0o600)
+}
+
+pub fn handover(paths: &Paths, link_id: &str) -> Option<(Handover, Fate)> {
+    let found: Handover = serde_json::from_slice(&fs::read(handover_path(paths, link_id)).ok()?).ok()?;
+    let fate = match load(paths, link_id) {
+        Some(link) if link.turn.as_ref().is_some_and(|t| t.id == found.turn_id) => Fate::Committed,
+        link => match hold(paths, link_id) {
+            Ok(Some(_)) if link.is_some() => Fate::Dropped,
+            Ok(Some(_)) => Fate::Unknown,
+            _ => Fate::Pending,
+        },
+    };
+    Some((found, fate))
+}
+
+/// Every handover that is not finished, in any session.
+pub fn handovers(paths: &Paths) -> Vec<(String, Handover, Fate)> {
+    let entries = fs::read_dir(links_dir(paths)).into_iter().flatten().flatten();
+    let one = |id: String| handover(paths, &id).map(|(h, fate)| (id, h, fate));
+    entries.filter_map(|e| one(e.file_name().into_string().ok()?)).collect()
+}
+
+pub fn end_handover(paths: &Paths, link_id: &str) {
+    let _ = fs::remove_file(handover_path(paths, link_id));
+}
+
+/// What a new turn is made of besides its text.
+pub struct NewTurn<'a> {
+    pub id: String,
+    pub key: &'a str,
+    pub task_id: &'a str,
+    pub files: Vec<Value>,
+}
+
 /// `text` receives the token ChatGPT must return with its answer.
-pub fn queue(paths: &Paths, link_id: &str, key: &str, task_id: &str, text: impl FnOnce(&str) -> String) -> Res<Turn> {
+pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str) -> String) -> Res<Turn> {
     let secret = random_hex(12)?;
     let mut turn = Turn {
-        id: random_hex(6)?,
-        key: key.into(),
+        id: new.id,
+        key: new.key.into(),
         state: TurnState::Queued,
         text: Some(text(&format!("{link_id}.{secret}"))),
         token_sha256: sha256(secret.as_bytes()),
-        task_id: task_id.into(),
+        task_id: new.task_id.into(),
         deadline: now() + TURN_TTL_S,
         answer: None,
         answer_sha256: None,
         trail: vec![],
         view: None,
         card: None,
+        files: new.files,
+        viewed: vec![],
     };
     turn.enter(TurnState::Queued);
-    update(paths, link_id, |link| {
+    let turn = update(paths, link_id, |link| {
         if busy(link) {
             return err("BUSY", "phiên này còn một lượt đang chờ ChatGPT");
         }
+        if link.last_answer().is_none() {
+            link.last_answer = None;
+        }
         link.turn = Some(turn.clone());
         Ok((true, turn))
-    })
+    })?;
+    // The tray lets go of its files after this, so the name of the new file has to be on the disk first.
+    crate::util::sync_dir(&dir(paths, link_id))?;
+    Ok(turn)
 }
 
 /// From here on neither the card nor ChatGPT can do anything with this turn. ChatGPT itself may go on writing, so the
 /// chat gets nothing new until it is known to be free.
 pub fn cancel(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
+    end(paths, link_id, turn_id, TurnState::Cancelled)
+}
+
+/// The same for a turn whose time ran out.
+pub fn expire(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
+    end(paths, link_id, turn_id, TurnState::Expired)
+}
+
+fn end(paths: &Paths, link_id: &str, turn_id: &str, how: TurnState) -> Res<bool> {
     update(paths, link_id, |link| {
         let Some(turn) = link.turn.as_mut().filter(|t| t.id == turn_id && t.state.open()) else {
             return Ok((false, false));
@@ -562,22 +713,45 @@ pub fn cancel(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
         if turn.state.maybe_running() {
             link.stopping = Some(Stopping { turn_id: turn.id.clone(), token_sha256: turn.token_sha256.clone() });
         }
-        turn.enter(TurnState::Cancelled);
+        turn.enter(how);
         Ok((true, true))
     })
 }
 
-/// Ends a turn whose answer never came. `text` stands in its place, and an answer that comes after it is refused.
-pub fn unsent(paths: &Paths, link_id: &str, turn_id: &str, text: &str) -> Res<bool> {
+/// Ends the wait for an answer that did not come although the work is done. Nothing stands in its place, and ChatGPT may
+/// still hand it in as long as no other request has taken over.
+pub fn reply_missing(paths: &Paths, link_id: &str, turn_id: &str) -> Res<bool> {
     update(paths, link_id, |link| {
         let running = |t: &&mut Turn| t.id == turn_id && matches!(t.state, TurnState::Sent | TurnState::Started);
         let Some(turn) = link.turn.as_mut().filter(running) else {
             return Ok((false, false));
         };
-        turn.enter(TurnState::Answered);
-        turn.answer = Some(text.into());
+        turn.enter(TurnState::ReplyMissing);
         Ok((true, true))
     })
+}
+
+/// The answer went out on OpenCode's connection.
+pub fn shown(paths: &Paths, link_id: &str, turn_id: &str) -> Res<()> {
+    update(paths, link_id, |link| {
+        let new = link.last_answer.as_mut().filter(|a| a.turn_id == turn_id && a.shown_at.is_none());
+        Ok((new.map(|a| a.shown_at = Some(now())).is_some(), ()))
+    })
+}
+
+/// What became of the last request of a task, for a report: its state, and ChatGPT's last words if there are any. Two
+/// modes of one session share a task, so the later request counts.
+pub fn told(paths: &Paths, task_id: &str) -> Value {
+    let began = |l: &Link| l.turn.as_ref().filter(|t| t.task_id == task_id).map(|t| t.trail.first().map_or(0, |(_, at)| *at));
+    let link = all(paths).into_iter().filter(|l| began(l).is_some()).max_by_key(began);
+    let Some((link, turn)) = link.as_ref().and_then(|l| Some((l, l.turn.as_ref()?))) else { return Value::Null };
+    let answer = link.last_answer().filter(|a| a.task_id == task_id);
+    json!({"turn_id": turn.id, "state": turn.state, "mode": link.mode, "began_at": turn.began_at(), "changed_at": turn.changed_at(),
+        "files": turn.files, "viewed": turn.viewed,
+        // An older answer is still worth reading, but never passed off as the answer to a later request.
+        "answers_this_request": answer.is_some_and(|a| a.turn_id == turn.id),
+        "answer": answer.map(|a| &a.text), "answered_at": answer.map(|a| a.at), "late": answer.map(|a| a.late),
+        "shown_in_opencode_at": answer.and_then(|a| a.shown_at)})
 }
 
 fn split(token: &str) -> Res<(&str, String)> {
@@ -849,14 +1023,26 @@ pub fn reply(
             }
             TurnState::Answered => return err("ID_REUSE", "lượt này đã có câu trả lời khác"),
             TurnState::Cancelled => return Err(late()),
+            TurnState::Expired => return err("EXPIRED", "lượt này đã hết hạn. Dừng lại, không gọi thêm tool"),
             // The card never fetched it, so nobody can know this token.
             TurnState::Queued => return err("STATE", "lượt này chưa được gửi"),
             _ if now() >= turn.deadline => return err("EXPIRED", "lượt này đã hết hạn"),
             _ => {}
         }
-        let done = close(&snapshot, &turn.task_id)?;
+        // Its task ended with the wait, and may have been opened again since for the other mode of this session.
+        let late = turn.state == TurnState::ReplyMissing;
+        let done = !late && close(&snapshot, &turn.task_id)?;
         turn.enter(TurnState::Answered);
-        turn.answer = Some(policy::redact(&printable(text)));
+        let text = policy::redact(&printable(text));
+        link.last_answer = Some(Kept {
+            turn_id: turn.id.clone(),
+            task_id: turn.task_id.clone(),
+            at: now(),
+            text: text.clone(),
+            late,
+            shown_at: None,
+        });
+        turn.answer = Some(text);
         turn.answer_sha256 = Some(answer);
         link.next_card = next;
         Ok((true, Ok((accepted(false), Some((snapshot, done))))))
@@ -945,12 +1131,13 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
     links.sort_by_key(|l| l.created_at);
     let turn = |t: &Turn| {
         json!({"id": t.id, "task_id": t.task_id, "state": t.state, "clicks": t.trail.windows(2).filter(|w| (w[0].0, w[1].0) == (TurnState::NeedsClick, TurnState::Delivered)).count(),
-            "trail": t.trail, "answer_sha256": t.answer_sha256})
+            "trail": t.trail, "answer_sha256": t.answer_sha256, "files": t.files, "viewed": t.viewed})
     };
     let one = |l: &Link| {
         json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "card_hidden": l.hidden(), "recovery": l.recovery().map(|(how, _)| how), "waits_for": place(paths, &l.link_id), "chat_saved": resume::chat_saved(paths, l),
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
+            "answer_unseen": l.last_answer().is_some_and(|a| a.shown_at.is_none()),
             "remote": l.stopping.as_ref().map(|_| "REMOTE_CANCEL_UNKNOWN")})
     };
     links.iter().map(one).collect()

@@ -99,6 +99,26 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Res<()> {
     written.map_err(io(path.display()))
 }
 
+/// Makes the names in a directory survive a power cut. `atomic_write` only promises that for the content.
+pub fn sync_dir(path: &Path) -> Res<()> {
+    fs::File::open(path).and_then(|d| d.sync_all()).map_err(io(path.display()))
+}
+
+/// Ends the process at a named point, as a crash would. Only debug builds listen, for tests of what a crash leaves.
+pub fn fault(point: &str) {
+    if cfg!(debug_assertions) && std::env::var("NTL_FAULT").is_ok_and(|v| v == point) {
+        std::process::exit(86);
+    }
+}
+
+/// Fails at a named point, as a full disk would. Only debug builds listen.
+pub fn broken(point: &str) -> Res<()> {
+    if cfg!(debug_assertions) && std::env::var("NTL_BROKEN").is_ok_and(|v| v == point) {
+        return err("IO", format!("{point}: No space left on device (os error 28)"));
+    }
+    Ok(())
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> Res<Vec<u8>> {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {

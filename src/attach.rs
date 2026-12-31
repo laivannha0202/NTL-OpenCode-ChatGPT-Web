@@ -4,8 +4,10 @@
 //! bubblewrap: no network, no home, bounded memory and time. What comes back is freshly encoded, so nothing hidden in
 //! the original (EXIF, GPS, comments) can travel with it.
 use crate::config::Paths;
+use crate::evidence;
 use crate::policy;
-use crate::util::{NtlError, Res, atomic_write, clip, err, io, now, private_dir, random_hex, sha256};
+use crate::relay::{self, Fate, Link};
+use crate::util::{NtlError, Res, atomic_write, broken, clip, err, fault, io, now, private_dir, random_hex, sha256, sync_dir};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use image::codecs::jpeg::JpegEncoder;
@@ -14,6 +16,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -27,6 +30,8 @@ const MAX_FILES: usize = 8;
 const MAX_TOTAL: usize = 32 * 1024 * 1024;
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_PAGES: usize = 10;
+/// Pages of all PDFs of one request together. Each is a picture ChatGPT has to open with a call of its own.
+const MAX_ALL_PAGES: usize = 40;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_SIDE: u32 = 1568;
 const KEEP_PNG: usize = 3 * 512 * 1024;
@@ -59,6 +64,14 @@ impl Kind {
 }
 
 pub struct Media {
+    /// The name ChatGPT asks for it by.
+    pub id: String,
+    /// The file the user chose, which may have become several of these. Choosing the same file twice makes two.
+    pub input: String,
+    /// Size of that file as the user chose it. The limits count this, never what is left after shrinking.
+    pub source_bytes: u64,
+    /// It waited in the tray.
+    pub tray: bool,
     pub name: String,
     pub kind: Kind,
     pub mime: String,
@@ -136,18 +149,80 @@ fn shorten(name: &str, max: usize) -> String {
     head + ext
 }
 
+/// What one request asks of the limits, from one of its two sources.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Load {
+    files: usize,
+    /// As the user chose them.
+    bytes: u64,
+    /// As they are kept and sent.
+    kept: u64,
+    pages: usize,
+}
+
+impl Load {
+    /// `items`: the file each belongs to, that file's size, the size kept, and whether it is a page.
+    fn of<'a>(items: impl Iterator<Item = (&'a str, u64, u64, bool)>) -> Self {
+        let mut seen = BTreeSet::new();
+        items.fold(Self::default(), |mut sum, (input, source, kept, page)| {
+            if seen.insert(input) {
+                sum.files += 1;
+                sum.bytes = sum.bytes.saturating_add(source);
+            }
+            sum.kept = sum.kept.saturating_add(kept);
+            sum.pages += usize::from(page);
+            sum
+        })
+    }
+
+    fn of_media(media: &[Media]) -> Self {
+        Self::of(media.iter().map(counted))
+    }
+}
+
+/// The one place that says how much a request may carry, whichever way its files came. Sums stop at the largest number
+/// instead of starting again from zero, so nothing gets under a limit by going far over it.
+fn fits(direct: Load, tray: Load) -> Res<()> {
+    let files = direct.files.saturating_add(tray.files);
+    let bytes = direct.bytes.saturating_add(tray.bytes);
+    let kept = direct.kept.saturating_add(tray.kept);
+    let pages = direct.pages.saturating_add(tray.pages);
+    if files <= MAX_FILES && bytes <= MAX_TOTAL as u64 && kept <= MAX_TOTAL as u64 && pages <= MAX_ALL_PAGES {
+        return Ok(());
+    }
+    err(
+        "LIMIT",
+        format!(
+            "quá giới hạn một yêu cầu: {files} tệp, {} ({} tệp gửi trực tiếp, {} tệp trong khay), {pages} trang PDF, {} sau xử lý. \
+             Giới hạn: {MAX_FILES} tệp, 32 MiB gốc, 32 MiB sau xử lý, {MAX_ALL_PAGES} trang PDF. Chưa gửi gì, khay còn nguyên. \
+             Bỏ bớt: /ntl-files remove <id>, hoặc remove all",
+            size(bytes),
+            direct.files,
+            tray.files,
+            size(kept),
+        ),
+    )
+}
+
+/// Bytes for people, never rounded down to a limit that was passed by one byte.
+fn size(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    match bytes {
+        b if b < 1024 => format!("{b} byte"),
+        b if b < MIB => format!("{} KiB", b.div_ceil(1024)),
+        b if b % MIB == 0 => format!("{} MiB", b / MIB),
+        b => format!("{},{:02} MiB ({b} byte)", b / MIB, b % MIB * 100 / MIB),
+    }
+}
+
 /// Order of the result follows `inputs`; a PDF expands to its pages followed by its text. All or nothing.
-pub fn prepare(_paths: &Paths, inputs: Vec<Input>) -> Res<Vec<Media>> {
-    if inputs.len() > MAX_FILES {
-        return err("LIMIT", format!("tối đa {MAX_FILES} tệp một lần, bạn chọn {}. Gửi thành nhiều đợt", inputs.len()));
-    }
-    let total: usize = inputs.iter().map(|i| i.bytes.len()).sum();
+pub fn prepare(inputs: Vec<Input>) -> Res<Vec<Media>> {
     if let Some(big) = inputs.iter().find(|i| i.bytes.len() > MAX_FILE) {
-        return err("LIMIT", format!("{}: lớn hơn 12 MiB. Thu nhỏ hoặc cắt bớt rồi thử lại", base_name(&big.name)));
+        let size = size(big.bytes.len() as u64);
+        return err("LIMIT", format!("{}: {size}, lớn hơn 12 MiB. Thu nhỏ hoặc cắt bớt rồi thử lại", base_name(&big.name)));
     }
-    if total > MAX_TOTAL {
-        return err("LIMIT", "tổng các tệp lớn hơn 32 MiB. Gửi thành nhiều đợt");
-    }
+    let bytes = inputs.iter().fold(0u64, |sum, i| sum.saturating_add(i.bytes.len() as u64));
+    fits(Load { files: inputs.len(), bytes, ..Load::default() }, Load::default())?;
     // Everything that can be refused without decoding is refused before any decoding starts.
     let mut checked = Vec::with_capacity(inputs.len());
     for input in inputs {
@@ -179,24 +254,31 @@ pub fn prepare(_paths: &Paths, inputs: Vec<Input>) -> Res<Vec<Media>> {
     let mut out = vec![];
     for (name, format, bytes) in checked {
         let source = sha256(&bytes);
-        let media = |name: String, part: Part, bytes: Vec<u8>| Media {
-            name,
-            kind: part.kind,
-            mime: part.mime,
-            bytes,
-            width: part.width,
-            height: part.height,
-            source_sha256: source.clone(),
-            note: part.note,
+        let (input, source_bytes) = (random_hex(6)?, bytes.len() as u64);
+        let media = |name: String, part: Part, bytes: Vec<u8>| -> Res<Media> {
+            Ok(Media {
+                id: format!("att_{}", random_hex(6)?),
+                input: input.clone(),
+                source_bytes,
+                tray: false,
+                name,
+                kind: part.kind,
+                mime: part.mime,
+                bytes,
+                width: part.width,
+                height: part.height,
+                source_sha256: source.clone(),
+                note: part.note,
+            })
         };
         match format {
             Format::Text => {
                 let part = Part { kind: Kind::Text, mime: "text/plain".into(), width: 0, height: 0, len: 0, note: String::new() };
-                out.push(media(name, part, bytes));
+                out.push(media(name, part, bytes)?);
             }
             Format::Image => {
                 for (part, data) in sandboxed("image", &name, &bytes)? {
-                    out.push(media(name.clone(), part, data));
+                    out.push(media(name.clone(), part, data)?);
                 }
             }
             Format::Pdf => {
@@ -220,11 +302,12 @@ pub fn prepare(_paths: &Paths, inputs: Vec<Input>) -> Res<Vec<Media>> {
                         data = clip(&text, MAX_TEXT - 100).into_bytes();
                         name.clone()
                     };
-                    out.push(media(title, part, data));
+                    out.push(media(title, part, data)?);
                 }
             }
         }
     }
+    fits(Load::of_media(&out), Load::default())?;
     Ok(out)
 }
 
@@ -507,12 +590,23 @@ struct Meta {
     note: String,
     added: u64,
     order: u64,
+    /// Absent in a tray an older ntl filled.
+    #[serde(default)]
+    input: Option<String>,
+    #[serde(default)]
+    source_bytes: Option<u64>,
+    /// Whose sign-in it was chosen under.
+    #[serde(default)]
+    account_epoch: Option<String>,
+    #[serde(default)]
+    tray: bool,
 }
 
 impl Meta {
     fn summary(&self) -> Value {
         json!({"id": self.id, "name": self.name, "kind": self.kind, "mime": self.mime, "width": self.width,
-            "height": self.height, "bytes": self.bytes})
+            "height": self.height, "bytes": self.bytes, "source_bytes": self.source_bytes, "input": self.input,
+            "from": if self.tray { "tray" } else { "direct" }})
     }
 }
 
@@ -548,16 +642,20 @@ fn discard(dir: &Path, id: &str) {
     }
 }
 
-/// Keeps `media` in `dir`, readable by this user only. Returns one summary per item, in order.
-pub fn store(dir: &Path, media: &[Media]) -> Res<Vec<Value>> {
+/// Keeps `media` in `dir`, readable by this user only. Returns one summary per item, in order. All or nothing.
+pub fn store(paths: &Paths, dir: &Path, media: &[Media]) -> Res<Vec<Value>> {
+    if media.is_empty() {
+        return Ok(vec![]);
+    }
     private_dir(dir)?;
     let first = entries(dir).last().map_or(0, |m| m.order + 1);
-    media
+    let epoch = evidence::epoch(paths);
+    let kept = media
         .iter()
         .zip(first..)
         .map(|(m, order)| {
             let meta = Meta {
-                id: format!("att_{}", random_hex(6)?),
+                id: m.id.clone(),
                 name: m.name.clone(),
                 kind: m.kind,
                 mime: m.mime.clone(),
@@ -568,13 +666,24 @@ pub fn store(dir: &Path, media: &[Media]) -> Res<Vec<Value>> {
                 note: m.note.clone(),
                 added: now(),
                 order,
+                input: Some(m.input.clone()),
+                source_bytes: Some(m.source_bytes),
+                account_epoch: Some(epoch.clone()),
+                tray: m.tray,
             };
             atomic_write(&dir.join(format!("{}.bin", meta.id)), &m.bytes, 0o600)?;
+            broken("store")?;
             let json = serde_json::to_vec(&meta).expect("serializable");
             atomic_write(&dir.join(format!("{}.json", meta.id)), &json, 0o600)?;
+            fault("half-stored");
             Ok(meta.summary())
         })
-        .collect()
+        .collect::<Res<Vec<_>>>()
+        .and_then(|kept| sync_dir(dir).map(|()| kept));
+    if kept.is_err() {
+        media.iter().for_each(|m| discard(dir, &m.id));
+    }
+    kept
 }
 
 fn load(dir: &Path, meta: &Meta) -> Res<Vec<u8>> {
@@ -619,9 +728,27 @@ fn expired(meta: &Meta) -> bool {
     now() >= meta.added.saturating_add(TRAY_TTL)
 }
 
-/// The tray of one session, locked, after every session's expired entries are gone, so an abandoned terminal does not
-/// keep the user's screenshots on disk.
-fn tray(paths: &Paths, session: &str) -> Res<(File, PathBuf)> {
+/// The tray of one session, locked.
+struct Tray {
+    _lock: File,
+    dir: PathBuf,
+    /// Entries on their way into a turn that is being made right now.
+    leaving: BTreeSet<String>,
+    /// Entries nobody can tell about: they may have gone with an earlier request.
+    unclear: BTreeSet<String>,
+}
+
+impl Tray {
+    /// What the next request would take.
+    fn free(&self) -> Vec<Meta> {
+        let taken = |id: &str| self.leaving.contains(id) || self.unclear.contains(id);
+        entries(&self.dir).into_iter().filter(|m| !taken(&m.id)).collect()
+    }
+}
+
+/// Opens a tray after finishing what a crash may have left of a handover, and after every session's expired entries are
+/// gone, so an abandoned terminal does not keep the user's screenshots on disk.
+fn tray(paths: &Paths, session: &str) -> Res<Tray> {
     valid_session(session)?;
     let locks = paths.state.join("locks");
     private_dir(&locks)?;
@@ -630,24 +757,62 @@ fn tray(paths: &Paths, session: &str) -> Res<(File, PathBuf)> {
     lock.lock().map_err(io(path.display()))?;
     let root = paths.state.join("attach");
     private_dir(&root)?;
+    let (mut leaving, mut unclear) = (BTreeSet::new(), BTreeSet::new());
+    for (link_id, handover, fate) in relay::handovers(paths) {
+        match fate {
+            // Another process, or this one, is between the turn and this very step.
+            Fate::Committed => {
+                for id in handover.items.iter().filter(|id| valid_id(id).is_ok() && valid_session(&handover.session).is_ok()) {
+                    discard(&root.join(&handover.session), id);
+                }
+                relay::end_handover(paths, &link_id);
+            }
+            Fate::Pending => leaving.extend(handover.items),
+            Fate::Unknown => {
+                let dir = root.join(&handover.session);
+                let left = |id: &String| valid_id(id).is_ok() && dir.join(format!("{id}.json")).exists();
+                if valid_session(&handover.session).is_ok() && handover.items.iter().any(left) {
+                    unclear.extend(handover.items);
+                } else {
+                    relay::end_handover(paths, &link_id);
+                }
+            }
+            // Its task is for `web_host` to close, which knows the project.
+            Fate::Dropped => {}
+        }
+    }
     for other in fs::read_dir(&root).map_err(io(root.display()))?.filter_map(Result::ok) {
         let dir = other.path();
         let all = entries(&dir);
-        for meta in all.iter().filter(|m| expired(m)) {
+        for meta in all.iter().filter(|m| expired(m) && !leaving.contains(&m.id)) {
             discard(&dir, &meta.id);
+        }
+        // What a crash left half written has no entry. Everything here is written under the lock held above.
+        for file in fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()) {
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if !all.iter().any(|m| m.id == stem) {
+                let _ = fs::remove_file(file);
+            }
         }
         // Fails while anything is still inside.
         let _ = fs::remove_dir(&dir);
     }
-    Ok((lock, root.join(session)))
+    Ok(Tray { _lock: lock, dir: root.join(session), leaving, unclear })
 }
 
-fn listing(dir: &Path) -> Vec<Value> {
-    entries(dir)
+fn listing(tray: &Tray) -> Vec<Value> {
+    entries(&tray.dir)
         .iter()
         .map(|m| {
             let mut value = m.summary();
             value["expires_in_s"] = json!((m.added + TRAY_TTL).saturating_sub(now()));
+            value["state"] = json!(if tray.leaving.contains(&m.id) {
+                "SENDING"
+            } else if tray.unclear.contains(&m.id) {
+                "UNCLEAR"
+            } else {
+                "READY"
+            });
             value
         })
         .collect()
@@ -656,23 +821,42 @@ fn listing(dir: &Path) -> Vec<Value> {
 /// Checks and prepares the files now, so the user hears about a refusal at once and refused content is never stored.
 pub fn tray_add(paths: &Paths, session: &str, inputs: Vec<Input>) -> Res<Vec<Value>> {
     valid_session(session)?;
-    let media = prepare(paths, inputs)?;
-    let (_lock, dir) = tray(paths, session)?;
-    let held = entries(&dir);
-    let mut sources: Vec<&str> =
-        held.iter().map(|m| m.source_sha256.as_str()).chain(media.iter().map(|m| m.source_sha256.as_str())).collect();
-    sources.sort_unstable();
-    sources.dedup();
-    let total = held.iter().map(|m| m.bytes).sum::<usize>() + media.iter().map(|m| m.bytes.len()).sum::<usize>();
-    if sources.len() > MAX_FILES || total > MAX_TOTAL {
-        return err("LIMIT", "khay đính kèm đầy (tối đa 8 tệp, 32 MiB). Bỏ bớt: ntl attach --session ID remove all");
-    }
-    store(&dir, &media)
+    let mut media = prepare(inputs)?;
+    media.iter_mut().for_each(|m| m.tray = true);
+    let tray = tray(paths, session)?;
+    let free = tray.free();
+    known(paths, &free)?;
+    fits(Load::default(), Load::of(free.iter().map(count).chain(media.iter().map(counted))))?;
+    store(paths, &tray.dir, &media)
 }
 
 pub fn tray_list(paths: &Paths, session: &str) -> Res<Vec<Value>> {
-    let (_lock, dir) = tray(paths, session)?;
-    Ok(listing(&dir))
+    Ok(listing(&tray(paths, session)?))
+}
+
+/// Refuses entries that cannot be judged: from an ntl that did not note their size, or from another sign-in.
+fn known(paths: &Paths, held: &[Meta]) -> Res<()> {
+    let epoch = evidence::epoch(paths);
+    let ids = |odd: &dyn Fn(&&Meta) -> bool| held.iter().filter(odd).map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ");
+    let old = ids(&|m| m.source_bytes.is_none() || m.input.is_none());
+    if !old.is_empty() {
+        return err(
+            "TRAY_OLD",
+            format!(
+                "khay có tệp do bản ntl cũ lưu, không biết kích thước gốc: {old}. Chưa gửi gì. Chọn lại tệp đó, rồi bỏ bản cũ: /ntl-files remove <id>"
+            ),
+        );
+    }
+    let other = ids(&|m| m.account_epoch.as_deref() != Some(&epoch));
+    if !other.is_empty() {
+        return err(
+            "TRAY_ACCOUNT",
+            format!(
+                "khay có tệp chọn trước khi đăng nhập thay đổi: {other}. Chưa gửi gì. Chọn lại, hoặc bỏ: /ntl-files remove <id>"
+            ),
+        );
+    }
+    Ok(())
 }
 
 /// `id` is one entry or `all`. Returns how many were removed.
@@ -680,26 +864,50 @@ pub fn tray_remove(paths: &Paths, session: &str, id: &str) -> Res<usize> {
     if id != "all" {
         valid_id(id)?;
     }
-    let (_lock, dir) = tray(paths, session)?;
-    let gone: Vec<Meta> = entries(&dir).into_iter().filter(|m| id == "all" || m.id == id).collect();
+    let tray = tray(paths, session)?;
+    if tray.leaving.contains(id) {
+        return err("BUSY", format!("{id} đang được gửi cùng một yêu cầu. Muốn dừng thì hủy yêu cầu đó"));
+    }
+    let gone: Vec<Meta> =
+        entries(&tray.dir).into_iter().filter(|m| (id == "all" || m.id == id) && !tray.leaving.contains(&m.id)).collect();
     if gone.is_empty() && id != "all" {
         return err("NOT_FOUND", format!("khay không có {id}. Xem: ntl attach --session ID list"));
     }
     for meta in &gone {
-        discard(&dir, &meta.id);
+        discard(&tray.dir, &meta.id);
     }
-    let _ = fs::remove_dir(&dir);
+    let _ = fs::remove_dir(&tray.dir);
     Ok(gone.len())
 }
 
-/// Everything in the tray, in the order it was added, and leaves the tray empty.
-pub fn tray_take(paths: &Paths, session: &str) -> Res<Vec<Media>> {
-    let (_lock, dir) = tray(paths, session)?;
-    let media = entries(&dir)
+/// Sets the tray's files aside for one turn, in the order they were added, once they and `direct` fit together. They stay
+/// in the tray until that turn exists, and `finish` lets go of them then. When it never comes to be, ending the handover
+/// is all it takes to give them back.
+/// The caller holds the link, so no other request of it can be doing the same.
+pub fn reserve(paths: &Paths, link: &Link, turn_id: &str, direct: &[Media]) -> Res<Vec<Media>> {
+    // A note of this very link that names no turn is from a process that died: nobody else can be writing one now.
+    if relay::handover(paths, &link.link_id).is_some_and(|(_, fate)| fate != Fate::Committed) {
+        relay::end_handover(paths, &link.link_id);
+    }
+    let tray = tray(paths, &link.session)?;
+    let free = tray.free();
+    known(paths, &free)?;
+    fits(Load::of_media(direct), Load::of(free.iter().map(count)))?;
+    broken("reserve")?;
+    relay::hand_over(paths, link, turn_id, free.iter().map(|m| m.id.clone()).collect(), None)?;
+    let dir = &tray.dir;
+    let media = free
         .into_iter()
         .map(|meta| {
-            let bytes = load(&dir, &meta)?;
+            let bytes = load(dir, &meta)?;
+            if bytes.len() != meta.bytes {
+                return err("IO", format!("{}: tệp trong khay đã đổi kích thước. Chọn lại tệp này", meta.id));
+            }
             Ok(Media {
+                id: meta.id,
+                input: meta.input.expect("checked by `known`"),
+                source_bytes: meta.source_bytes.expect("checked by `known`"),
+                tray: true,
                 name: meta.name,
                 kind: meta.kind,
                 mime: meta.mime,
@@ -710,9 +918,40 @@ pub fn tray_take(paths: &Paths, session: &str) -> Res<Vec<Media>> {
                 note: meta.note,
             })
         })
-        .collect::<Res<Vec<_>>>()?;
-    clear(&dir);
-    Ok(media)
+        .collect::<Res<Vec<_>>>();
+    if media.is_err() {
+        relay::end_handover(paths, &link.link_id);
+    }
+    media
+}
+
+/// The turn exists, so the tray lets go of what went with it. Opening the tray does just that.
+pub fn finish(paths: &Paths, session: &str) -> Res<()> {
+    tray(paths, session).map(|_| ())
+}
+
+fn count(meta: &Meta) -> (&str, u64, u64, bool) {
+    let input = meta.input.as_deref().unwrap_or(&meta.id);
+    (input, meta.source_bytes.unwrap_or(0), meta.bytes as u64, meta.kind == Kind::PdfPage)
+}
+
+fn counted(media: &Media) -> (&str, u64, u64, bool) {
+    (&media.input, media.source_bytes, media.bytes.len() as u64, media.kind == Kind::PdfPage)
+}
+
+/// One line per file for the user, in the order ChatGPT is told about them. `files` are summaries of `store`.
+pub fn listed(files: &[Value]) -> String {
+    let line = |(i, f): (usize, &Value)| {
+        let kind = match f["kind"].as_str() {
+            Some("image") => format!("ảnh {}x{}", f["width"], f["height"]),
+            Some("pdf_page") => "trang PDF".into(),
+            Some("pdf_text") => "chữ trong PDF".into(),
+            _ => "tệp chữ".into(),
+        };
+        let from = if f["from"] == "tray" { "từ khay" } else { "gửi trực tiếp" };
+        format!("{}. {} ({kind}, {}, {from})", i + 1, f["name"].as_str().unwrap_or(""), size(f["bytes"].as_u64().unwrap_or(0)))
+    };
+    files.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Reads the X11 clipboard, and only when the user asks.
@@ -805,17 +1044,17 @@ pub fn run(paths: &Paths, dir: &Path, session: &str, command: Cmd) -> Res<Value>
     let mut result = match command {
         Cmd::Add { files } => {
             // Before reading anything: eight files of 12 MiB is all we are willing to hold.
-            if files.len() > MAX_FILES {
-                return err("LIMIT", format!("tối đa {MAX_FILES} tệp một lần. Gửi thành nhiều đợt"));
-            }
+            fits(Load::default(), Load { files: files.len(), ..Load::default() })?;
             add(files.iter().map(|f| from_file(&dir.join(f))).collect::<Res<_>>()?)?
         }
         Cmd::Paste => add(vec![from_clipboard()?])?,
         Cmd::List => json!({}),
         Cmd::Remove { id } => json!({"removed": tray_remove(paths, session, &id)?}),
     };
+    let items = tray_list(paths, session)?;
     result["session"] = json!(session);
-    result["items"] = json!(tray_list(paths, session)?);
+    result["preview"] = json!(listed(&items));
+    result["items"] = json!(items);
     Ok(result)
 }
 
@@ -849,7 +1088,43 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_tray_is_in_order_and_empty_and_a_view_needs_a_real_id() {
+    fn direct_files_and_the_tray_share_one_budget_to_the_byte() {
+        const MIB: u64 = 1024 * 1024;
+        let load = |files: usize, bytes: u64| Load { files, bytes, kept: 1, pages: 0 };
+        assert!(fits(load(4, 1), load(4, 1)).is_ok());
+        for (a, b) in [(load(5, 1), load(4, 1)), (load(4, 1), load(5, 1)), (load(0, 0), load(9, 9))] {
+            let e = fits(a, b).unwrap_err();
+            assert_eq!(e.code, "LIMIT");
+            assert!(e.message.contains("9 tệp"), "{}", e.message);
+        }
+        // Each side is far below the limit; only the sum tells. The files shrank to nothing on the way.
+        for (a, b) in [(20 * MIB, 12 * MIB), (12 * MIB, 20 * MIB)] {
+            assert!(fits(load(2, a), load(1, b)).is_ok());
+            for (a, b) in [(a + 1, b), (a, b + 1)] {
+                let e = fits(load(2, a), load(1, b)).unwrap_err();
+                assert!(e.message.contains(&(32 * MIB + 1).to_string()), "says by how much: {}", e.message);
+            }
+        }
+        assert!(fits(load(1, u64::MAX), load(1, 2)).is_err(), "a sum that wraps around would be tiny");
+        assert!(fits(Load { files: usize::MAX, ..Load::default() }, load(1, 1)).is_err());
+        let pages = |n| Load { pages: n, ..load(4, 1) };
+        assert!(fits(pages(20), pages(20)).is_ok() && fits(pages(20), pages(21)).is_err());
+        let kept = |n| Load { kept: n, ..load(1, 1) };
+        assert!(fits(kept(16 * MIB), kept(16 * MIB)).is_ok() && fits(kept(16 * MIB), kept(16 * MIB + 1)).is_err());
+    }
+
+    #[test]
+    fn a_file_counts_once_however_many_pages_it_has_and_every_time_it_is_chosen() {
+        let pages = (0..3).map(|_| ("pdf", 100, 7, true));
+        assert_eq!(Load::of(pages), Load { files: 1, bytes: 100, kept: 21, pages: 3 });
+        let text = || Input { name: "a.txt".into(), bytes: b"xin".to_vec() };
+        let twice = prepare(vec![text(), text()]).unwrap();
+        assert_eq!(twice[0].source_sha256, twice[1].source_sha256);
+        assert_eq!(Load::of_media(&twice), Load { files: 2, bytes: 6, kept: 6, pages: 0 });
+    }
+
+    #[test]
+    fn a_reserved_tray_keeps_its_files_until_the_turn_exists_and_a_view_needs_a_real_id() {
         let (dir, paths) = scratch("take");
         let text = |name: &str, body: &str| Input { name: name.into(), bytes: body.into() };
         tray_add(&paths, "s1", vec![text("b.txt", "hai"), text("a.txt", "một")]).unwrap();
@@ -860,11 +1135,70 @@ mod tests {
         for bad in ["att_../../../etc", "att_0123456789AB", "../x"] {
             assert_eq!(view(&held, bad).unwrap_err().code, "SCHEMA");
         }
-        let taken = tray_take(&paths, "s1").unwrap();
+        let link = relay::link(&paths, "w", "s1", crate::config::WebMode::Auto).unwrap();
+        let hold = relay::hold(&paths, &link.link_id).unwrap().unwrap();
+        let taken = reserve(&paths, &link, "t1", &[]).unwrap();
         assert_eq!(taken.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["b.txt", "a.txt", "c.txt"]);
-        assert!(tray_take(&paths, "s1").unwrap().is_empty());
-        assert!(!held.exists());
-        assert_eq!(tray_take(&paths, "../s1").err().unwrap().code, "SCHEMA");
+        let states = |paths: &Paths| -> Vec<String> {
+            tray_list(paths, "s1").unwrap().iter().map(|i| i["state"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(states(&paths), ["SENDING"; 3], "still there, and spoken for");
+        assert_eq!(tray_remove(&paths, "s1", &taken[0].id).unwrap_err().code, "BUSY");
+        // The other mode of the same session finds nothing it could take a second time.
+        let other = relay::link(&paths, "w", "s1", crate::config::WebMode::Think).unwrap();
+        assert!(reserve(&paths, &other, "t2", &[]).unwrap().is_empty());
+        relay::end_handover(&paths, &other.link_id);
+        // Added while the others are leaving: belongs to the next request.
+        let late = tray_add(&paths, "s1", vec![text("d.txt", "bốn")]).unwrap();
+        // The process dies before the turn exists. All is as before, in the same order.
+        drop(hold);
+        assert_eq!(states(&paths), ["READY"; 4]);
+        // Once more, and this time the turn comes to be, but nobody lives to clear the tray.
+        let hold = relay::hold(&paths, &link.link_id).unwrap().unwrap();
+        tray_remove(&paths, "s1", late[0]["id"].as_str().unwrap()).unwrap();
+        let ids: Vec<String> = reserve(&paths, &link, "t3", &[]).unwrap().into_iter().map(|m| m.id).collect();
+        let late = tray_add(&paths, "s1", vec![text("e.txt", "năm")]).unwrap();
+        let new = relay::NewTurn { id: "t3".into(), key: "k", task_id: "x", files: vec![] };
+        relay::queue(&paths, &link.link_id, new, |_| "tin".into()).unwrap();
+        drop(hold);
+        let left = tray_list(&paths, "s1").unwrap();
+        assert_eq!(left.len(), 1, "exactly what went is gone: {left:?}");
+        assert_eq!(left[0]["id"], late[0]["id"]);
+        assert!(ids.iter().all(|id| !held.join(format!("{id}.bin")).exists()));
+        assert_eq!(tray_list(&paths, "../s1").err().unwrap().code, "SCHEMA");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_whose_fate_nobody_knows_wait_for_the_user_and_old_ones_must_be_chosen_again() {
+        let (dir, paths) = scratch("unclear");
+        fs::create_dir_all(&paths.state).unwrap();
+        let text = |name: &str| Input { name: name.into(), bytes: b"x".to_vec() };
+        let link = relay::link(&paths, "w", "s1", crate::config::WebMode::Auto).unwrap();
+        tray_add(&paths, "s1", vec![text("a.txt")]).unwrap();
+        reserve(&paths, &link, "t1", &[]).unwrap();
+        // The account changes, so the link that could tell is no longer readable.
+        evidence::account_changed(&paths).unwrap();
+        assert_eq!(tray_list(&paths, "s1").unwrap()[0]["state"], "UNCLEAR");
+        let link = relay::link(&paths, "w", "s1", crate::config::WebMode::Auto).unwrap();
+        assert!(reserve(&paths, &link, "t2", &[]).unwrap().is_empty(), "never given to another request");
+        relay::end_handover(&paths, &link.link_id);
+        assert_eq!(tray_remove(&paths, "s1", "all").unwrap(), 1, "the user may decide");
+        // Chosen under one sign-in, not sent under another.
+        tray_add(&paths, "s2", vec![text("b.txt")]).unwrap();
+        evidence::account_changed(&paths).unwrap();
+        let link = relay::link(&paths, "w", "s2", crate::config::WebMode::Auto).unwrap();
+        assert_eq!(reserve(&paths, &link, "t3", &[]).err().unwrap().code, "TRAY_ACCOUNT");
+        // As ntl 0.6.0 left it: no size of the original.
+        let held = paths.state.join("attach/s3");
+        private_dir(&held).unwrap();
+        fs::write(held.join("att_0123456789ab.bin"), "x").unwrap();
+        let meta = json!({"id": "att_0123456789ab", "name": "c.png", "kind": "text", "mime": "text/plain", "width": 0, "height": 0,
+            "bytes": 1, "source_sha256": "", "note": "", "added": now(), "order": 0});
+        fs::write(held.join("att_0123456789ab.json"), meta.to_string()).unwrap();
+        let link = relay::link(&paths, "w", "s3", crate::config::WebMode::Auto).unwrap();
+        assert_eq!(reserve(&paths, &link, "t4", &[]).err().unwrap().code, "TRAY_OLD");
+        assert_eq!(tray_list(&paths, "s3").unwrap().len(), 1, "kept, not dropped");
         fs::remove_dir_all(dir).unwrap();
     }
 }

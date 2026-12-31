@@ -586,7 +586,7 @@ fn rpc(paths: &Paths) -> Value {
             "follow" => store.follow(&p.text, p.mode, p.full, None, session),
             "more" => store.more(&p.files, None, session),
             "status" => store.status(None, session),
-            "report" => store.report(None, session),
+            "report" => report(&store, None, session),
             "take" => {
                 // Without a hash this only shows what would be written.
                 let seen = Some(p.text.trim()).filter(|t| !t.is_empty());
@@ -666,6 +666,13 @@ fn init(paths: &Paths, dir: &std::path::Path, cmd: Cmd) -> Res<Value> {
     project.save(paths)?;
     let file = Project::file(paths, &project.workspace_id);
     Ok(json!({"config": file, "project": project}))
+}
+
+/// What ntl saw itself, and beside it what became of the request and ChatGPT's words.
+fn report(store: &Store, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
+    let mut report = store.report(task_id, session)?;
+    report["turn"] = relay::told(store.paths, report["task_id"].as_str().unwrap_or(""));
+    Ok(report)
 }
 
 fn agreed(question: &str) -> Res<bool> {
@@ -782,7 +789,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             let seen = sha.as_deref().or(plan["diff_sha256"].as_str());
             store.take(plan["task_id"].as_str(), None, seen, prefer, false)
         }
-        Cmd::Report { task } => store()?.report(task.as_deref(), None),
+        Cmd::Report { task } => report(&store()?, task.as_deref(), None),
         // OpenCode owned the terminal; its exit code is the whole answer.
         Cmd::Open { web, trial, yes, no_browser, chatgpt, credits_off, args } => {
             let access = match (web, chatgpt) {

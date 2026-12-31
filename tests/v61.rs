@@ -1,0 +1,530 @@
+//! V6.1: files and answers survive whatever goes wrong between OpenCode and ChatGPT. The real `ntl web-host` runs in a
+//! network of its own beside a script that sends what OpenCode sends; ChatGPT is a test client on the MCP side.
+mod common;
+use common::{Env, Mcp, sha};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MIB: usize = 1024 * 1024;
+const MOCK: &[&str] = &["mcp", "serve", "--web", "--mock"];
+
+/// Sends each request of `plan.json` in turn and writes what comes back, as it comes, to `out-<n>`.
+const OPENCODE: &str = r#"
+import http.client, json, os, pathlib, sys, time
+here = pathlib.Path(sys.argv[1])
+settings = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])["providers"]["ntl-web"]["settings"]
+port = int(settings["baseURL"].split(":")[2].split("/")[0])
+for n, ask in enumerate(json.loads((here / "plan.json").read_text())):
+    if ask.get("pause"):
+        while not (here / ask["pause"]).exists(): time.sleep(.02)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    head = {"Authorization": "Bearer " + settings["apiKey"], "x-opencode-session": ask["session"], "traceparent": "00-" + ask["trace"] + "-0123456789abcdef-01"}
+    body = {"model": ask["model"], "tools": [{}], "messages": ask["messages"]}
+    c.request("POST", "/v1/chat/completions", json.dumps(body), head)
+    r = c.getresponse()
+    with open(here / f"out-{n}", "w") as out:
+        out.write(f"{r.status}\n")
+        while chunk := r.readline():
+            line = chunk.decode()
+            if line.startswith("data: {"):
+                line = json.loads(line[6:])["choices"][0]["delta"].get("content", "")
+            out.write(line); out.flush()
+"#;
+
+struct Web {
+    env: Env,
+    runs: std::cell::Cell<u32>,
+}
+
+struct Host {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Host {
+    fn exit(mut self) -> i32 {
+        self.child.wait().unwrap().code().unwrap_or(-1)
+    }
+
+    fn out(&self, n: usize) -> String {
+        fs::read_to_string(self.dir.join(format!("out-{n}"))).unwrap_or_default()
+    }
+
+    fn wait(&self, n: usize, needle: &str) -> String {
+        until(needle, || Some(self.out(n)).filter(|t| t.contains(needle)))
+    }
+
+    fn go(&self, name: &str) {
+        fs::write(self.dir.join(name), "").unwrap();
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(found) = check() {
+            return found;
+        }
+        assert!(Instant::now() < end, "never came: {what}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn text(said: &str) -> Value {
+    json!([{"type": "text", "text": said}])
+}
+
+/// A user message with files of its own.
+fn with(said: &str, files: &[Vec<u8>]) -> Value {
+    use base64::Engine;
+    let mut parts = vec![json!({"type": "text", "text": said})];
+    parts.extend(files.iter().map(|f| {
+        let data = base64::prelude::BASE64_STANDARD.encode(f);
+        json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}})
+    }));
+    json!(parts)
+}
+
+fn ask(session: &str, trace: char, content: Value) -> Value {
+    json!({"session": session, "model": "auto", "trace": trace.to_string().repeat(32), "messages": [{"role": "user", "content": content}]})
+}
+
+/// A picture of `size` bytes exactly. Decoders stop at the end mark; the user's file is still that big.
+fn png(size: usize) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(8, 8).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let mut out = out.into_inner();
+    assert!(out.len() <= size);
+    out.resize(size, 0);
+    out
+}
+
+impl Web {
+    fn new() -> Self {
+        let env = Env::ready(&["--write", "auto"]);
+        let web = Self { env, runs: std::cell::Cell::new(0) };
+        let file = web.env.dir.join(format!("config/ntl/projects/{}.json", web.workspace()));
+        let mut project: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        project["share_acknowledged"] = json!(true);
+        fs::write(file, project.to_string()).unwrap();
+        fs::write(web.env.dir.join("opencode.py"), OPENCODE).unwrap();
+        web
+    }
+
+    fn workspace(&self) -> String {
+        sha(fs::canonicalize(&self.env.repo).unwrap().to_str().unwrap().as_bytes())[..16].into()
+    }
+
+    fn host(&self, plan: Value, vars: &[(&str, &str)]) -> Host {
+        self.runs.set(self.runs.get() + 1);
+        let dir = self.env.dir.join(format!("run-{}", self.runs.get()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
+        let ntl = self.env.command(&["web-host", "--", "python3"]);
+        let mut c = Command::new("bwrap");
+        c.args(["--unshare-net", "--die-with-parent", "--dev-bind", "/", "/", "--"]).arg(ntl.get_program()).args(ntl.get_args());
+        c.arg(self.env.dir.join("opencode.py")).arg(&dir).current_dir(&self.env.repo);
+        for (key, value) in ntl.get_envs() {
+            c.env(key, value.unwrap());
+        }
+        let config = json!({"providers": {"ntl-web": {"models": {"auto": {}, "think": {}}, "settings": {}}}});
+        c.env("OPENCODE_CONFIG_CONTENT", config.to_string()).envs(vars.iter().copied());
+        let child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        Host { child, dir }
+    }
+
+    fn attach(&self, session: &str, args: &[&str]) -> Value {
+        self.env.ntl(&[&["attach", "--session", session], args].concat()).json
+    }
+
+    fn put(&self, session: &str, name: &str, bytes: &[u8]) -> Value {
+        let path = self.env.dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        let out = self.attach(session, &["add", path.to_str().unwrap()]);
+        assert!(out["added"].is_array(), "{out}");
+        out["added"][0].clone()
+    }
+
+    fn tray(&self, session: &str) -> Vec<Value> {
+        self.attach(session, &["list"])["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect()
+    }
+
+    fn links(&self) -> Vec<Value> {
+        let dirs = fs::read_dir(self.env.dir.join("state/ntl/relay")).into_iter().flatten().flatten();
+        dirs.filter_map(|d| serde_json::from_slice(&fs::read(d.path().join("link.json")).ok()?).ok()).collect()
+    }
+
+    fn turn(&self, session: &str) -> Value {
+        self.links().into_iter().find(|l| l["session"] == session).map_or(Value::Null, |l| l["turn"].clone())
+    }
+
+    fn queued(&self, session: &str) -> Value {
+        until("a queued turn", || Some(self.turn(session)).filter(|t| t["state"] == "QUEUED"))
+    }
+
+    fn tasks(&self) -> usize {
+        fs::read_dir(self.env.dir.join("state/ntl/tasks")).map_or(0, Iterator::count)
+    }
+
+    /// Opens the card of a session with the code its host offers.
+    fn pair(&self, mcp: &mut Mcp, session: &str) -> String {
+        let code = until("a code", || {
+            self.links().into_iter().find(|l| l["session"] == session)?["invite"].as_str().map(str::to_string)
+        });
+        let reply = mcp.request("tools/call", json!({"name": "open_relay", "arguments": {"code": code}}));
+        reply["result"]["_meta"]["ntl/card"].as_str().unwrap_or_else(|| panic!("{reply}")).into()
+    }
+}
+
+/// What the chat got: the message, its task token and its turn token.
+fn receive(mcp: &mut Mcp, card: &str) -> (String, String, String) {
+    let turn =
+        until("a message", || Some(mcp.call("relay_next", json!({"card": card})).unwrap()).filter(|t| t["text"].is_string()));
+    let sent = json!({"card": card, "turn_id": turn["turn_id"], "outcome": "accepted"});
+    assert_eq!(mcp.call("relay_sent", sent).unwrap()["open"], true);
+    let text = turn["text"].as_str().unwrap().to_string();
+    let word = |mark: &str| text.split_once(mark).unwrap().1.split_whitespace().next().unwrap().to_string();
+    let (task, token) = (word("task_token: "), word("với turn_token "));
+    (text, task, token)
+}
+
+fn reply(mcp: &mut Mcp, token: &str, text: &str) -> Result<Value, String> {
+    mcp.call("submit_reply", json!({"turn_token": token, "text": text}))
+}
+
+/// The attachment ids a message names, in its order.
+fn named(message: &str) -> Vec<String> {
+    message
+        .split("attachment_id ")
+        .skip(1)
+        .filter_map(|p| p.split_once(':'))
+        .map(|(id, _)| id.to_string())
+        .filter(|id| id.starts_with("att_"))
+        .collect()
+}
+
+#[test]
+fn direct_and_tray_files_have_one_limit_and_a_refusal_changes_nothing() {
+    let web = Web::new();
+    for n in 0..4 {
+        web.put("s1", &format!("k{n}.txt"), format!("khay {n}").as_bytes());
+    }
+    let held = web.tray("s1");
+    let small = || png(200);
+    // Five and four: each source alone is fine.
+    let host = web.host(json!([ask("s1", 'a', with("năm và bốn", &[small(), small(), small(), small(), small()]))]), &[]);
+    let said = host.wait(0, "LIMIT");
+    assert!(said.starts_with("400") && said.contains("9 tệp") && said.contains("5 tệp gửi trực tiếp"), "{said}");
+    assert_eq!(host.exit(), 0);
+    assert_eq!(
+        (web.tray("s1"), web.turn("s1"), web.tasks()),
+        (held.clone(), Value::Null, 0),
+        "no turn, no task, the tray as it was"
+    );
+    // Four and four is exactly the limit, and all of them arrive in the order the user is shown.
+    let host = web.host(json!([ask("s1", 'b', with("bốn và bốn", &[small(), small(), small(), small()]))]), &[]);
+    let turn = web.queued("s1");
+    let shown = host.wait(0, "8. ");
+    let files = turn["files"].as_array().unwrap();
+    let ids: Vec<&str> = files.iter().map(|f| f["id"].as_str().unwrap()).collect();
+    assert_eq!(named(turn["text"].as_str().unwrap()), ids, "told in the same order");
+    let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["anh-1", "anh-2", "anh-3", "anh-4", "k0.txt", "k1.txt", "k2.txt", "k3.txt"]);
+    assert!(shown.contains("1. anh-1") && shown.contains("5. k0.txt") && shown.contains("từ khay"), "{shown}");
+    assert_eq!(json!(ids[4..]), json!(held), "a file keeps the id the user saw");
+    assert!(web.tray("s1").is_empty());
+}
+
+#[test]
+fn the_limit_counts_what_the_user_chose_not_what_is_left_of_it() {
+    let web = Web::new();
+    // Every one of these shrinks to a few bytes on the way in.
+    web.put("s1", "khay.png", &png(10 * MIB + 1));
+    let two = [png(11 * MIB), png(11 * MIB)];
+    let host = web.host(json!([ask("s1", 'a', with("quá một byte", &two))]), &[]);
+    let said = host.wait(0, "LIMIT");
+    assert!(said.contains(&(32 * MIB + 1).to_string()), "{said}");
+    drop(host);
+    assert_eq!((web.tray("s1").len(), web.turn("s1"), web.tasks()), (1, Value::Null, 0));
+    web.attach("s1", &["remove", "all"]);
+    web.put("s1", "khay.png", &png(10 * MIB));
+    let _host = web.host(json!([ask("s1", 'b', with("vừa đủ", &two))]), &[]);
+    assert_eq!(web.queued("s1")["files"].as_array().unwrap().len(), 3);
+    // The other way round: the tray holds most of it.
+    web.put("s2", "a.png", &png(11 * MIB));
+    web.put("s2", "b.png", &png(11 * MIB));
+    let host = web.host(json!([ask("s2", 'c', with("ngược lại", &[png(10 * MIB + 1)]))]), &[]);
+    host.wait(0, "LIMIT");
+    assert_eq!((web.tray("s2").len(), web.turn("s2")), (2, Value::Null));
+    // Adding again and again gets nothing past it either, the same file or not.
+    for _ in 0..8 {
+        web.put("s3", "x.txt", b"x");
+    }
+    let path = web.env.dir.join("x.txt");
+    assert_eq!(web.attach("s3", &["add", path.to_str().unwrap()])["error"], "LIMIT");
+    assert_eq!(web.tray("s3").len(), 8);
+}
+
+#[test]
+fn a_bad_file_among_good_ones_stops_the_request_before_anything_moves() {
+    let web = Web::new();
+    web.put("s1", "a.txt", b"a");
+    let mut torn = png(300);
+    torn.truncate(40);
+    let host = web.host(json!([ask("s1", 'a', with("tệp cuối hỏng", &[png(300), torn]))]), &[]);
+    assert!(host.wait(0, "BAD_FILE").starts_with("400"));
+    assert_eq!((web.tray("s1").len(), web.turn("s1"), web.tasks()), (1, Value::Null, 0));
+}
+
+#[test]
+fn a_tray_outlives_a_hand_over_that_fails() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(json!([ask("s1", 'a', text("mở đầu")), {"pause": "go", "session": "s1", "model": "auto", "trace": "b".repeat(32),
+        "messages": [{"role": "user", "content": text("mở đầu")}, {"role": "assistant", "content": "xong"}, {"role": "user", "content": text("xem ảnh")}]}]), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, _, token) = receive(&mut mcp, &card);
+    let task = web.turn("s1")["task_id"].as_str().unwrap().to_string();
+    reply(&mut mcp, &token, "xong").unwrap();
+    host.wait(0, "xong");
+    web.put("s1", "a.png", &png(300));
+    web.put("s1", "b.png", &png(400));
+    let held = web.tray("s1");
+    // Something is in the way of the task's own copy, as a full disk or a lost permission would be.
+    let place = web.env.dir.join("state/ntl/tasks").join(&task).join("attach");
+    fs::write(&place, "").unwrap();
+    host.go("go");
+    assert!(host.wait(1, "\"code\"").contains("IO"));
+    assert_eq!(web.tray("s1"), held, "nothing lost, same order");
+    drop(host);
+    // The user decides to send again. Every file goes, once.
+    fs::remove_file(place).unwrap();
+    let _host = web.host(json!([ask("s1", 'c', text("xem ảnh, lần nữa"))]), &[]);
+    let (message, _, _) = receive(&mut mcp, &card);
+    assert_eq!(json!(named(&message)), json!(held));
+    assert!(web.tray("s1").is_empty());
+}
+
+#[test]
+fn a_crash_on_either_side_of_the_turn_neither_loses_nor_doubles_a_file() {
+    for (point, went) in [("reserved", false), ("task-open", false), ("half-stored", false), ("stored", false), ("queued", true)]
+    {
+        let web = Web::new();
+        // The fault is also in `attach add`, so the tray is filled without it.
+        web.put("s1", "a.png", &png(300));
+        web.put("s1", "b.txt", b"hai");
+        let held = web.tray("s1");
+        let host = web.host(json!([ask("s1", 'a', text("lần một"))]), &[("NTL_FAULT", point)]);
+        assert_eq!(host.exit(), 86, "{point}");
+        assert_eq!(web.turn("s1").is_null(), !went, "{point}");
+        // A new process finds out from the disk alone.
+        assert_eq!(web.tray("s1"), if went { vec![] } else { held.clone() }, "{point}");
+        let _host = web.host(json!([ask("s1", 'b', text("lần hai"))]), &[]);
+        let turn = until("the second request", || {
+            Some(web.turn("s1")).filter(|t| t["text"].as_str().is_some_and(|t| t.contains("lần hai")))
+        });
+        let ids = json!(turn["files"].as_array().unwrap().iter().map(|f| f["id"].clone()).collect::<Vec<_>>());
+        assert_eq!(ids, if went { json!([]) } else { json!(held) }, "{point}");
+        assert!(web.tray("s1").is_empty(), "{point}");
+        let left: Vec<_> = fs::read_dir(web.env.dir.join("state/ntl/relay"))
+            .unwrap()
+            .flatten()
+            .filter(|d| d.path().join("handover.json").exists())
+            .collect();
+        assert!(left.is_empty(), "{point}: a note was left behind");
+    }
+}
+
+#[test]
+fn a_full_disk_at_any_step_leaves_the_tray_and_the_next_request_alone() {
+    for point in ["reserve", "store", "queue"] {
+        let web = Web::new();
+        web.put("s1", "a.png", &png(300));
+        let held = web.tray("s1");
+        let host = web.host(json!([ask("s1", 'a', text("hỏng"))]), &[("NTL_BROKEN", point)]);
+        assert!(host.wait(0, "\"code\"").contains("No space left"), "{point}");
+        assert_eq!((web.tray("s1"), web.turn("s1")), (held.clone(), Value::Null), "{point}");
+        drop(host);
+        let _host = web.host(json!([ask("s1", 'b', text("gửi lại"))]), &[]);
+        assert_eq!(web.queued("s1")["files"][0]["id"], held[0], "{point}");
+    }
+}
+
+#[test]
+fn terminals_do_not_take_each_others_files_or_turns() {
+    let web = Web::new();
+    let (mine, theirs) = (web.put("s1", "a.txt", b"mot"), web.put("s2", "b.txt", b"hai"));
+    let one = web.host(json!([ask("s1", 'a', text("phiên một"))]), &[]);
+    let first = web.queued("s1");
+    web.put("s1", "sau.txt", b"sau");
+    // The same session in a second terminal: refused, and nothing of the first is touched.
+    let two = web.host(json!([ask("s1", 'b', text("chen vào")), ask("s2", 'c', text("phiên hai"))]), &[]);
+    assert!(two.wait(0, "terminal khác").starts_with("400"));
+    let second = web.queued("s2");
+    assert_eq!((&first["files"][0]["id"], &second["files"][0]["id"]), (&mine, &theirs));
+    assert_eq!(first["files"].as_array().unwrap().len() + second["files"].as_array().unwrap().len(), 2);
+    assert_eq!(web.turn("s1")["id"], first["id"]);
+    assert_eq!(web.tray("s1").len(), 1, "added later, waits for the next request");
+    assert!(one.out(0).contains("a.txt") && !one.out(0).contains("b.txt"));
+}
+
+#[test]
+fn an_answer_that_was_stored_but_not_shown_is_read_again_without_a_new_turn() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let first = ask("s1", 'a', text("hỏi"));
+    let host = web.host(json!([first]), &[("NTL_FAULT", "answered")]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, _, token) = receive(&mut mcp, &card);
+    reply(&mut mcp, &token, "lời thật của lượt này").unwrap();
+    assert_eq!(host.exit(), 86, "gone after the answer was stored and before OpenCode had it");
+    let turn = web.env.ntl(&["report"]).json["turn"].clone();
+    assert_eq!((&turn["answer"], &turn["state"]), (&json!("lời thật của lượt này"), &json!("ANSWERED")));
+    assert_eq!((&turn["shown_in_opencode_at"], &turn["answers_this_request"]), (&Value::Null, &json!(true)));
+    let id = web.turn("s1")["id"].clone();
+    // OpenCode tries the same request again.
+    let host = web.host(json!([first]), &[]);
+    host.wait(0, "lời thật của lượt này");
+    assert_eq!(host.exit(), 0);
+    assert_eq!(web.turn("s1")["id"], id);
+    assert_eq!(mcp.call("relay_next", json!({"card": card})).unwrap()["turn_id"], Value::Null, "the chat hears nothing");
+    assert!(web.env.ntl(&["report"]).json["turn"]["shown_in_opencode_at"].is_u64());
+    // The user says the very same thing once more. That is a new request.
+    let _host = web.host(json!([ask("s1", 'b', text("hỏi"))]), &[]);
+    let (message, _, _) = receive(&mut mcp, &card);
+    assert!(message.contains("hỏi") && web.turn("s1")["id"] != id);
+}
+
+#[test]
+fn a_try_that_broke_off_half_way_joins_the_turn_it_began() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let mut again = ask("s1", 'a', text("hỏi"));
+    // What OpenCode had received before the connection broke comes back as half an answer.
+    again["messages"] = json!([{"role": "user", "content": text("hỏi")}]);
+    let host = web.host(json!([ask("s1", 'a', text("hỏi"))]), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, _, token) = receive(&mut mcp, &card);
+    reply(&mut mcp, &token, "một").unwrap();
+    host.wait(0, "một");
+    drop(host);
+    let id = web.turn("s1")["id"].clone();
+    again["messages"] = json!([{"role": "assistant", "content": "> ntl: đang"}, {"role": "user", "content": text("hỏi")}]);
+    let host = web.host(json!([again]), &[]);
+    host.wait(0, "một");
+    assert_eq!(web.turn("s1")["id"], id);
+}
+
+#[test]
+fn a_request_called_off_does_not_cost_the_answer_before_it() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(json!([ask("s1", 'a', text("một"))]), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, _, token) = receive(&mut mcp, &card);
+    reply(&mut mcp, &token, "CÂU TRẢ LỜI MỘT").unwrap();
+    host.wait(0, "CÂU TRẢ LỜI MỘT");
+    drop(host);
+    let host = web.host(json!([ask("s1", 'b', text("hai"))]), &[]);
+    let (_, _, second) = receive(&mut mcp, &card);
+    drop(host);
+    let host = web.host(json!([ask("s1", 'c', text("ba"))]), &[]);
+    // The answer to what was called off comes late. It is refused, and says that the chat is free again.
+    until("the second turn to end", || (web.turn("s1")["state"] != "SENT").then_some(()));
+    assert_eq!(reply(&mut mcp, &second, "CÂU TRẢ LỜI HAI"), Err("STALE".into()));
+    let (message, _, third) = receive(&mut mcp, &card);
+    assert!(message.contains("CÂU TRẢ LỜI MỘT") && !message.contains("CÂU TRẢ LỜI HAI"), "{message}");
+    assert_eq!(reply(&mut mcp, &second, "CÂU TRẢ LỜI HAI"), Err("UNAUTHORIZED".into()), "an old code opens nothing new");
+    reply(&mut mcp, &third, "ba").unwrap();
+    assert_eq!(reply(&mut mcp, &third, "ba").unwrap()["replayed"], true);
+    assert_eq!(reply(&mut mcp, &third, "bốn"), Err("ID_REUSE".into()));
+    assert!(!host.wait(0, "ba").contains("HAI"));
+}
+
+#[test]
+fn work_without_words_is_shown_as_such_and_the_words_may_still_come() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(
+        json!([ask("s1", 'a', text("sửa calc.py")), {"pause": "go", "session": "s1", "model": "auto", "trace": "b".repeat(32),
+        "messages": [{"role": "user", "content": text("vì sao")}]}]),
+        &[],
+    );
+    let card = web.pair(&mut mcp, "s1");
+    let (_, task, token) = receive(&mut mcp, &card);
+    let change =
+        json!({"task_token": task, "request_id": "p", "summary": "s", "changes": [web.env.change("calc.py", common::FIX)]});
+    let patch = mcp.call("propose_patch", change).unwrap()["patch_sha256"].clone();
+    mcp.call("apply_approved_patch", json!({"task_token": task, "request_id": "a", "patch_sha256": patch})).unwrap();
+    assert_eq!(
+        mcp.call("run_named_test", json!({"task_token": task, "request_id": "t", "test_id": "unit"})).unwrap()["task_status"],
+        "DONE"
+    );
+    fs::write(web.env.dir.join("clock"), "100").unwrap();
+    let shown = host.wait(0, "Diff:");
+    assert!(
+        shown.contains("REPLY_MISSING") && shown.contains("không phải lời của ChatGPT") && shown.contains("calc.py"),
+        "{shown}"
+    );
+    let turn = |web: &Web| web.env.ntl(&["report"]).json["turn"].clone();
+    assert_eq!(
+        (&turn(&web)["state"], &turn(&web)["answer"]),
+        (&json!("REPLY_MISSING"), &Value::Null),
+        "nothing passes for its words"
+    );
+    assert_eq!(reply(&mut mcp, &format!("{}x", &token[..token.len() - 1]), "sai mã").unwrap_err(), "STALE");
+    assert_eq!(reply(&mut mcp, &token, "lời đến muộn").unwrap()["accepted"], true);
+    assert_eq!((&turn(&web)["answer"], &turn(&web)["late"]), (&json!("lời đến muộn"), &json!(true)));
+    assert_eq!(web.env.ntl(&["status"]).json["status"], "DONE", "the late words change nothing about the work");
+    host.go("go");
+    host.wait(1, "CÓ CÂU TRẢ LỜI CHƯA HIỆN");
+    let (message, _, _) = receive(&mut mcp, &card);
+    assert!(message.contains("lời đến muộn") && !message.contains("REPLY_MISSING"), "{message}");
+}
+
+#[test]
+fn work_that_goes_on_is_not_cut_off_and_an_hour_ends_it() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(json!([ask("s1", 'a', text("việc dài"))]), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, task, token) = receive(&mut mcp, &card);
+    let clock = |s: u32| fs::write(web.env.dir.join("clock"), s.to_string()).unwrap();
+    for at in [800, 1400, 2200] {
+        clock(at);
+        mcp.call("project_summary", json!({"task_token": task})).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(web.turn("s1")["state"], "STARTED", "{at}: past the first deadline, and still at work");
+    }
+    clock(3700);
+    host.wait(0, "EXPIRED");
+    assert_eq!(web.turn("s1")["state"], "EXPIRED");
+    assert!(reply(&mut mcp, &token, "quá muộn").is_err());
+    assert!(mcp.call("project_summary", json!({"task_token": task})).is_err());
+}
+
+#[test]
+fn a_file_chatgpt_never_opened_is_named_under_its_answer() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(json!([ask("s1", 'a', with("xem", &[png(300), png(400)]))]), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (message, task, token) = receive(&mut mcp, &card);
+    let ids = named(&message);
+    mcp.call("view_attachment", json!({"task_token": task, "attachment_id": ids[1]})).unwrap();
+    reply(&mut mcp, &token, "tôi đã xem cả hai").unwrap();
+    let shown = host.wait(0, "CHƯA MỞ");
+    let missed = shown.split_once("CHƯA MỞ").unwrap().1;
+    assert!(missed.contains("anh-1") && !missed.contains("anh-2"), "{missed}");
+    assert_eq!(web.turn("s1")["viewed"], json!([ids[1]]));
+}
