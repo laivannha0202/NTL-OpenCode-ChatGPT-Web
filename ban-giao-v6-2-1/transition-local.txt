@@ -1,0 +1,8 @@
+INSTALLED launcher; NATIVE_UNPROTECTED
+CONFIG_ONLY update
+ACTIVE 0.6.3; NATIVE_UNPROTECTED
+
+ntl 0.6.3
+REMOVED update
+REMOVED launcher; NATIVE_UNPROTECTED
+PASS invalid pid identity, both exits, activation, rollback, uninstall

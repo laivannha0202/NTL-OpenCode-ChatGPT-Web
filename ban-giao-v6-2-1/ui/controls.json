@@ -1,0 +1,107 @@
+{
+  "evidence": "SIMULATED",
+  "before": [
+    {
+      "menu": false,
+      "width": 390,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 842,
+      "tap": 14,
+      "rows": 1,
+      "contrast": 1.2495827409167148,
+      "keyboard": true
+    },
+    {
+      "menu": true,
+      "width": 1366,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 14,
+      "rows": 1,
+      "contrast": 1.2495827409167148,
+      "keyboard": true
+    },
+    {
+      "menu": false,
+      "width": 360,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 872,
+      "tap": 14,
+      "rows": 1,
+      "contrast": 1.2495827409167148,
+      "keyboard": true
+    },
+    {
+      "menu": false,
+      "width": 768,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 464,
+      "tap": 14,
+      "rows": 1,
+      "contrast": 1.2495827409167148,
+      "keyboard": true
+    },
+    {
+      "menu": true,
+      "width": 1280,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 14,
+      "rows": 1,
+      "contrast": 1.2495827409167148,
+      "keyboard": true
+    }
+  ],
+  "after": [
+    {
+      "menu": true,
+      "width": 390,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 44,
+      "rows": 3,
+      "contrast": 9.562553398012195,
+      "keyboard": true
+    },
+    {
+      "menu": true,
+      "width": 1366,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 44,
+      "rows": 1,
+      "contrast": 9.562553398012195,
+      "keyboard": true
+    },
+    {
+      "menu": true,
+      "width": 360,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 44,
+      "rows": 3,
+      "contrast": 9.562553398012195,
+      "keyboard": true
+    },
+    {
+      "menu": true,
+      "width": 768,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 44,
+      "rows": 2,
+      "contrast": 9.562553398012195,
+      "keyboard": true
+    },
+    {
+      "menu": true,
+      "width": 1280,
+      "content": "53d22386d6a3533a9d3bb7d3d7dccf1bd07e91542396c7e937669ab5e943aa0a",
+      "overflow": 0,
+      "tap": 44,
+      "rows": 1,
+      "contrast": 9.562553398012195,
+      "keyboard": true
+    }
+  ]
+}

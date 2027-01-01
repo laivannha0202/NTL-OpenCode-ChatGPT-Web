@@ -1,0 +1,31 @@
+{
+ "evidence": "MOCK",
+ "binary_sha256": "295aa3f340f4a8d48cf40f7e9ff66a56ab4bc5b0292bc2f3855ffea4e6c76ade",
+ "minutes": 3.6,
+ "sessions": 8,
+ "projects": 4,
+ "turns": 295,
+ "unique_ids": 295,
+ "lost": 0,
+ "doubled": 0,
+ "foreign": 0,
+ "bad": [],
+ "faults": {
+  "MCP bị giết": 1,
+  "đứng hình 20 giây": 1,
+  "giết OpenCode": 24,
+  "nộp khi OpenCode tắt": 23
+ },
+ "calm_turns": 154,
+ "p50_s": 1.53,
+ "p95_s": 3.32,
+ "server_first": {
+  "rss_mib": 20.8,
+  "fds": 7
+ },
+ "server_last": {
+  "rss_mib": 22.5,
+  "fds": 12
+ },
+ "rss_max_mib": 22.8
+}

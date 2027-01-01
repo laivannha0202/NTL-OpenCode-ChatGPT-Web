@@ -1,0 +1,28 @@
+{
+  "result": "PASS",
+  "kind": "UPDATE_LOCAL_FIXTURE",
+  "trigger": "systemd --user transient timer",
+  "controller": "0.6.3",
+  "before": "0.6.2",
+  "after": "0.6.3",
+  "rollback": "0.6.2",
+  "seconds": 10.56,
+  "contract": {
+    "data_schema": 1,
+    "mcp_app_sha256": "077c328f165258bfdcfc848bd7f611d0c39f0810cac741265ed185ab1243f9b8",
+    "plugin_api": 1,
+    "plugin_server_sha256": "d81be6daa091d3a0eac094d2e89cca867cb24307502fe8be3b318c655b9d946e",
+    "plugin_tui_sha256": "cf7602d7e0cc8b3fee1ef94f05cb140cc81bb85a0175ac6f460af339d2d3c13f",
+    "schema_sha256": "497bf89dc0ad65ac52681d8de6ebe621a51bdb68931f59f8baaba69ac3976cf4",
+    "tunnel_protocol": 1
+  },
+  "guard_trap_requests": 0,
+  "positive_control": true,
+  "models": [
+    "ntl-web/auto",
+    "ntl-web/think"
+  ],
+  "source": "private temporary local folder",
+  "network": "loopback only",
+  "real_web_sends": 0
+}

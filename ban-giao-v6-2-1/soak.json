@@ -1,0 +1,212 @@
+{
+ "evidence": "MOCK",
+ "binary_sha256": "670eae2144d402b2e56d79c6d98e42b2cced8efcd40313d135fdc17e152ddecf",
+ "minutes": 60.1,
+ "sessions": 8,
+ "projects": 4,
+ "turns": 4899,
+ "unique_ids": 4899,
+ "lost": 18,
+ "doubled": 0,
+ "foreign": 0,
+ "bad": [
+  {
+   "session": "phien-1",
+   "nonce": "59bf1e4aee657710",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.21,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-7",
+   "nonce": "0b443f54eff8888c",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.16,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "95463c23be630230",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.1,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-2",
+   "nonce": "68384e4ff08f7b25",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.18,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "274fb137cba652b6",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.09,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-2",
+   "nonce": "d16d77b3b87cb9ba",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.14,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "1ccf26002fca2daa",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.11,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "f3af37ba0e32d2bd",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.12,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-2",
+   "nonce": "7aea8040179f18ee",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.12,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-7",
+   "nonce": "7fab217916badce9",
+   "answers": 1,
+   "foreign": 0,
+   "messages": 1,
+   "prior_messages": 0,
+   "s": 91.55,
+   "fault": "giết OpenCode"
+  },
+  {
+   "session": "phien-6",
+   "nonce": "61a2bab96c20160c",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 20.24,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "7dcab0709ed2066b",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.21,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "187176350b14aa21",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.12,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "af6c0193e1bdaad8",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.13,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-5",
+   "nonce": "137f0ce469136d9f",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.08,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-0",
+   "nonce": "6c3056c1a60c7bb0",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.07,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-0",
+   "nonce": "0f0086b8c3f344dc",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.13,
+   "fault": "sự cố chung"
+  },
+  {
+   "session": "phien-0",
+   "nonce": "a12a9332103ad106",
+   "answers": 0,
+   "foreign": 0,
+   "messages": 0,
+   "prior_messages": 1,
+   "s": 2.12,
+   "fault": "sự cố chung"
+  }
+ ],
+ "faults": {
+  "MCP bị giết": 25,
+  "đứng hình 20 giây": 25,
+  "giết OpenCode": 407,
+  "nộp khi OpenCode tắt": 405
+ },
+ "calm_turns": 1990,
+ "p50_s": 1.19,
+ "p95_s": 1.97,
+ "server_first": {
+  "rss_mib": 20.7,
+  "fds": 9
+ },
+ "server_last": {
+  "rss_mib": 25.2,
+  "fds": 9
+ },
+ "rss_max_mib": 25.3
+}

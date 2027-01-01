@@ -1,0 +1,22 @@
+{
+  "kind": "REAL_BRAVE_MOCK_HOST",
+  "browser": "Brave Browser 159.1.101.68",
+  "relay_sha256": "077c328f165258bfdcfc848bd7f611d0c39f0810cac741265ed185ab1243f9b8",
+  "display": "Xvfb + xfwm4",
+  "web_sends": 0,
+  "covered": {
+    "seconds": 665.01,
+    "window_checks": 46,
+    "calls": 331,
+    "hidden": 331,
+    "max_gap_s": 2.01
+  },
+  "minimized": {
+    "seconds": 665.0,
+    "window_checks": 46,
+    "calls": 332,
+    "hidden": 332,
+    "max_gap_s": 2.01
+  },
+  "restore_to_poll_s": 1.538
+}

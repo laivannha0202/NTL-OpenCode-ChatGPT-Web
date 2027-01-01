@@ -1,0 +1,21 @@
+PASS active A: 0.6.2
+PASS off, pin, unpin
+PASS active B: bundle, schema, standalone guard and cadence
+PASS rollback: 0.6.2; UPDATE_LOCAL_FIXTURE only
+INSTALLED launcher; NATIVE_UNPROTECTED
+ntl 0.6.3
+INSTALLED launcher; NATIVE_UNPROTECTED
+ntl 0.6.3
+CONFIG_ONLY update
+opencode v2.7.0
+ntl 0.6.3
+REMOVED update
+PASS skills list
+PASS skills show qa
+PASS skills disable qa
+PASS skills enable qa
+PASS modes
+PASS tunnel status
+PASS update status
+REMOVED launcher; NATIVE_UNPROTECTED
+PASS install twice, official OpenCode update policy in temporary HOME, rollback, uninstall

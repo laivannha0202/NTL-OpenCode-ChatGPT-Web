@@ -1,0 +1,17 @@
+{
+  "status": "READY",
+  "probe": {
+    "models": [
+      "ntl-web/auto",
+      "ntl-web/think"
+    ],
+    "server_build": "2.7.0",
+    "plugin_loaded": true,
+    "trap_control": true,
+    "trap_denied": true,
+    "guarded_trap_requests": 0,
+    "provider_error_visible": true,
+    "cancel_disconnect": true,
+    "streaming": true
+  }
+}
