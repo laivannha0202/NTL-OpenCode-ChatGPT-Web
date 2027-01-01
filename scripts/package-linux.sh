@@ -22,12 +22,13 @@ root="$stage/$name"
 mkdir -p "$root/scripts" "$root/fixtures"
 install -m 755 "$bin" "$root/ntl"
 install -m 755 scripts/demo.sh scripts/fixture.sh scripts/nhap-khoa.sh "$root/scripts/"
+install -m 755 scripts/ntl-update-timer.sh scripts/ntl-release-feed.sh scripts/user-install.py "$root/scripts/"
 # Mọi công cụ thử thật, trừ bài tự kiểm của chúng (cần mã nguồn). Skills đã nhúng trong binary.
 for tool in scripts/live*.py; do
   case $tool in scripts/live_test_test.py | scripts/live_web_test.py) ;; *) install -m 755 "$tool" "$root/scripts/" ;; esac
 done
 install -m 755 scripts/candidate.py scripts/soak.py "$root/scripts/"
-install -m 644 scripts/terminal.py scripts/page.py scripts/cases.py "$root/scripts/"
+install -m 644 scripts/terminal.py scripts/gui_terminal.py scripts/page.py scripts/cases.py "$root/scripts/"
 cp -r fixtures/sum "$root/fixtures/"
 cp ./*.md LICENSE "$root/"
 cp -r docs schema examples "$root/"

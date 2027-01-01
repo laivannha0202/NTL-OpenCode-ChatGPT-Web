@@ -6,6 +6,7 @@ phản hồi là fixture cố định.
 
 Dùng: scripts/opencode_test.py [đường/dẫn/ntl]        NTL_SHOW=1 để in màn hình
 NTL_COST_REPORT=tệp.json để ghi báo cáo chi phí của phần bẫy.
+NTL_OC_COMPAT_ONLY=1 chỉ kiểm ứng viên OpenCode và khóa gửi khi binary đổi.
 """
 import hashlib, http.server, json, os, pathlib, re, shutil
 import subprocess, sys, tempfile, threading, time
@@ -90,7 +91,8 @@ def go_with_traps(mode):
         term.keys("\x1b", 1)
         term.keys("một câu thường", 0.5)
         term.keys("\r", 8)
-        ok("open_relay" in term.screen(), "câu hỏi chờ ghép ChatGPT, không đi nơi khác", term.screen())
+        expected = "WAITING_FOR_THINK" if mode == "think" else "open_relay"
+        ok(expected in term.screen(), f"{mode}: chờ xác minh hoặc ghép, không đi nơi khác", term.screen())
         ok(not trapped, f"ntl go {mode}, khóa giả ở mọi nguồn, đã gửi một câu: provider trả phí bẫy nhận 0 yêu cầu", trapped)
     finally:
         term.close()
@@ -122,7 +124,8 @@ def go_both_with_traps():
             ok(all(f"GPT Web Free {m}" in shown for m in ("Auto", "Think")) and not re.search(r"trap|OpenAI|OpenCode Zen|evil", shown), f"/models có đúng hai chế độ, trước khi chọn {mode}", shown)
             line(f"GPT Web Free {mode}", 1.5)
             line(f"cau thu o {mode}", 6)
-            waiting = [l["mode"] for l in ntl("modes")["relay"] if l["last_turn"] and l["last_turn"]["state"] == "QUEUED"]
+            expected = {"think": "WAITING_FOR_THINK", "auto": "QUEUED"}
+            waiting = [l["mode"] for l in ntl("modes")["relay"] if l["last_turn"] and l["last_turn"]["state"] == expected[l["mode"]]]
             ok(waiting == [mode], f"câu ở {mode} chờ ghép, không đi nơi khác", waiting)
             term.keys("\x1b", 0.4)
             term.keys("\x1b", 1)
@@ -278,7 +281,9 @@ def cost_guard():
     guard.pop("earlier")
     if os.environ.get("NTL_COST_REPORT"):
         report = {"paid_inference_requests_observed": sum(r[k] or 0 for r in results for k in ("strict_hits", "chatgpt_hits", "web_hits")), "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
-                  "provider_ids": ["trap", "openai", "evil"], "auth_kind": "fake", "fallback_attempts": 0, "charge_evidence": "UNKNOWN",
+                  "provider_ids": ["trap", "openai", "evil"], "auth_kind": "fake",
+                  "fallback_requests_to_trap_observed": sum(r[k] or 0 for r in results for k in ("strict_hits", "chatgpt_hits", "web_hits")),
+                  "fallback_attempts": "UNKNOWN", "charge_evidence": "UNKNOWN",
                   "observed_at": int(time.time()), "sources": results, "last_guard": guard}
         pathlib.Path(os.environ["NTL_COST_REPORT"]).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     shutil.rmtree(REPO / "sub")
@@ -374,6 +379,44 @@ def tui_think():
         term.close()
 
 
+def compatibility():
+    """Bản thật phải gọi được cả đường thành công, lỗi, hủy; chỉ in đúng số phiên bản không đủ."""
+    result = ntl("opencode-check")
+    probe = result.get("probe", {})
+    ok(result.get("status") == "READY" and probe.get("version") == probe.get("server_build"),
+       "OpenCode thật chạy cùng build trong standalone; kiểm ở HOME/mạng riêng", result)
+    with open(OPENCODE, "rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    ok(result.get("sha256") == digest and probe.get("models") == ["ntl-web/auto", "ntl-web/think"],
+       "kết quả gắn với byte của binary thật và đúng hai model", result)
+    ok(probe.get("trap_control") and probe.get("guarded_trap_requests") == 0 and
+       all(probe.get(key) for key in ("plugin_loaded", "streaming", "provider_error_visible", "cancel_disconnect")),
+       "bẫy đối chứng, plugin, gửi local, lỗi provider, hủy ngắt stream; không gọi provider khác", probe)
+
+    # Thế binary bằng ứng viên có đúng chuỗi version nhưng bỏ giao thức, không sửa binary chính chủ.
+    fake = WORK / "changed/opencode"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\ncase "$1" in --version) echo "opencode v{probe["version"]}";; *) echo OPENED;; esac\n')
+    fake.chmod(0o755)
+    extra = {"PATH": f"{fake.parent}:{ENV['PATH']}"}
+    project = next((HOME / ".config/ntl/projects").glob("*.json"))
+    before = project.read_bytes()
+    try:
+        project.write_text(json.dumps({**json.loads(before), "share_acknowledged": True}))
+        rejected = quiet([NTL, "--json", "go", "auto", "--new", "--no-browser"], extra, seconds=60)
+    finally:
+        project.write_bytes(before)
+    candidate = json.loads((HOME / ".local/state/ntl/opencode-compat/candidate.json").read_text())
+    last_good = json.loads((HOME / ".local/state/ntl/opencode-compat/last-compatible.json").read_text())
+    ok(rejected.returncode == 6 and "COST_GUARD_UNVERIFIED" in rejected.stdout and "OPENED" not in rejected.stdout
+       and candidate.get("status") == "INCOMPATIBLE" and candidate.get("sha256") != digest and last_good["sha256"] == digest,
+       "cùng số phiên bản nhưng khác dấu vết: khóa Go trước khi mở, giữ bằng chứng bản tốt cũ",
+       (rejected.returncode, rejected.stdout[:240], rejected.stderr[-280:], candidate.get("status")))
+    restored = ntl("opencode-check")
+    ok(restored.get("status") == "READY" and restored["sha256"] == digest,
+       "bản chính chủ còn nguyên và kiểm lại được", restored)
+
+
 def main():
     CONFIG.parent.mkdir(parents=True)
     CONFIG.write_text("""{
@@ -397,6 +440,9 @@ def main():
     threading.Thread(target=http.server.HTTPServer(("127.0.0.1", TRAP), Trap).serve_forever, daemon=True).start()
     ntl("install")
     ntl("init", "--test", "unit=python3 -m unittest discover -s tests -v")
+    compatibility()
+    if os.getenv("NTL_OC_COMPAT_ONLY") == "1":
+        return
     version = subprocess.run([OPENCODE, "--version"], env=ENV, capture_output=True, text=True).stdout.strip()
 
     term = Terminal([str(HOME / ".local/bin/ntl"), "open"], REPO, ENV)

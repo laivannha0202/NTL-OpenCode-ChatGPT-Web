@@ -227,6 +227,14 @@ def recovers(pid):
         try:
             ok(term.ready(), "mở phiên --web bằng bản debug", term.screen())
             before, note = ntl("tunnel", "status")["pid"], HOME / ".local/state/ntl/tunnel/wake.json"
+            clock.write_text("150")
+            term.pump(3)
+            borrowed = ntl("tunnel", "status")
+            ok(borrowed["pid"] == before and borrowed["lease"]["ownership"] == "BORROWED" and not note.exists(),
+               "máy thức dậy: không thay tunnel người dùng", borrowed)
+            # Simulate a managed generation with the real process identity in this private namespace.
+            generation = note.with_name("generation.json")
+            generation.write_text(json.dumps({**json.loads(generation.read_text()), "leased": True}))
             clock.write_text("300")
             ok(until(lambda: term.pump(0.2) or note.exists(), 90), "máy thức dậy: tunnel được kiểm tra ngay")
             after = json.loads(note.read_text())
@@ -267,20 +275,24 @@ def managed(plane):
     ok(started.get("ready") is True, "ntl tunnel start: tunnel-client sẵn sàng", (started, (HOME / ".local/state/ntl/tunnel/client.log").read_text()))
     ok(ntl("tunnel", "start")["pid"] == started["pid"], "start lần hai không tạo tiến trình thứ hai")
     # Bản ntl khác để lại tunnel đang chạy: bản này không nói chuyện qua máy chủ cũ.
-    # Một lượt còn mở giữ nó lại, nhưng chỉ khi OpenCode của lượt đó còn sống.
+    # Kể cả khi OpenCode chết, cần đối soát lượt chưa đóng trước khi chuyển bộ.
+    binding = HOME / ".local/state/ntl/account-epoch"
+    epoch = binding.read_text() if binding.exists() else ""
     serves, link = HOME / ".local/state/ntl/tunnel/serves", HOME / ".local/state/ntl/relay" / ("d" * 16)
     link.mkdir(parents=True)
     turn = {"id": "t", "key": "k", "state": "QUEUED", "text": "x", "token_sha256": "", "task_id": "x", "deadline": int(time.time()) + 600, "answer": None, "answer_sha256": None}
-    (link / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": "d" * 16, "workspace_id": "w", "session": "s", "mode": "auto", "created_at": 1, "account_epoch": "", "code_sha256": "", "card": None, "turn": turn}))
+    (link / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": "d" * 16, "workspace_id": "w", "session": "s", "mode": "auto", "created_at": 1, "account_epoch": epoch, "code_sha256": "", "card": None, "turn": turn}))
     import fcntl
     with open(link / "host.lock", "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         serves.write_text("ntl cũ")
         kept = ntl("tunnel", "start", "--mock")
         ok(kept["pid"] == started["pid"] and kept["other_build"] is True, "đang có người chờ: giữ tunnel của bản kia, và nói rõ đó là bản khác", kept)
-    old, started = started, ntl("tunnel", "start", "--mock")
+    kept = ntl("tunnel", "start", "--mock")
+    ok(kept["pid"] == started["pid"] and kept["other_build"], "lượt mồ côi chưa đối soát giữ bản cũ", kept)
     shutil.rmtree(link)
-    ok(started["other_build"] is False, "lượt mồ côi không giữ bản cũ lại", started)
+    old, started = started, ntl("tunnel", "start", "--mock")
+    ok(started["other_build"] is False, "đã đối soát thì chuyển được bản", started)
     ok(started["ready"] and started["pid"] != old["pid"] and not pathlib.Path(f"/proc/{old['pid']}").exists(), "tunnel của bản ntl khác được thay, không chạy song song", started)
     process = pathlib.Path(f"/proc/{started['pid']}")
     if os.environ.get("NTL_BENCH_OUT"):
@@ -304,8 +316,11 @@ def managed(plane):
         secret.mkdir(parents=True, mode=0o700)
         workspace = json.loads(next((HOME / ".config/ntl/projects").glob("*.json")).read_text())["workspace_id"]
         (secret / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": link, "workspace_id": workspace, "session": "ses", "mode": "auto",
-                                                      "created_at": int(time.time()), "account_epoch": "", "code_sha256": hashlib.sha256(code.encode()).hexdigest(), "card": None, "turn": None}))
+                                                      "created_at": int(time.time()), "code_at": int(time.time()), "account_epoch": epoch, "code_sha256": hashlib.sha256(code.encode()).hexdigest(), "card": None, "turn": turn}))
         opened = plane.answer(plane.send("tools/call", {"name": "open_relay", "arguments": {"code": f"{link}.{code}"}}))["resp_json"]["result"]
+        state = json.loads((secret / "link.json").read_text())
+        state["turn"] = None
+        (secret / "link.json").write_text(json.dumps(state))
         waiting = plane.send("tools/call", {"name": "relay_next", "arguments": {"card": opened["_meta"]["ntl/card"]}})
         began = time.time()
         ok(plane.call("ping", nonce="song-song")["nonce"] == "song-song" and time.time() - began < 3, "thẻ đang chờ chỉ làm chậm tool khác dưới 3 giây")

@@ -65,7 +65,7 @@ class Ntl:
 def summary(samples):
     times = sorted(s[0] for s in samples)
     return {"runs": len(times), "p50_ms": round(statistics.median(times), 2), "p95_ms": round(times[max(0, -(-len(times) * 95 // 100) - 1)], 2),
-            "peak_rss_mib": round(max(s[1] for s in samples) / 1024, 1)}
+            "max_ms": round(times[-1], 2), "peak_rss_mib": round(max(s[1] for s in samples) / 1024, 1)}
 
 
 class Mcp:

@@ -1,14 +1,12 @@
-# Dùng V6.2 hằng ngày
+# Dùng V6.2.1 hằng ngày
 
-`ntl` dưới đây là đường dẫn tới binary V6.2, ví dụ `./ntl` trong gói đã giải nén. Nó chạy cạnh bản cũ, không đổi PATH, không sửa OpenCode thường. Không cần GitHub, OMP hay trang quản trị.
+Chỉ dùng `ntl go` hoặc `ntl-oc` sau khi [cài bộ đã kiểm](update.vi.md). Không dùng `opencode` thường để thử NTL: server dùng chung không có rào mạng. Không cần OMP.
 
 ## Lần đầu trên máy
 
-Đã dùng V6 hoặc V6.1: đăng nhập, tunnel, khóa và đoạn chat cũ dùng tiếp được. Đóng OpenCode rồi dùng luôn, bỏ qua phần này.
-
-1. `ntl setup`, tự đăng nhập ChatGPT Free trong cửa sổ riêng.
-2. Tạo tunnel và plugin: [tunnel.vi.md](tunnel.vi.md). Để quyền của plugin `ntl` là **Allow all** thì ChatGPT không hỏi lại ở từng lần gọi tool.
-3. Mỗi chế độ cần bạn xác nhận một lần, có hạn 7 ngày: `ntl go think --trial`, gửi một câu, nhìn đoạn chat xem có đúng là Think không, rồi `ntl modes --trial think --saw think`. Auto làm tương tự.
+1. `ntl opencode-check` phải trả READY. Nếu không, chạy `ntl doctor`; đừng chuyển sang provider khác để thử.
+2. `ntl setup`, tự đăng nhập trong cửa sổ riêng. Dùng plugin và tunnel đã cấp quyền; xem [tunnel.vi.md](tunnel.vi.md) nếu chưa có. Không cần mở thêm quyền.
+3. `ntl go auto` từ dự án. Xem phạm vi trước khi đồng ý. Nếu TUI hiện dòng ghép, nhập dòng đó vào chat mới trống. Mã hết hạn sau ba phút. Không đưa mã vào URL hay log.
 
 ## Mỗi ngày
 
@@ -21,21 +19,10 @@ Cả **GPT Web Free Auto** và **GPT Web Free Think** đều có trong `/models`
 
 - Mỗi chế độ là một đoạn chat, một việc, một worktree và một bản vá riêng. Think không biết bạn đã nói gì với Auto. Muốn chuyển tiếp thì tự viết lại phần cần thiết.
 - Đổi chế độ khi một yêu cầu đang chạy: yêu cầu đó vẫn đi hết ở chế độ cũ. Lựa chọn mới có tác dụng từ câu sau.
-- Chế độ không có trong `/models`: lời xác nhận thiếu hoặc quá 7 ngày. Lúc mở, `ntl go` in lệnh cần chạy. Hết hạn khi đang mở thì câu kế tiếp bị giữ lại kèm lý do, không gửi đi đâu.
-
-Repo mới: `ntl go` cho xem phạm vi chia sẻ rồi hỏi một lần, trả lời `y`. Từ đó ChatGPT tự đọc, sửa và chạy test trong worktree riêng, không hỏi từng bước. Cây chính chỉ đổi khi bạn gõ `/ntl-take`.
-
-| Lúc mở | Auto | Think |
-| --- | --- | --- |
-| Repo mới | Không thao tác nào ở Brave, nếu tài khoản đã có một đoạn chat NTL ở Auto | Một lần: bật **Think** rồi bấm gửi ở cửa sổ `ntl` mở sẵn |
-| Đã ghép, thẻ còn sống | Không | Không |
-| Đã ghép, Brave đã đóng | Không. Chờ khoảng 15 đến 30 giây | Không |
-| Mất đoạn chat | Như repo mới | Như repo mới, hoặc `/ntl-pair` |
-| Hết đăng nhập | `ntl setup`, tự đăng nhập | Như Auto |
-
-Think ở repo mới vẫn cần bạn, vì ChatGPT không cho ứng dụng nào bật Think hay đọc xem nó có đang bật. `ntl` không gửi bằng Auto rồi ghi là Think.
-
-Để Brave mở lại đúng một cửa sổ thay vì mọi cửa sổ cũ: một lần cho mỗi phiên, ở cửa sổ ChatGPT bấm Ctrl+L, Ctrl+C, rồi gõ `/ntl-chat` trong OpenCode.
+- `AUTO_DEFAULT_REQUESTED`: dùng mặc định trang; chế độ thực UNKNOWN. Ghép tự động chỉ chuyển dòng mời nếu host có thể mở chat mới và nhận diện đúng tài khoản. Không có thẻ thì ghép theo hướng dẫn trong TUI.
+- `WAITING_FOR_THINK`: kể cả đã ghép hoặc có xác nhận trong bảy ngày, NTL không xác minh được Think cho đúng tin. Không gửi bằng Auto. Muốn dùng mặc định, hủy và tự chọn Auto trong `/models`.
+- Khi mất đăng nhập, tự đăng nhập lại đúng hồ sơ. Nếu trạng thái `DELIVERY_UNKNOWN`, đối soát trước; xem `/ntl-report`, không gửi lại để thử.
+- Khi thoát, NTL giữ nguyên cửa sổ không chứng minh được quyền sở hữu từng thẻ. Không đóng tunnel mượn.
 
 ## Ví dụ: sửa giao diện từ ảnh
 

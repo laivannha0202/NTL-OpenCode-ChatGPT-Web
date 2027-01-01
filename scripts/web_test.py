@@ -27,8 +27,10 @@ if len(sys.argv) < 3:
     raise SystemExit(0)
 
 MODE = sys.argv[2]
+WAITING = "WAITING_FOR_THINK" if MODE == "think" else "QUEUED"
 NAME = f"GPT Web Free {MODE.capitalize()}"
 OTHER_NAME = "GPT Web Free " + ("Think" if MODE == "auto" else "Auto")
+LABEL = {"auto": "GPT Web Free Auto [AUTO_DEFAULT_REQUESTED]", "think": "GPT Web Free Think [WAITING_FOR_THINK]"}
 OPENCODE = shutil.which("opencode") or os.path.expanduser("~/.opencode/bin/opencode")
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="ntl-web-"))
 HOME, REPO, OTHER = WORK / "home", WORK / "repo", WORK / "other"
@@ -248,7 +250,7 @@ def tui(host):
         ok(term.ready(), "TUI mở với --web", "\n" + term.screen())
         START["OpenCode qua ntl open --web"] = round(time.time() - began, 2)
         term.pump(3)
-        term.slash("/models", f"{NAME} [THỬ, MODE_UNVERIFIED]", "/models có đúng chế độ đang thử, ghi rõ chưa xác minh")
+        term.slash("/models", LABEL[MODE], "/models ghi đúng giới hạn xác minh từng tin")
         ok(not re.search(rf"{OTHER_NAME}|evil|Zen", term.screen()), "/models không có chế độ kia hay provider của dự án", term.screen())
         term.keys("\x1b", 1)
 
@@ -257,7 +259,7 @@ def tui(host):
         ok(until(lambda: term.pump(0.2) or code_on(term.screen()), 40), "OpenCode chỉ cách nối đoạn chat", "\n" + term.screen())
         chat = Chat(host, code_on(term.screen())[1])
         ok(chat.opened["structuredContent"]["mode"] == MODE and only_mode() == {MODE}, "thẻ và yêu cầu mang đúng chế độ đã chọn", chat.opened)
-        ok(("bật Think" in re.sub(r"[│┃>]|\s+", " ", term.screen())) and ("không bật Think" in re.sub(r"[│┃>\s]+", " ", term.screen())) == (MODE == "auto"), "OpenCode nhắc chọn đúng chế độ trong đoạn chat", term.screen())
+        ok(LABEL[MODE].split("[")[1][:-1] in term.screen() and "tin ghép" in term.screen(), "tách ghép thẻ khỏi xác minh chế độ", term.screen())
         ok(chat.opened["_meta"]["ntl/card"] not in json.dumps([chat.opened["structuredContent"], chat.opened["content"]]), "mã của thẻ chỉ nằm trong _meta", chat.opened)
         began = time.time()
         chat.show()
@@ -389,7 +391,7 @@ def tui(host):
         ask(term, "Chờ đến lượt")
         ok(term.wait("REMOTE_CANCEL_UNKNOWN", 30), "OpenCode nói ChatGPT có thể vẫn đang trả lời", "\n" + term.screen())
         time.sleep(3)
-        ok(chat.messages.empty() and last_turn()["state"] == "QUEUED", "không mở lượt mới vào đoạn chat có thể còn bận", last_turn())
+        ok(chat.messages.empty() and last_turn()["state"] == WAITING, "không mở lượt mới vào đoạn chat có thể còn bận", last_turn())
         chat.click = True
         text, _, turn6, _ = chat.receive()
         ok("Chờ đến lượt" in text, "người dùng báo đã dừng: yêu cầu đang chờ được gửi", text)
@@ -419,7 +421,7 @@ def killed_before_any_card():
     term = Terminal([*OPEN, "--yes"], REPO, ENV)
     ok(term.ready(), "mở phiên sẽ bị giết", "\n" + term.screen())
     ask(term, "Lượt không ai chờ")
-    ok(until(lambda: term.pump(0.1) or "QUEUED" in states()), "lượt đang chờ thẻ", states())
+    ok(until(lambda: term.pump(0.1) or WAITING in states()), "lượt đang chờ thẻ", states())
     for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
         try:
             if b"\0web-host\0" in path.read_bytes():
@@ -427,9 +429,9 @@ def killed_before_any_card():
         except OSError:
             pass
     term.close()
-    ok("QUEUED" in states(), "giết ngang thì lượt còn nằm lại", states())
+    ok(WAITING in states(), "giết ngang thì lượt còn nằm lại", states())
     term = Terminal([*OPEN, "--yes"], REPO, ENV)
-    ok(term.ready() and "QUEUED" not in states(), "mở OpenCode lại: lượt mồ côi bị hủy", states())
+    ok(term.ready() and WAITING not in states(), "mở OpenCode lại: lượt mồ côi bị hủy", states())
     term.close()
 
 
@@ -485,10 +487,10 @@ def one_project(host):
 
 def normal(host):
     """Đường mở bình thường, không --trial. Bằng chứng ở đây do bài thử dựng trong HOME tạm, không phải của ChatGPT."""
-    real = Mcp(mock=False)
+    real = Mcp(mock=MODE == "think")
     trial, chat = Terminal([*OPEN, "--yes"], REPO, ENV), None
     try:
-        ok(trial.ready(), "mở thử để có một lượt không mang nhãn mock")
+        ok(trial.ready(), "mở thử trong HOME tạm với host mô phỏng")
         trial.pump(3)
         ask(trial, "luot-lam-bang-chung")
         host.mcp, mock = real, host.mcp
@@ -501,15 +503,27 @@ def normal(host):
         if chat:
             chat.hide()
     ok(ntl("open", "--web", "--no-browser")["error"] == "MODE_UNVERIFIED", "có lượt mà chưa ai xác nhận chế độ: chưa mở bình thường được")
-    ntl("modes", "--trial", MODE, "--saw", MODE)
+    if MODE == "auto":
+        ntl("modes", "--trial", MODE, "--saw", MODE)
+    else:
+        ok(ntl("modes", "--trial", MODE, "--saw", MODE)["error"] == "STATE", "Think giả không tạo bằng chứng")
+        # Simulate a historical confirmation from 0.6.2 in this private fixture, never in the live profile.
+        state = HOME / ".local/state/ntl"
+        epoch = state / "account-epoch"
+        now = int(time.time())
+        row = dict(turn_id="t", link_id="l", workspace_id="w", session="s", task_id="k", card="c",
+                   conversation=None, subject=None, answered_at=now)
+        (state / "web-proof.json").write_text(json.dumps({"think": {
+            "account_epoch": epoch.read_text() if epoch.exists() else "", "last": row,
+            "confirmed": {"round": row, "seen": "think", "at": now}, "task_done_at": None}}))
     other = "think" if MODE == "auto" else "auto"
     # Có cả hai trong danh sách, để việc chọn có ý nghĩa.
     term, chat = Terminal([NTL, "open", "--web", "--no-browser", "--trial", other], REPO, ENV), None
     try:
         ok(term.ready(), "tiến trình mới mở được bằng bằng chứng đã có", "\n" + term.screen())
         term.pump(3)
-        term.slash("/models", f"{NAME} [MODE_USER_CONFIRMED]", "/models ghi rõ chế độ chỉ do người dùng xác nhận")
-        ok(f"{OTHER_NAME} [THỬ, MODE_UNVERIFIED]" in term.screen(), "chế độ kia không được hưởng ké bằng chứng", term.screen())
+        term.slash("/models", LABEL[MODE], "/models không lấy xác nhận cũ làm bằng chứng của tin tiếp")
+        ok(LABEL[other] in term.screen(), "chế độ kia không được hưởng ké bằng chứng", term.screen())
         for char in NAME:
             term.keys(char, 0.02)
         term.pump(0.8)
@@ -541,7 +555,7 @@ def both_modes(host):
     """Một TUI của ntl go, một phiên, đổi qua lại hai chế độ. Mỗi câu chỉ tới đoạn chat của chế độ đã chọn."""
     other = "think" if MODE == "auto" else "auto"
     title = lambda mode: f"GPT Web Free {mode.capitalize()}"
-    mock, host.mcp, pages = host.mcp, Mcp(mock=False), []
+    mock, host.mcp, pages = host.mcp, Mcp(), []
 
     def paired(term, old=()):
         shown = until(lambda: term.pump(0.3) or codes(term.screen()) - set(old), 40)
@@ -586,10 +600,10 @@ def both_modes(host):
                 ask(term, f"lam-bang-chung-{mode}")
                 token = paired(term).receive()[2]
                 host.mcp.call("submit_reply", turn_token=token, text=f"co-bang-chung-{mode}")
-                ok(term.wait(f"co-bang-chung-{mode}", 30), f"{mode} có một lượt đi và về")
+                ok(term.wait(f"co-bang-chung-{mode}", 30), f"{mode} có một lượt mô phỏng đi và về")
             finally:
                 term.close()
-            ntl("modes", "--trial", mode, "--saw", mode)
+            ok(ntl("modes", "--trial", mode, "--saw", mode).get("error") == "STATE", "không xác nhận mode từ mock")
         before = {l["session"] for l in relay()}
         term = go(MODE, "--new")
         try:
@@ -639,11 +653,12 @@ def both_modes(host):
 
 def resumes(host, chat):
     """ntl go: mở lại là gõ được, không mã. Thẻ mất thì chờ, chỉ dẫn, rồi mới xin ghép lại. Mỗi yêu cầu chỉ đi một lần."""
-    sessions = lambda: {l["session"]: l for l in relay() if l["mode"] == MODE and l["mock"] is False}
+    sessions = lambda: {l["session"]: l for l in relay() if l["mode"] == MODE and l["mock"] == (MODE == "think")}
     before = set(sessions())
 
     def go(*args):
-        term = Terminal([NTL, "go", "--no-browser", *args], REPO, ENV)
+        env = {**ENV, "NTL_TEST_RESUME_MOCK": "1"} if MODE == "think" else ENV
+        term = Terminal([NTL, "go", "--no-browser", *args], REPO, env)
         ok(term.wait(NAME, 60), f"ntl go {' '.join(args)} mở được", "\n" + term.screen())
         term.pump(2)
         return term
@@ -668,7 +683,7 @@ def resumes(host, chat):
         chat.hide()
         time.sleep(3)  # lần hỏi cuối của thẻ còn treo ở máy chủ tới 1,5 giây
         ask(term, "luot-cho-the")
-        ok(term.wait("CHỜ THẺ", 40) and codes(term.screen()) <= old and last(sessions())["state"] == "QUEUED", "mất thẻ: chỉ dẫn mở lại, chưa sinh mã", "\n" + term.screen())
+        ok(term.wait("CHỜ THẺ", 40) and codes(term.screen()) <= old and last(sessions())["state"] == WAITING, "mất thẻ: chỉ dẫn mở lại, chưa sinh mã", "\n" + term.screen())
         chat.show()
         text, _, token, _ = chat.receive()
         ok(term.wait("ĐÃ NỐI LẠI", 15), "thẻ trở lại: OpenCode báo đã nối lại", "\n" + term.screen())
@@ -740,7 +755,7 @@ def two_projects(host):
         runs[repo].pump(3)
         ask(runs[repo], f"yeu-cau-{repo.name}")
     links = lambda: [json.loads(p.read_text()) for p in (HOME / ".local/state/ntl/relay").glob("*/link.json")]
-    queued = lambda: {l["workspace_id"]: l["session"] for l in links() if l["turn"] and l["turn"]["state"] == "QUEUED"}
+    queued = lambda: {l["workspace_id"]: l["session"] for l in links() if l["turn"] and l["turn"]["state"] == WAITING}
     ok(until(lambda: len(queued()) == 2, 60) and len(set(queued().values())) == 2, "hai phiên có hai liên kết riêng", queued())
     chats = {}
     for repo, term in runs.items():

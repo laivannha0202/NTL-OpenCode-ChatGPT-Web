@@ -97,6 +97,18 @@ fi
 ./ntl --json update stage "$archive" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["status"] == "STAGED" and v["signature"] == "VALID", v'
 ./ntl update activate "$new" --yes >/dev/null
 [ "$("$versions/current/ntl" --version)" = "$want" ]; pass "stage và activate $new"
+scripts/user-install.py install
+scripts/user-install.py install
+[ "$("$bin" --version)" = "$want" ]
+"$HOME/.local/bin/ntl-oc" --help | grep -q -- --desktop
+desktop-file-validate "$HOME/.local/share/applications/ntl-opencode.desktop"
+pass "launcher trỏ đúng current, cài lặp, desktop entry hợp lệ"
+echo '# sửa tay' >> "$HOME/.local/bin/ntl-oc"
+"$versions/user-install.py" remove | grep -q KEEP_MODIFIED
+[ ! -e "$bin" ] && grep -q 'sửa tay' "$HOME/.local/bin/ntl-oc"
+pass "gỡ riêng launcher, giữ bản người dùng sửa"
+rm "$HOME/.local/bin/ntl-oc"
+rm -r "$HOME/.local/state/ntl-launcher"
 if [ -n "$old" ]; then
   ./ntl update rollback --yes >/dev/null
   [ "$("$versions/current/ntl" --version)" = "ntl $old" ]; pass "update rollback về $old"

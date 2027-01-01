@@ -2,17 +2,17 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## V6.2 làm được gì
+## V6.2.1, bản xem trước
 
 Gõ một yêu cầu trong OpenCode. ChatGPT Web Free của bạn đọc repo, lập kế hoạch, sửa trong một worktree riêng, chạy test trong sandbox, và câu trả lời kèm bằng chứng hiện ngay tại đó. Bắt đầu nhanh: [docs/v6-2-quickstart.vi.md](docs/v6-2-quickstart.vi.md).
 
-Mới ở V6.2: **GPT Web Free Auto** và **GPT Web Free Think** cùng có trong `/models`, đổi qua lại không phải mở lại OpenCode. Mỗi chế độ có đoạn chat, worktree và bản vá riêng. Think ở repo mới vẫn cần bạn bật Think và bấm gửi một lần, vì ChatGPT không cho ứng dụng làm việc đó.
+`ntl go` có **GPT Web Free Auto** và **GPT Web Free Think** trong `/models`. Auto yêu cầu mặc định web, không xác nhận backend. Think giữ yêu cầu tại máy (`WAITING_FOR_THINK`) vì không có bằng chứng cho tin đích. `opencode` thường không có rào mạng của NTL và không được cài provider NTL.
 
 Từng ca đã chạy thật với ChatGPT Free, và phần chưa thử: [docs/v6-2-matrix.md](docs/v6-2-matrix.md).
 
 Dự án không dùng GitHub Actions. Kiểm tra và đóng gói ngay trên máy: [docs/v6-2-local-checks.md](docs/v6-2-local-checks.md).
 
-Cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT, không chọn chế độ thay bạn, và câu trả lời về một khối chứ không stream. Một chế độ chỉ vào `/models` sau khi bạn xác nhận đã thấy nó chạy. Lời xác nhận có hạn 7 ngày.
+Cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. Xác nhận có hạn 7 ngày chỉ ghi nhận một lần dùng trước, không chứng minh chế độ của tin tiếp theo.
 
 Đã thử trên CaramOS 1.7 (nền Ubuntu 24.04, x86_64, XFCE X11), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0.
 
@@ -35,7 +35,7 @@ cd dự-án
 ntl go                               # hoặc: ntl go auto, ntl go think
 ```
 
-Repo mới cũng dùng lệnh này: `ntl` cho xem phạm vi chia sẻ, đề xuất test từ manifest rồi hỏi. Auto: yêu cầu đi thẳng vào một đoạn chat mới do một thẻ đang mở gửi hộ. Think, hoặc tài khoản chưa có đoạn chat NTL nào: ghép một lần trong cửa sổ `ntl` mở sẵn với dòng ghép đã điền.
+Repo mới: `ntl` cho xem phạm vi chia sẻ, đề xuất test rồi hỏi. Thẻ đủ điều kiện chỉ chuyển mã mời vào cuộc trò chuyện mới. Nếu không có, làm theo hướng dẫn ghép trong TUI. Tin ghép không chứa yêu cầu và có thể dùng hạn mức web.
 
 - Thẻ vắng thì `ntl` tự mở lại đoạn chat bạn đã lưu bằng `/ntl-chat`. Chưa lưu thì nó mở lại cửa sổ với các thẻ lần trước.
 - `/ntl-take` đưa bản vá đã đạt test vào cây chính, đúng diff bạn đã xem. Không commit.

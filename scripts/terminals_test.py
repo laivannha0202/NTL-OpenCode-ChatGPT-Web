@@ -17,8 +17,8 @@ if missing or not os.environ.get("DISPLAY"):
 from PIL import Image
 
 
-def run(app, display, work):
-    home, repo = work / "home", work / "repo"
+def run(app, display, work, mode):
+    home, repo = work / "home", work / "dự án mới"
     home.mkdir(parents=True)
     env = {"PATH": f"{pathlib.Path(OPENCODE).parent}:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8"}
     subprocess.run([HERE / "scripts/fixture.sh", repo], check=True, stdout=subprocess.DEVNULL)
@@ -32,7 +32,8 @@ def run(app, display, work):
         Image.new("RGB", size, (40 * n, 90, 200)).save(work / f"{n}.png")
     turn = lambda: next((l["last_turn"] for l in ntl("modes")["relay"] if l["last_turn"]), None)
 
-    term = GuiTerminal(app, display, [NTL, "go", "auto", "--trial", "--no-browser"], repo, env)
+    term = GuiTerminal(app, display, [NTL, "go", mode, "--trial", "--no-browser"], repo, env)
+    app = f"{app}/{mode}"
     try:
         ok(term.ready(), f"{app}: OpenCode mở trong cửa sổ terminal", "\n" + term.screen())
         term.pump(3)
@@ -49,7 +50,8 @@ def run(app, display, work):
             term.pump(0.3)
         got = [(f["width"], f["height"]) for f in (now or {}).get("files", [])]
         ok(got == sizes[:2], f"{app}: yêu cầu đang chờ mang đúng hai ảnh, đúng thứ tự", got)
-        ok(now["state"] == "QUEUED", f"{app}: chưa có gì được gửi đi", now["state"])
+        expected = "QUEUED" if mode == "auto" else "WAITING_FOR_THINK"
+        ok(now["state"] == expected, f"{app}: chưa có gì được gửi đi", now["state"])
         term.pump(1.5)
         term.keys("\x1b", 0.4)
         term.keys("\x1b", 1)
@@ -68,7 +70,8 @@ def main():
         display, work = Display(), pathlib.Path(tempfile.mkdtemp(prefix="ntl-terminals-"))
         print(f"{app}: {version(app)}, DISPLAY {display.name}, phím qua XTEST", flush=True)
         try:
-            run(app, display, work)
+            for mode in ("auto", "think"):
+                run(app, display, work / mode, mode)
         finally:
             display.close()
             shutil.rmtree(work, ignore_errors=True)

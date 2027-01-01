@@ -16,6 +16,8 @@ suite cargo --cargo -- cargo test --workspace --locked
 cargo build --release --locked
 cargo build --locked
 suite reports -- python3 scripts/cases.py self-test
+suite reports -- python3 scripts/user_install_test.py
+suite reports -- python3 scripts/pdf_grade_test.py
 for check in check_report check_report_v4 check_report_v51 check_report_v52 check_report_v6 check_secrets live_test_test; do
   suite reports -- python3 "scripts/$check.py"
 done
@@ -37,8 +39,8 @@ while read -r name args; do
   # shellcheck disable=SC2086
   gui "$name" $args & running=$((running + 1))
 done <<'LIST'
-web_auto scripts/web_test.py target/release/ntl auto
-web_think scripts/web_test.py target/release/ntl think
+web_auto scripts/web_test.py target/debug/ntl auto
+web_think scripts/web_test.py target/debug/ntl think
 tunnel scripts/tunnel_test.py target/release/ntl
 opencode scripts/opencode_test.py target/release/ntl
 browser scripts/browser_test.py target/debug/ntl

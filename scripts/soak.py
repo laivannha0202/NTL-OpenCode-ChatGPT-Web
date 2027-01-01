@@ -103,7 +103,8 @@ class Session(threading.Thread):
             if not message:
                 time.sleep(0.2 if got["structuredContent"].get("busy") else 0.05)
                 continue
-            nonce, turn_token = re.search(r"ma-([0-9a-f]{16})", message)[1], re.search(r"turn_token (\S+)", message)[1]
+            # Previous replies in context also contain a nonce. Only the actual question starts with this literal.
+            nonce, turn_token = re.search(r"Trả lời ma-([0-9a-f]{16})", message)[1], re.search(r"turn_token (\S+)", message)[1]
             self.got[nonce] += 1
             self.soak.server.call("relay_sent", card=self.card, turn_id=got["structuredContent"]["turn_id"], outcome="accepted")
             self.sent.set()
@@ -197,7 +198,7 @@ class Soak:
         foreign = [m for m in re.findall(r"tra-loi-([0-9a-f]{16})", shown) if m != nonce]
         with self.lock:
             hit = fault or ("sự cố chung" if any(a - seconds <= time.time() - seconds <= b or a <= time.time() - seconds <= b or time.time() - seconds <= a <= time.time() for a, b in self.disturbed) else None)
-            self.rows.append({"session": session.name, "nonce": nonce, "answers": own, "foreign": len(foreign), "messages": max(session.got[nonce], before), "s": round(seconds, 2), "fault": hit})
+            self.rows.append({"session": session.name, "nonce": nonce, "answers": own, "foreign": len(foreign), "messages": session.got[nonce], "prior_messages": before, "s": round(seconds, 2), "fault": hit})
             if own != 1 or foreign or self.rows[-1]["messages"] != 1:
                 print("LỆCH", self.rows[-1], shown[-300:].replace("\n", " | "), flush=True)
 
@@ -260,9 +261,10 @@ def main():
     soak.closed.set()
     calm = sorted(r["s"] for r in soak.rows if not r["fault"])
     at = lambda q: calm[min(len(calm) - 1, int(len(calm) * q))] if calm else None
-    bad = [r for r in soak.rows if r["answers"] != 1 or r["foreign"] or r["messages"] != 1]
+    bad = [r for r in soak.rows if r["answers"] != 1 or r["foreign"] or r["messages"] != 1 or r["prior_messages"] != 1]
+    unique = len({r["nonce"] for r in soak.rows})
     result = {"evidence": "MOCK", "binary_sha256": hashlib.sha256(pathlib.Path(soak.ntl).read_bytes()).hexdigest(), "minutes": round((time.time() - began) / 60, 1), "sessions": args.sessions, "projects": args.projects,
-              "turns": len(soak.rows), "lost": sum(r["answers"] == 0 for r in soak.rows), "doubled": sum(r["messages"] > 1 or r["answers"] > 1 for r in soak.rows), "foreign": sum(r["foreign"] for r in soak.rows), "bad": bad,
+              "turns": len(soak.rows), "unique_ids": unique, "lost": sum(r["answers"] == 0 or not r["messages"] or not r["prior_messages"] for r in soak.rows), "doubled": sum(r["messages"] > 1 or r["answers"] > 1 or r["prior_messages"] > 1 for r in soak.rows), "foreign": sum(r["foreign"] for r in soak.rows), "bad": bad,
               "faults": dict(soak.faults) | dict(collections.Counter(r["fault"] for r in soak.rows if r["fault"] and r["fault"] not in ("ghép", "sự cố chung"))),
               "calm_turns": len(calm), "p50_s": at(0.5), "p95_s": at(0.95), "server_first": first, "server_last": usage[-1] if usage else first, "rss_max_mib": max([u["rss_mib"] for u in usage] or [0])}
     print(json.dumps(result, ensure_ascii=False, indent=1))
@@ -270,7 +272,7 @@ def main():
         args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     soak.server.p.kill()
     shutil.rmtree(soak.work, ignore_errors=True)
-    raise SystemExit(bool(bad))
+    raise SystemExit(bool(bad) or unique != len(soak.rows) or any(session.is_alive() for session in soak.sessions))
 
 
 if __name__ == "__main__":

@@ -76,12 +76,14 @@ def recovers():
     fake.write_text(f"""#!/bin/sh
 case "$1 $2" in
 "--version ") echo "opencode v2.7.0" ;;
-"models --standalone") echo ntl-web/auto ;;
+"models --standalone") echo ntl-web/auto; echo ntl-web/think ;;
 "session list") printf '[{{"id":"ses_a","title":"cũ","directory":"{repo}"}},{{"id":"ses_moi","title":"mới","directory":"{repo}"}}]' ;;
 *) sleep "$(cat {WORK}/open_s)" ;;
 esac
 """)
     fake.chmod(0o755)
+    from opencode_fixture import seed_compat
+    seed_compat(fake, state.parent)
     env = {**ENV, "PATH": f"{fake.parent}:/usr/bin:/bin"}
     run = lambda *a: subprocess.run([NTL, "--json", *a], env=env, cwd=repo, capture_output=True, text=True, timeout=120)
     project = json.loads(run("init").stdout)
@@ -147,7 +149,7 @@ esac
     # Repo mới ở Auto khi trình duyệt đã đóng: một đoạn chat Auto đã lưu là đủ để chở, không khôi phục mọi cửa sổ cũ.
     card(500)
     kept = json.loads((state / "relay" / link / "link.json").read_text())
-    kept["card"]["begins_chats"] = True
+    kept["card"].update(begins_chats=True, subject="fixture-owner")
     (state / "relay" / link / "link.json").write_text(json.dumps(kept))
     waits("c" * 16, "auto", "ses_moi")
     ntl("browser", "close")

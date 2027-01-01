@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3 (V6.2.1, chưa phát hành)
+
+- `ntl go` kiểm OpenCode trên loopback trước khi mở. Dùng `ntl opencode-check` để chẩn đoán riêng và `ntl update status` để kiểm nguồn bộ NTL.
+- Tách ghép thẻ khỏi yêu cầu, không gửi Think thiếu xác minh từng tin. Không còn hiện số ngày từ năm 1970 khi chưa thấy thẻ.
+- Phân biệt đã trả ảnh trang, vùng cắt và lớp chữ PDF. Ghi nhận lượt, tránh giao lại công việc khi mất kết nối. Kiểm cả chỉ mục và bản vá trước khi đưa vào cây chính.
+
 ## 0.6.2 (chưa phát hành)
 
 Nâng từ 0.6.x: đóng OpenCode, `ntl tunnel start` bằng bản mới. Không cần Refresh tools.

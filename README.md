@@ -2,17 +2,17 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## What V6.2 does
+## V6.2.1 preview
 
 Type one request in OpenCode. Your own ChatGPT Web Free reads the repository, plans, edits in a separate worktree and runs the tests in a sandbox; the answer and the evidence appear right there. Quick start (Vietnamese): [docs/v6-2-quickstart.vi.md](docs/v6-2-quickstart.vi.md).
 
-New in V6.2: **GPT Web Free Auto** and **GPT Web Free Think** are both in `/models`, and you switch between them without leaving OpenCode. Each mode has its own chat, worktree and patch. In a new repository Think still needs you once, to turn Think on and press send, because ChatGPT lets no app do that.
+`ntl go` offers **GPT Web Free Auto** and **GPT Web Free Think** separately. Auto requests the web default, without claiming backend identity. Think stays local (`WAITING_FOR_THINK`): pairing a chat does not select Think for the next message. The native shared `opencode` server is **not protected**; no native model provider is installed.
 
 What has run against the real ChatGPT Free, case by case, and what has not: [docs/v6-2-matrix.md](docs/v6-2-matrix.md) (Vietnamese).
 
 There are no GitHub Actions. Checks and packaging run on your own machine: [docs/v6-2-local-checks.md](docs/v6-2-local-checks.md) (Vietnamese).
 
-It needs an account that shows **Add custom MCP server** and **Tunnel** at chatgpt.com/plugins. `ntl` does not read the ChatGPT page, cannot pick a mode for you and does not stream. A mode is offered in `/models` only after you confirmed that you saw it run, for 7 days.
+It needs an account that shows **Add custom MCP server** and **Tunnel** at chatgpt.com/plugins. The seven-day local confirmation is historical, not proof of a future message's mode.
 
 Tested on CaramOS 1.7 (Ubuntu 24.04 base, x86_64, XFCE X11), OpenCode 2.7.0, Brave 159, bubblewrap 0.9.0.
 
@@ -35,7 +35,7 @@ cd project
 ntl go                               # or: ntl go auto, ntl go think
 ```
 
-A new repository uses the same command: `ntl` shows what would be shared, proposes tests from the manifest and asks. After that one answer ChatGPT edits and tests in a separate worktree without asking again. Each project and mode is paired once; in Auto an open NTL chat does that for you.
+For a new repository `ntl` asks before sharing. An identified card can request a new chat with an invitation only. Otherwise follow the pairing instructions in the TUI. Host consent is separate.
 
 - A lost card comes back by itself: `ntl` reopens the chat you saved with `/ntl-chat`.
 - `/ntl-take` puts a tested patch into your own tree, exactly the diff you saw, without committing.

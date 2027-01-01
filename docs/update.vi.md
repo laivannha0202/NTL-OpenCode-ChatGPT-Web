@@ -1,11 +1,13 @@
 # Cập nhật và quay lại
 
-Chưa có dịch vụ phát hành chính thức. `ntl update` chỉ nhận gói có sẵn trên máy và không dùng mạng.
+## Bộ NTL
+
+`ntl update status` cho biết bản đang chạy, bản active, nguồn, lần kiểm và lần áp dụng. `NO_TRUSTED_FEED` nghĩa là không tự cài. Không có nguồn Internet mặc định. Chỉ dùng `--unsigned` cho bản đầu tự build, đã đối chiếu SHA và nghiệm thu tại máy, không dùng cho tệp tải về.
 
 ```sh
-ntl update check ntl-0.6.2-linux-x86_64.tar.gz
-ntl update stage ntl-0.6.2-linux-x86_64.tar.gz --unsigned
-ntl update activate 0.6.2 --yes
+ntl update check ntl-0.6.3-linux-x86_64.tar.gz
+ntl update stage ntl-0.6.3-linux-x86_64.tar.gz --unsigned
+ntl update activate 0.6.3 --yes
 ntl update list
 ntl update rollback --yes
 ```
@@ -15,7 +17,24 @@ ntl update rollback --yes
 - `rollback` quay về bản trước, dữ liệu còn nguyên.
 - `SHA256SUMS` nằm cùng chỗ với gói chỉ cho biết gói không hỏng, không cho biết ai làm ra nó. Có khóa của người ký thì `ntl update trust khóa.pub` rồi bỏ `--unsigned`.
 
-Sau khi đổi bản: đóng OpenCode, chạy `ntl tunnel start` bằng bản mới. Giữa các bản 0.6 không cần **Refresh tools**. Đổi giữa 0.5.x và 0.6 thì cần. 0.5.2 đọc được phiên do 0.6 ghi, nhưng chỉ biết thẻ mới nhất của mỗi đoạn chat.
+Từ thư mục gói đã kích hoạt, dùng `scripts/user-install.py install` để tạo `ntl`, `ntl-oc` và **OpenCode NTL** trong menu XFCE. Lối này không chiếm tên `opencode`. Gỡ launcher và hoàn tác riêng khóa update nếu còn thuộc NTL: `~/.local/share/ntl-versions/user-install.py remove`. Bản sao cấu hình nằm trong `${XDG_STATE_HOME:-~/.local/state}/ntl-launcher`.
+
+Chủ dự án ký ngoài máy khách: `bash scripts/ntl-release-feed.sh THƯ_MỤC_RIÊNG GÓI.tar.gz BINARY_ĐÃ_KIỂM KHÓA_KÝ`. Chỉ chuyển thư mục phát hành tới máy khách. Đối chiếu khóa công khai Ed25519 qua kênh độc lập trước khi đăng ký. Không dùng khóa trong gói.
+
+```sh
+ntl update trust /đường/dẫn/nhà-phát-hành.pub
+ntl update feed /đường/dẫn/nguồn-stable
+ntl update check
+ntl update auto on
+bash scripts/ntl-update-timer.sh enable
+ntl update status
+```
+
+Nếu không có systemd người dùng, kiểm khi mở `ntl go` lúc đến hạn. `ntl update apply` là cài tay. Tắt: `ntl update auto off`, `bash scripts/ntl-update-timer.sh disable` nếu đã tạo timer. Ghim: `ntl update pin`; bỏ ghim: `ntl update pin --clear`. `DEFERRED_BUSY`: đợi tất cả phiên và giao dịch xong. Không dừng tunnel đang phục vụ người khác. `ntl update rollback --yes` chỉ đổi bộ NTL, cần có bản trước. Khi thay bộ, đợi tunnel cũ ngừng rồi mở lại bằng bản mới; nếu ChatGPT yêu cầu thì chọn Refresh tools.
+
+## OpenCode
+
+`ntl opencode-check` kiểm bản standalone bằng dữ liệu mồi. `RESTART_PENDING`: đợi phiên cũ kết thúc rồi mở lại. `INCOMPATIBLE`: không ép mở. Chỉ dùng bản dự phòng riêng khi đúng dữ liệu. Cấu hình `scripts/user-install.py enable-opencode-update` chỉ dành cho bản tự cài được xác minh; khôi phục bằng `scripts/user-install.py restore-opencode-update`. Trình cập nhật chính chủ có thể đổi bản trên đĩa trước khi NTL kiểm. Không thay Brave hay tunnel-client.
 
 Về 0.6.1: làm như dưới đây với binary 0.6.1. Nó đọc được phiên và task do 0.6.2 ghi, nhưng lại dùng chung một task cho Auto và Think của cùng phiên. Gửi hoặc bỏ tệp trong khay trước khi đổi.
 
