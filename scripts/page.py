@@ -6,13 +6,25 @@ def launch(browser, profile, env):
     """Trả (tiến trình, địa chỉ của tab đầu). Trang không gọi được tên miền nào."""
     process = subprocess.Popen([browser, "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0", "--no-first-run", "--disable-gpu", "--disable-background-networking",
                                 "--no-default-browser-check", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    active, end = profile / "DevToolsActivePort", time.time() + 30
-    while not (active.exists() and active.read_text().count("\n")):
-        assert time.time() < end and process.poll() is None, "trình duyệt không mở cổng điều khiển"
-        time.sleep(0.05)
-    port = active.read_text().split()[0]
-    targets = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10))
-    return process, next(t for t in targets if t["type"] == "page")["webSocketDebuggerUrl"]
+    # Chromium advertises the debugging port before registering the first page.
+    active, end = profile / "DevToolsActivePort", time.monotonic() + 30
+    ready = False
+    try:
+        while process.poll() is None and time.monotonic() < end:
+            if active.exists() and (info := active.read_text()).count("\n"):
+                port = int(info.splitlines()[0])
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as response:
+                    targets = json.load(response)
+                for target in targets:
+                    if target["type"] == "page" and target.get("webSocketDebuggerUrl"):
+                        ready = True
+                        return process, target["webSocketDebuggerUrl"]
+            time.sleep(0.05)
+        raise RuntimeError("Trình duyệt mồi không mở được thẻ kiểm tra")
+    finally:
+        if not ready and process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
 
 
 class Tab:
