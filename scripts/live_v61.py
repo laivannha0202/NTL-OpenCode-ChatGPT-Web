@@ -1,30 +1,11 @@
 #!/usr/bin/env python3
-"""Nghiệm thu thật V6.1 với ChatGPT Free, chỉ trên repo mồi do script tạo. Lái OpenCode thật qua ntl go, không đọc trang ChatGPT.
+"""Fixture và bộ chấm V6.1 dùng lại; chạy CLI nghiệm thu hiện hành qua live_v622.py."""
+if __name__ == "__main__":
+    from live_v622 import main
+    raise SystemExit(main())
 
-  live_v61.py --ntl /đường/dẫn/tuyệt/đối/ntl [--manifest ung-vien.json] --mode auto|think CA [CA…]
-
-  new        A   repo chưa từng ghép: đọc chuỗi ngẫu nhiên, hỏi tiếp, sửa mã. L0-A, L1, L2, L3, L4-nho
-  new-closed A   như trên khi Brave của NTL đã đóng, chỉ một câu. L0-A-dong
-  alive      B   phiên đã ghép, thẻ đang sống: một câu tính. L0-B, L2-B
-  closed     C   phiên đã ghép, Brave đã đóng: một câu tính. L0-C, R2
-  hidden         P0-03: thu nhỏ mọi cửa sổ NTL, để yên 11 phút, rồi một câu tính. NEN-THU-NHO
-  code           L4: một yêu cầu, nhiều tệp, bài chấm độc lập ngoài repo
-  clip           L10-clip: bitmap PNG trong clipboard X11 riêng, Ctrl+V trong TUI
-  tray           L10-khay: một ảnh dán thẳng và một ảnh qua /ntl-paste, kiểm đúng thứ tự
-  images, pdf    L10-anh, L10-pdf: thả hai tệp ảnh, một PDF chỉ có hình
-  ui             R1: ảnh chụp giao diện vỡ, sửa, đo lại ở 390 và 1366 px
-  two            L6, L11: hai phiên cùng repo sửa cùng tệp, rồi hủy một phiên
-  models         L5: đổi chế độ trong /models của một phiên đang mở
-  status         kết quả đã có của đúng binary này
-  --dry-run      kiểm điều kiện, không gửi gì
-
-Không có --manifest thì mọi kết quả mang nhãn development, không dùng để nghiệm thu. Mỗi yêu cầu tốn một tin nhắn Free và không ca nào tự gửi
-lại. Ca đã PASS với đúng binary này được bỏ qua, thêm --again để chạy lại. Kết quả: ~/.local/state/ntl/live61/results.json, không có câu trả lời,
-mã ghép hay liên kết đoạn chat.
-"""
-import argparse, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, tempfile, time
 import live_v6 as v6
-from candidate import check, sha
 from live_v6 import Stop, flat
 
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "ntl/live61"
@@ -307,51 +288,3 @@ def pictures(live, results, case):
             results.add(case, not missing, "; ".join(missing), shown_in_input=attached, path={"L10-clip": "Ctrl+V bitmap", "L10-khay": "Ctrl+V bitmap + /ntl-paste", "L10-pdf": "thả tệp PDF", "L10-anh": "thả tệp ảnh"}[case], **seen)
         finally:
             tui.close()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mode", choices=["auto", "think"], default="auto")
-    parser.add_argument("--ntl", required=True, help="đường dẫn tuyệt đối của binary cần thử")
-    parser.add_argument("--manifest", type=pathlib.Path)
-    parser.add_argument("--again", action="store_true")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("cases", nargs="+", choices=["new", "new-closed", "alive", "closed", "hidden", "code", "clip", "tray", "images", "pdf", "ui", "two", "models", "status"])
-    args = parser.parse_args()
-    if not os.path.isabs(args.ntl):
-        parser.error("--ntl phải là đường dẫn tuyệt đối")
-    manifest = json.loads(args.manifest.read_text()) if args.manifest else None
-    if manifest and (why := check(args.ntl, manifest)):
-        raise SystemExit(f"FAIL {why}")
-    ids = {"new": "L4-nho", "new-closed": "L0-A-dong", "alive": "L0-B", "closed": "L0-C", "hidden": "NEN-THU-NHO", "code": "L4", "clip": "L10-clip", "tray": "L10-khay", "images": "L10-anh", "pdf": "L10-pdf", "ui": "L10-ui", "two": "L6", "models": "L5"}
-    # Tunnel phải dẫn tới đúng binary này trước khi ca đầu tiên gửi đi.
-    tunnel = ntl(args.ntl, "tunnel", "status" if args.dry_run else "start")
-    ready = {"tunnel sẵn sàng": tunnel.get("ready"), "tunnel dẫn tới đúng bản này": tunnel.get("other_build") is False and served(args.ntl) == [sha(args.ntl)], "đã xác nhận gói Free": ntl(args.ntl, "browser", "status")["account"] == "free"}
-    for name, good in ready.items():
-        print("PASS" if good else "CHƯA", name)
-    if args.dry_run or not all(ready.values()):
-        raise SystemExit(0 if all(ready.values()) else 6)
-    for case in args.cases:
-        vt = pathlib.Path("/sys/class/tty/tty0/active").read_text().strip()
-        if os.environ.get("XDG_VTNR") and vt != f"tty{os.environ['XDG_VTNR']}" and case != "status":
-            # Không ghi FAIL cho một ca chưa hề bắt đầu.
-            raise SystemExit("DỪNG: màn hình đang khóa, trình duyệt không chạy được. Mở khóa rồi chạy lại")
-        live = v6.Live(args.ntl, args.mode)
-        results = Results(live, manifest)
-        if case == "status":
-            for r in results.all:
-                print(r["result"], r["case"], r["mode"], r["stage"], "bản này" if r["binary_sha256"] == live.sha else "bản khác", r["why"])
-            continue
-        if results.done(ids[case]) and not args.again:
-            print("BỎ QUA", ids[case], args.mode, "đã PASS với đúng binary này")
-            continue
-        v6.Tui = Tui
-        try:
-            {"new": new, "new-closed": lambda *a: new(*a, closed=True), "alive": lambda *a: small(*a, ["L0-B", "L2-B"]), "closed": lambda *a: small(*a, ["L0-C", "R2"], closed=True), "hidden": hidden, "code": code, "ui": ui, "two": v6.two, "models": v6.models,
-             "clip": lambda *a: pictures(*a, "L10-clip"), "tray": lambda *a: pictures(*a, "L10-khay"), "images": lambda *a: pictures(*a, "L10-anh"), "pdf": lambda *a: pictures(*a, "L10-pdf")}[case](live, results)
-        except Stop as why:
-            results.add(ids[case], False, f"DỪNG: {why}")
-
-
-if __name__ == "__main__":
-    main()

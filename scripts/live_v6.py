@@ -1,21 +1,10 @@
 #!/usr/bin/env python3
-"""Nghiệm thu thật V6 với ChatGPT Free của bạn, chỉ trên repo mồi do script này tạo. Lái OpenCode thật qua ntl go, không đọc trang ChatGPT.
+"""Fixture và bộ chấm V6 dùng lại; chạy CLI nghiệm thu hiện hành qua live_v622.py."""
+if __name__ == "__main__":
+    from live_v622 import main
+    raise SystemExit(main())
 
-  live_v6.py --ntl NTL --mode auto|think code     L4: một yêu cầu, sửa nhiều tệp, test đỏ rồi xanh, bài thử độc lập
-  live_v6.py --ntl NTL --mode auto|think ask      L2, L3: một câu ngắn rồi một câu hỏi tiếp
-  live_v6.py --ntl NTL --mode auto|think image    L10: hai ảnh sinh ngẫu nhiên và một PDF, đáp án không nằm trong repo hay yêu cầu
-  live_v6.py --ntl NTL --mode auto|think pdf      L10: PDF một trang chỉ có hình, không trích được chữ nào
-  live_v6.py --ntl NTL --mode auto two            L6, L11: hai phiên cùng repo sửa cùng tệp, rồi hủy một phiên trong khi phiên kia chạy
-  live_v6.py --ntl NTL --mode auto|think models  L5: mở cả hai chế độ, chọn trong /models. Chế độ kia chưa ghép thì không được rơi vào đoạn chat này
-  live_v6.py --ntl NTL --mode auto|think ui      L10: gửi ảnh chụp một trang vỡ bố cục ở 390 và 1366 px, sửa, rồi đo lại bằng trình duyệt sạch
-  live_v6.py --ntl NTL --mode auto|think rust    L12: sửa một lỗi cài sẵn trong bản sao mã ntl do ntl improve workspace tạo ở live6/ban-sao-ntl
-  live_v6.py --ntl NTL --mode auto|think read    L1: ping với nonce, rồi đọc một tệp có nội dung ngẫu nhiên vừa commit trong repo riêng
-  live_v6.py --ntl NTL status                     các ca đã có kết quả với đúng binary này
-
-Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Ca đã PASS với cùng binary thì được bỏ qua, thêm --again để chạy lại.
-Kết quả: ~/.local/state/ntl/live6/results.json, không có câu trả lời, mã ghép hay liên kết đoạn chat.
-"""
-import argparse, base64, concurrent.futures, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
+import base64, concurrent.futures, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, tempfile, time
 from page import Tab, close_fixture, launch
 from terminal import Terminal
 
@@ -355,6 +344,8 @@ def measure(folder, sizes, shots):
         process, address = launch(browser, pathlib.Path(tmp, "p"), {"PATH": "/usr/bin:/bin", "HOME": tmp, "LANG": "C.UTF-8"})
         try:
             tab, found = Tab(address), []
+            tab.send("Network.enable")
+            tab.send("Network.setBlockedURLs", urls=["http://*", "https://*", "ws://*", "wss://*"])
             for width, shot in zip(sizes, shots):
                 tab.send("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=width < 600)
                 tab.send("Page.navigate", url=(pathlib.Path(folder) / "index.html").as_uri() + f"?width={width}")
@@ -565,34 +556,3 @@ def two(live, results):
     finally:
         first.close()
         second.close()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mode", choices=["auto", "think"], default="auto")
-    parser.add_argument("--ntl", default=shutil.which("ntl"), help="binary ntl cần thử")
-    parser.add_argument("--again", action="store_true")
-    parser.add_argument("command", choices=["code", "ask", "image", "pdf", "two", "models", "ui", "rust", "read", "status"])
-    args = parser.parse_args()
-    if not args.ntl:
-        parser.error("không thấy ntl trong PATH, dùng --ntl")
-    kits = {"ui": ("trang", PAGE, "", PAGE_ASK), "rust": ("ban-sao-ntl", {}, "", RUST_ASK)}
-    live = Live(args.ntl, args.mode, kits.get(args.command))
-    results = Results(live)
-    if args.command == "status":
-        for row in results.all:
-            print(row["result"], row["case"], row["mode"], row["version"], "bản này" if row["binary_sha256"] == live.sha else "bản khác", row["why"])
-        return
-    case = {"code": "L4", "ask": "L3", "image": "L10-anh", "pdf": "L10-pdf", "two": "L6", "models": "L5", "ui": "L10-ui", "rust": "L12-rust", "read": "L1"}[args.command]
-    if results.done(case) and not args.again:
-        print("BỎ QUA", case, args.mode, "đã PASS với đúng binary này")
-        return
-    try:
-        {"code": code, "ask": ask, "image": image, "pdf": lambda *a: image(*a, pdf=True), "two": two, "models": models, "ui": ui, "rust": rust, "read": read}[args.command](live, results)
-    except Stop as why:
-        results.add(case, False, f"DỪNG: {why}")
-        raise SystemExit(6)
-
-
-if __name__ == "__main__":
-    main()

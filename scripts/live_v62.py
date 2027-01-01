@@ -1,30 +1,14 @@
 #!/usr/bin/env python3
-"""Nghiệm thu thật V6.2 với ChatGPT Free, chỉ trên repo mồi do script tạo. Lái OpenCode thật qua ntl go, không đọc trang ChatGPT.
+"""Các ca tham chiếu V6.2; chạy CLI nghiệm thu hiện hành qua live_v622.py."""
+if __name__ == "__main__":
+    from live_v622 import main
+    raise SystemExit(main())
 
-  live_v62.py --ntl /đường/dẫn/tuyệt/đối/ntl [--manifest ung-vien.json] [--mode auto|think] CA [CA…]
-
-  modes        L5-positive: Auto → Think → Auto trong một TUI của ntl go, một phiên. Mỗi câu đọc một tệp ngẫu nhiên khác nhau
-  new          L0-A, L1, L2, L3, L4-nho: repo mới. Chỉ Auto
-  ask          L1, L2, L3 trong phiên đã ghép
-  alive        L0-B    closed    L0-C, R2: Brave của NTL đã đóng
-  overlap      L11-overlap, L4 cho cả hai chế độ: hai repo, hai cửa sổ, hai lượt thật chồng nhau
-  two          L11-conflict, L6: hai phiên cùng repo sửa cùng tệp, rồi hủy một phiên
-  ui           R1: ảnh chụp giao diện vỡ, sửa, test, đo lại ở 390 và 1366 px
-  images pdf tray      L10: hai ảnh theo thứ tự, PDF chỉ có hình, dán thẳng cộng khay
-  xfce vscode  L10: Ctrl+V một bitmap trong cửa sổ terminal thật
-  cut          R3: đóng OpenCode khi ChatGPT đang làm, mở lại, đọc đúng câu trả lời đã lưu, không gửi lại
-  tunnel       L9: giết tunnel-client rồi hỏi. ntl phải tự nối lại và gửi một lần
-  hidden       L8: thu nhỏ mọi cửa sổ NTL 11 phút rồi hỏi ở cả hai chế độ
-  status       kết quả đã có     --dry-run   chỉ kiểm điều kiện, không gửi gì
-
-Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Một ca được bỏ qua chỉ khi đã PASS với đúng ứng viên, đúng bài thử này và đúng
-chế độ. Không có --manifest thì mọi kết quả là DEV. Kết quả: ~/.local/state/ntl/live62/results.json, không có câu trả lời, mã ghép hay liên kết.
-"""
-import argparse, fcntl, hashlib, json, os, pathlib, secrets, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, pathlib, secrets, subprocess, tempfile, threading, time
 import live_v6 as v6
 import live_v61 as v61
 import terminal as terminal_module
-from candidate import check, parts, sha
+from candidate import parts
 from live_v6 import Stop, flat
 
 PROTOCOL = 1
@@ -359,56 +343,3 @@ CASES = {"modes": ("L5-positive", modes), "new": ("L4-nho", v61.new), "ask": ("L
          "overlap": ("L11-overlap", overlap), "two": ("L6", two), "ui": ("L10-ui", ui), "cut": ("R3", cut), "tunnel": ("L9-tunnel", lost_tunnel), "images": ("L10-anh", lambda *a: pictures(*a, "L10-anh")), "pdf": ("L10-pdf", lambda *a: pictures(*a, "L10-pdf")),
          "tray": ("L10-khay", lambda *a: pictures(*a, "L10-khay")), "xfce": ("L10-xfce", lambda *a: window(*a, "xfce")), "vscode": ("L10-vscode", lambda *a: window(*a, "vscode")), "hidden": ("NEN-THU-NHO", hidden)}
 BOTH = {"modes", "overlap"}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mode", choices=ANY, default="auto")
-    parser.add_argument("--ntl", required=True, help="đường dẫn tuyệt đối của binary cần thử")
-    parser.add_argument("--manifest", type=pathlib.Path)
-    parser.add_argument("--again", action="store_true")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("cases", nargs="+", choices=[*CASES, "status"])
-    args = parser.parse_args()
-    if not os.path.isabs(args.ntl):
-        parser.error("--ntl phải là đường dẫn tuyệt đối")
-    manifest = json.loads(args.manifest.read_text()) if args.manifest else None
-    if manifest and (why := check(args.ntl, manifest)):
-        raise SystemExit(f"FAIL {why}")
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if args.cases == ["status"]:
-        for r in json.loads((STATE / "results.json").read_text()) if (STATE / "results.json").exists() else []:
-            print(r["result"], r["case"], r["mode"], r["stage"], "bản này" if r["binary_sha256"] == sha(args.ntl) else "bản khác", r["why"][:200])
-        return
-    # Hai lần chạy cùng lúc dùng chung repo mồi, phiên và sổ kết quả.
-    alone = open(STATE / "lock", "w")
-    try:
-        fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise SystemExit("DỪNG: một lần chạy khác đang dùng các repo mồi")
-    tunnel = v61.ntl(args.ntl, "tunnel", "status" if args.dry_run else "start")
-    offered = {m["mode"]: m["in_models"] for m in v61.ntl(args.ntl, "modes")["modes"]}
-    ready = {"tunnel sẵn sàng": tunnel.get("ready"), "tunnel dẫn tới đúng bản này": tunnel.get("other_build") is False and v61.served(args.ntl) == [sha(args.ntl)],
-             "đã xác nhận gói Free": v61.ntl(args.ntl, "browser", "status")["account"] == "free", "cả hai chế độ còn hạn xác nhận": all(offered.values())}
-    for name, good in ready.items():
-        print("PASS" if good else "CHƯA", name)
-    if args.dry_run or not all(ready.values()):
-        raise SystemExit(0 if all(ready.values()) else 6)
-    v6.Tui = v61.Tui = Tui
-    for case in args.cases:
-        vt = pathlib.Path("/sys/class/tty/tty0/active").read_text().strip()
-        if os.environ.get("XDG_VTNR") and vt != f"tty{os.environ['XDG_VTNR']}":
-            raise SystemExit("DỪNG: màn hình đang khóa, trình duyệt không chạy được. Mở khóa rồi chạy lại")
-        live = v6.Live(args.ntl, args.mode)
-        results, (name, run) = Results(live, manifest), CASES[case]
-        if results.done(name, "auto+think" if case in BOTH else None) and not args.again:
-            print("BỎ QUA", name, args.mode, "đã PASS với đúng ứng viên và bài thử này")
-            continue
-        try:
-            run(live, results)
-        except Stop as why:
-            results.add(name, False, f"DỪNG: {why}"[:600], mode="auto+think" if case in BOTH else None)
-
-
-if __name__ == "__main__":
-    main()

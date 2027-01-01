@@ -16,17 +16,22 @@ PARTS = {
     "plugin": ["plugin/ntl-web/tui.tsx", "plugin/ntl-web/server.ts"],
     "card": ["src/relay.html"],
     "dashboard": ["src/dashboard/index.html", "src/dashboard/app.js", "src/dashboard/style.css"],
-    "live_tests": ["scripts/live_v62.py", "scripts/live_v61.py", "scripts/live_v6.py", "scripts/terminal.py", "scripts/gui_terminal.py", "scripts/page.py", "scripts/cases.py", "scripts/candidate.py"],
+    "live_tests": ["scripts/live_v622.py", "scripts/live_budget.py", "scripts/live_preflight.py",
+                   "scripts/live_v62.py", "scripts/live_v61.py", "scripts/live_v6.py", "scripts/terminal.py", "scripts/gui_terminal.py",
+                   "scripts/page.py", "scripts/cases.py", "scripts/candidate.py", "scripts/pdf_grade.py", "scripts/pdf_fixtures.py", "scripts/report_v622.py",
+                   "ban-giao-v6-2-1/pdf-plan.json", "tests/fixtures/pdf-v621/locked.pdf"],
     "local_tests": ["scripts/verify.sh", "scripts/ci-local.sh", "scripts/web_test.py", "scripts/opencode_test.py", "scripts/browser_test.py", "scripts/dashboard_test.py", "scripts/tunnel_test.py", "scripts/terminals_test.py",
                     "scripts/build-release.sh", "scripts/package-linux.sh", "scripts/package_test.sh", "scripts/soak.py", "scripts/bench.py",
                     "scripts/pdf_grade.py", "scripts/pdf_grade_test.py", "scripts/pdf_fixtures.py", "scripts/user-install.py", "scripts/ui_fixture_test.py",
-                    "scripts/user_install_test.py", "scripts/device_watch.py", "scripts/ntl-release-feed.sh", "scripts/ntl-update-timer.sh"],
+                    "scripts/user_install_test.py", "scripts/device_watch.py", "scripts/ntl-release-feed.sh", "scripts/ntl-update-timer.sh",
+                    "scripts/live_v622_test.py", "scripts/report_v622.py", "scripts/daily_test.py", "scripts/install-bundle.py"],
     "locks": ["Cargo.lock", "plugin/bun.lock"],
 }
 
 
 def sha(path):
-    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    with pathlib.Path(path).open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def out(*argv):
@@ -73,9 +78,11 @@ def check(binary, manifest, names=("live_tests",), root=ROOT):
     try:
         if sha(binary) != manifest["binary_sha256"]:
             return "SHA256 của binary khác manifest"
-        if not manifest["source_clean"]:
+        if manifest["source_clean"] is not True:
             return "ứng viên được build từ cây chưa sạch"
         known = manifest["parts_sha256"]
+        if not isinstance(known, dict):
+            return "manifest thiếu mã băm từng phần"
     except (KeyError, TypeError, OSError) as e:
         return f"manifest thiếu hoặc hỏng: {e!r}"
     now = parts(root, names)
