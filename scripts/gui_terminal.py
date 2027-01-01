@@ -3,7 +3,7 @@
 Phím đi qua XTEST tới cửa sổ, nên chính ứng dụng terminal quyết định Ctrl+V nghĩa là gì. Màn hình đọc từ bản ghi của `script`, chạy giữa
 terminal và OpenCode. Clipboard, cấu hình terminal và cấu hình VS Code của người dùng không bị đọc hay ghi.
 """
-import ctypes, json, os, pathlib, random, re, shlex, shutil, signal, subprocess, tempfile, time
+import ctypes, json, os, pathlib, re, shlex, shutil, signal, subprocess, tempfile, time
 import terminal
 
 KEYS = {"\r": "Return", "\x1b": "Escape", " ": "space", "-": "minus", "/": "slash", ".": "period", ",": "comma"}
@@ -17,12 +17,22 @@ def version(app):
 
 class Display:
     def __init__(self, size="1280x860"):
-        self.name = f":{random.randrange(70, 99)}"
-        self.server = subprocess.Popen(["Xephyr", self.name, "-screen", size, "-title", "ntl-terminal-thu"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        end = time.time() + 10
-        while not pathlib.Path(f"/tmp/.X11-unix/X{self.name[1:]}").exists() and time.time() < end:
-            time.sleep(0.1)
-        time.sleep(0.5)
+        # Ask X for an unused display. Never attach the test keyboard or clipboard to
+        # an existing server if another session concurrently claims a display number.
+        import select
+        reader, writer = os.pipe()
+        try:
+            self.server = subprocess.Popen(["Xephyr", "-displayfd", str(writer), "-screen", size, "-title", "ntl-terminal-thu"],
+                                           pass_fds=(writer,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            os.close(writer)
+        with os.fdopen(reader, "rb") as pipe:
+            number = pipe.readline(20).strip() if select.select([pipe], [], [], 10)[0] else b""
+        if not number.isdigit() or self.server.poll() is not None:
+            self.server.terminate()
+            self.server.wait()
+            raise RuntimeError("không cấp được display Xephyr riêng")
+        self.name = ":" + number.decode("ascii")
         self.x, self.test, self.owner = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6"), None
         self.x.XOpenDisplay.restype = ctypes.c_void_p
         self.x.XDefaultRootWindow.restype = self.x.XStringToKeysym.restype = ctypes.c_ulong

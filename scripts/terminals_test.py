@@ -15,6 +15,15 @@ if missing or not os.environ.get("DISPLAY"):
     skip(f"cần một phiên X và {', '.join(missing) or 'DISPLAY'}")
     raise SystemExit(0)
 from PIL import Image
+os.umask(0o077)
+
+# The native negative control must never reach a real provider or a pre-existing server.
+if not os.environ.get("NTL_TERMINAL_SANDBOX"):
+    os.environ["NTL_TERMINAL_SANDBOX"] = "1"
+    os.execvp("bwrap", ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
+                        "--proc", "/proc", "--", sys.executable, __file__, NTL, *sys.argv[2:]])
+if [line.split(":")[0].strip() for line in pathlib.Path("/proc/net/dev").read_text().splitlines() if ":" in line] != ["lo"]:
+    raise SystemExit("không có mạng riêng cho terminal thử")
 
 
 def run(app, display, work, mode):
@@ -45,13 +54,16 @@ def run(app, display, work, mode):
         ok(term.wait("[Image 2]", 10), f"{app}: Ctrl+V lần hai là ảnh thứ hai", "\n" + term.screen())
         term.keys("xem anh", 0.5)
         term.keys("\r", 1)
-        end = time.time() + 30
-        while not (now := turn()) and time.time() < end:
-            term.pump(0.3)
-        got = [(f["width"], f["height"]) for f in (now or {}).get("files", [])]
-        ok(got == sizes[:2], f"{app}: yêu cầu đang chờ mang đúng hai ảnh, đúng thứ tự", got)
-        expected = "QUEUED" if mode == "auto" else "WAITING_FOR_THINK"
-        ok(now["state"] == expected, f"{app}: chưa có gì được gửi đi", now["state"])
+        if mode == "think":
+            ok(term.wait("WAITING_FOR_THINK", 15), f"{app}: lý do chặn hiện ở TUI", term.screen())
+            ok(turn() is None, f"{app}: không tạo lượt, ghép hay chuyển hai ảnh sang Auto")
+        else:
+            end = time.time() + 30
+            while not (now := turn()) and time.time() < end:
+                term.pump(0.3)
+            got = [(f["width"], f["height"]) for f in (now or {}).get("files", [])]
+            ok(got == sizes[:2], f"{app}: yêu cầu đang chờ mang đúng hai ảnh, đúng thứ tự", got)
+            ok(now["state"] == "QUEUED", f"{app}: chưa có gì được gửi đi", now["state"])
         term.pump(1.5)
         term.keys("\x1b", 0.4)
         term.keys("\x1b", 1)
@@ -65,6 +77,31 @@ def run(app, display, work, mode):
         term.close()
 
 
+def native(app, display, work):
+    """No prompt: a global command plugin must not silently enable an unprotected provider."""
+    home, repo = work / "home", work / "dự án mới"
+    home.mkdir(parents=True)
+    repo.mkdir()
+    env = {"PATH": f"{pathlib.Path(OPENCODE).parent}:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8"}
+    cfg = home / ".config/opencode"
+    cfg.mkdir(parents=True)
+    (cfg / "opencode.json").write_text('{"update":"disable","share":"disabled"}')
+    subprocess.run([NTL, "install"], env=env, cwd=repo, check=True, capture_output=True)
+    term = GuiTerminal(app, display, ["opencode"], repo, env)
+    try:
+        ok(term.ready(), f"{app}: opencode chính chủ từ terminal mới, HOME mồi", term.screen())
+        term.pump(2)
+        for char in "/models":
+            term.keys(char, 0.04)
+        term.pump(1)
+        term.keys("\r", 2)
+        screen = term.screen()
+        ok("model" in screen.lower() and "GPT Web Free" not in screen and "ntl-web/" not in screen,
+           f"{app}: /models native không đăng ký provider NTL ngoài rào", screen)
+    finally:
+        term.close()
+
+
 def main():
     for app in sys.argv[2:] or APPS:
         display, work = Display(), pathlib.Path(tempfile.mkdtemp(prefix="ntl-terminals-"))
@@ -72,6 +109,7 @@ def main():
         try:
             for mode in ("auto", "think"):
                 run(app, display, work / mode, mode)
+            native(app, display, work / "native")
         finally:
             display.close()
             shutil.rmtree(work, ignore_errors=True)
