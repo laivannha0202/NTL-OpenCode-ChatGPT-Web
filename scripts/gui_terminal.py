@@ -140,6 +140,7 @@ class GuiTerminal(terminal.Terminal):
 
     def keys(self, text, pause=0.3):
         if text == "\x16":
+            self.display.focus()
             self.display.key("v", "Control_L")
         else:
             for char in text:

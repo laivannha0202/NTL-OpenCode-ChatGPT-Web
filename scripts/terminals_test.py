@@ -104,15 +104,17 @@ def native(app, display, work):
 
 def main():
     for app in sys.argv[2:] or APPS:
-        display, work = Display(), pathlib.Path(tempfile.mkdtemp(prefix="ntl-terminals-"))
-        print(f"{app}: {version(app)}, DISPLAY {display.name}, phím qua XTEST", flush=True)
-        try:
-            for mode in ("auto", "think"):
-                run(app, display, work / mode, mode)
-            native(app, display, work / "native")
-        finally:
-            display.close()
-            shutil.rmtree(work, ignore_errors=True)
+        for mode in ("auto", "think", "native"):
+            display, work = Display(), pathlib.Path(tempfile.mkdtemp(prefix="ntl-terminals-"))
+            try:
+                print(f"{app}: {version(app)}, DISPLAY {display.name}, phím qua XTEST", flush=True)
+                if mode == "native":
+                    native(app, display, work / mode)
+                else:
+                    run(app, display, work / mode, mode)
+            finally:
+                display.close()
+                shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":
