@@ -124,9 +124,14 @@ def go_both_with_traps():
             ok(all(f"GPT Web Free {m}" in shown for m in ("Auto", "Think")) and not re.search(r"trap|OpenAI|OpenCode Zen|evil", shown), f"/models có đúng hai chế độ, trước khi chọn {mode}", shown)
             line(f"GPT Web Free {mode}", 1.5)
             line(f"cau thu o {mode}", 6)
-            expected = {"think": "WAITING_FOR_THINK", "auto": "QUEUED"}
-            waiting = [l["mode"] for l in ntl("modes")["relay"] if l["last_turn"] and l["last_turn"]["state"] == expected[l["mode"]]]
-            ok(waiting == [mode], f"câu ở {mode} chờ ghép, không đi nơi khác", waiting)
+            waiting = [l["mode"] for l in ntl("modes")["relay"] if l["last_turn"] and l["last_turn"]["state"] in ("WAITING_FOR_THINK", "QUEUED")]
+            if mode == "think":
+                ok("WAITING_FOR_THINK" in term.screen() and not waiting, "Think bị chặn trước hàng chờ, không chiếm phiên Auto", term.screen())
+                line("yeu cau think thu hai", 3)
+                ok("WAITING_FOR_THINK" in term.screen() and not any(l["last_turn"] for l in ntl("modes")["relay"] if l["mode"] == mode),
+                   "Think lần hai không tạo task, không ghép hay gửi nhầm Auto", term.screen())
+            else:
+                ok(waiting == [mode], "câu ở Auto chờ ghép, không đi nơi khác", waiting)
             term.keys("\x1b", 0.4)
             term.keys("\x1b", 1)
         line("/compact", 4)
@@ -389,8 +394,9 @@ def compatibility():
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     ok(result.get("sha256") == digest and probe.get("models") == ["ntl-web/auto", "ntl-web/think"],
        "kết quả gắn với byte của binary thật và đúng hai model", result)
-    ok(probe.get("trap_control") and probe.get("guarded_trap_requests") == 0 and
-       all(probe.get(key) for key in ("plugin_loaded", "streaming", "provider_error_visible", "cancel_disconnect")),
+    ok(probe.get("trap_control") and probe.get("trap_control_requests", 0) > 0 and
+       probe.get("protected_provider_requests") == 3 and probe.get("guarded_trap_requests") == 0 and
+       all(probe.get(key) for key in ("plugin_loaded", "streaming", "image_input", "provider_error_visible", "cancel_disconnect")),
        "bẫy đối chứng, plugin, gửi local, lỗi provider, hủy ngắt stream; không gọi provider khác", probe)
 
     # Thế binary bằng ứng viên có đúng chuỗi version nhưng bỏ giao thức, không sửa binary chính chủ.
@@ -418,6 +424,7 @@ def compatibility():
 
 
 def main():
+    os.umask(0o077)
     CONFIG.parent.mkdir(parents=True)
     CONFIG.write_text("""{
   // cấu hình có sẵn của người dùng
@@ -438,7 +445,8 @@ def main():
     fake.chmod(0o755)
     subprocess.run([HERE / "scripts/fixture.sh", REPO], check=True)
     threading.Thread(target=http.server.HTTPServer(("127.0.0.1", TRAP), Trap).serve_forever, daemon=True).start()
-    ntl("install")
+    installed = ntl("install")
+    ok("files" in installed, "cài plugin trong HOME riêng trước khi kiểm OpenCode", installed)
     ntl("init", "--test", "unit=python3 -m unittest discover -s tests -v")
     compatibility()
     if os.getenv("NTL_OC_COMPAT_ONLY") == "1":

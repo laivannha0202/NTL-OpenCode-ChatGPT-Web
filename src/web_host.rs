@@ -353,6 +353,23 @@ impl Host {
         if !project.share_acknowledged {
             return err("NOT_TRUSTED", "dự án chưa được phép chia sẻ").map_err(Refusal::from);
         }
+        // A production card cannot attest a composer selection for this exact message.
+        // Reject before claiming a link, consuming the tray or waking a browser. OpenCode
+        // retains the input in this session; this response must never create a relay task.
+        if mode == WebMode::Think && !cfg!(debug_assertions) {
+            crate::modes::check(&self.paths, mode)?;
+            if std::env::var("NTL_CONFIRMED").is_ok_and(|list| list.split(',').any(|m| m == mode.name()))
+                && let Some(reason) = relay::missing(&self.paths, mode)
+            {
+                return err("MODE_UNVERIFIED", reason).map_err(Refusal::from);
+            }
+            return err(
+                "WAITING_FOR_THINK",
+                "Host chưa xác minh được Think cho tin này. Chưa gửi, khay còn nguyên. \
+                 Nếu muốn dùng mặc định Web, chọn Auto trong /models, kiểm tra tệp rồi tự gửi.",
+            )
+            .map_err(Refusal::from);
+        }
         let key = request.key(messages);
         let mut link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
         let end = Instant::now() + ADMISSION_WAIT;

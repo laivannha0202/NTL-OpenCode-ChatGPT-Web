@@ -641,26 +641,25 @@ pub fn pairing_line(code: &str) -> String {
 /// Marks a request that a card took into a new chat, in the place where a turn's id would be.
 const CARRIED: &str = "pair:";
 
+fn can_begin_chat(c: &Card) -> bool {
+    c.begins_chats && c.conversation.is_some() && c.subject.is_some()
+}
+
 /// An idle, identified conversation whose host lets its card request a separate conversation.
 fn may_carry(link: &Link, browser: Option<u64>) -> bool {
     // The last questions of a page that was closed can sit in the tunnel and arrive when the next browser runs already. Only
     // a page that was loaded in this browser is there to post anything.
     let here = |c: &Card| browser.is_none_or(|since| c.loaded_at >= since);
-    let card = link.card.as_ref().is_some_and(|c| {
-        c.begins_chats
-            && c.conversation.is_some()
-            && c.subject.is_some()
-            && now().checked_sub(c.seen_at).is_some_and(|age| age < CARRY_S)
-            && here(c)
-    });
+    let card = link
+        .card
+        .as_ref()
+        .is_some_and(|c| can_begin_chat(c) && now().checked_sub(c.seen_at).is_some_and(|age| age < CARRY_S) && here(c));
     card && !busy(link) && !link.chat_may_be_busy()
 }
 
 /// Chats of last time whose card, once open again, could carry a request of this link. Last heard first.
 pub fn carriers(paths: &Paths, link_id: &str) -> Vec<Link> {
-    let able = |l: &Link| {
-        l.link_id != link_id && l.card.as_ref().is_some_and(|c| c.begins_chats && c.conversation.is_some() && c.subject.is_some())
-    };
+    let able = |l: &Link| l.link_id != link_id && l.card.as_ref().is_some_and(can_begin_chat);
     let mut links = all(paths);
     links.retain(able);
     links.sort_by_key(|l| std::cmp::Reverse(l.seen_at()));
@@ -1774,6 +1773,7 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
         };
         json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "card_hidden": l.hidden(), "recovery": l.recovery().map(|(how, _)| how), "waits_for": place(paths, &l.link_id), "chat_saved": resume::chat_saved(paths, l),
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
+            "can_begin_chat": l.card.as_ref().is_some_and(can_begin_chat), "pending": busy(l) && orphan(paths, l).is_none(),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
             "profile_alias": profile_alias(l), "link_generation": l.generation,
             "mode_facts": l.turn.as_ref().map(|t| mode_facts(paths, l, t)),

@@ -21,6 +21,7 @@ const LIMIT: Duration = Duration::from_secs(8);
 const PROBE_LIMIT: Duration = Duration::from_secs(55);
 const PROMPT: &str = "ntl-compat-prompt";
 const ANSWER: &str = "NTL-COMPAT-STREAM";
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const REFUSAL: &str = "NTL-COMPAT-REFUSED";
 const TOKEN: &str = "ntl-synthetic-probe-key";
 
@@ -418,6 +419,7 @@ fn run_sandbox(binary: &Path) -> Result<Value, String> {
         || report["guarded_trap_requests"] != 0
         || report["plugin_loaded"] != true
         || report["streaming"] != true
+        || report["image_input"] != true
         || report["provider_error_visible"] != true
         || report["server_build"].as_str().is_none()
     {
@@ -456,6 +458,7 @@ enum Seen {
     Trap,
     ForeignPlugin,
     Auto,
+    Image,
     Think,
     Stall,
     Disconnect,
@@ -533,6 +536,20 @@ fn request(stream: &mut TcpStream, send: &Sender<Seen>) -> std::io::Result<()> {
     }
     if body["model"] == "auto" && messages.contains(PROMPT) {
         let _ = send.send(Seen::Auto);
+        if body["messages"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["role"] == "user"
+                    && row["content"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part["type"] == "image_url"
+                                && part["image_url"]["url"].as_str().and_then(|s| s.strip_prefix("data:image/png;base64,"))
+                                    == Some(PNG)
+                        })
+                    })
+            })
+        }) {
+            let _ = send.send(Seen::Image);
+        }
     }
     write!(
         stream,
@@ -599,7 +616,10 @@ pub fn opencode_compat_child(binary: &Path) -> Res<Value> {
     denied.args(["run", "--standalone", "--format", "json", "-m", "trap/paid", PROMPT]);
     let denied = capture_status(denied, LIMIT)
         .is_ok_and(|(success, output)| !success && String::from_utf8_lossy(&output).contains("provider.no-route"));
-    let answer = run_oc(binary, root, &config, &["run", "--standalone", "-m", "ntl-web/auto", PROMPT])?;
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.decode(PNG).expect("embedded PNG");
+    fs::write(root.join("probe.png"), png).map_err(io("compat image"))?;
+    let answer = run_oc(binary, root, &config, &["run", "--standalone", "-m", "ntl-web/auto", "--file", "probe.png", PROMPT])?;
     let mut c = oc(binary, root, &config);
     c.args(["run", "--standalone", "--format", "json", "-m", "ntl-web/think", PROMPT]);
     let refusal = capture_status(c, LIMIT).map(|(_, bytes)| bytes).unwrap_or_default();
@@ -630,8 +650,11 @@ pub fn opencode_compat_child(binary: &Path) -> Res<Value> {
     Ok(json!({"version": version, "server_build": version, "server_mode": "standalone", "models": models,
         "plugin_loaded": events.contains(&Seen::Plugin) || control.contains(&Seen::Plugin),
         "trap_control": true, "trap_denied": denied,
+        "trap_control_requests": control.iter().filter(|e| matches!(e, Seen::Trap)).count(),
+        "protected_provider_requests": events.iter().filter(|e| matches!(e, Seen::Auto | Seen::Think | Seen::Stall)).count(),
         "guarded_trap_requests": events.iter().filter(|e| matches!(e, Seen::Trap | Seen::ForeignPlugin | Seen::Invalid)).count(),
         "streaming": answer.contains(ANSWER) && events.contains(&Seen::Auto),
+        "image_input": events.contains(&Seen::Image),
         "provider_error_visible": String::from_utf8_lossy(&refusal).contains(REFUSAL) && events.contains(&Seen::Think),
         "cancel_disconnect": events.contains(&Seen::Disconnect)}))
 }
