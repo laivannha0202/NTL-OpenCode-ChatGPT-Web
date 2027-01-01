@@ -58,6 +58,8 @@ struct Cli {
 enum Cmd {
     /// Kiểm tương thích OpenCode trong hồ sơ tạm, không gửi lên web
     OpencodeCheck,
+    /// Đọc kết quả kiểm gần nhất và so với OpenCode trên đĩa, không mở server
+    OpencodeStatus,
     #[command(hide = true)]
     OpencodeCompatChild {
         #[arg(last = true)]
@@ -361,15 +363,19 @@ enum Cmd {
         name: Option<String>,
         value: Option<String>,
     },
-    /// Cài ntl vào ~/.local/bin và plugin vào OpenCode của user hiện tại
+    /// Cài lối mở NTL và plugin lệnh OpenCode (không đăng ký provider)
     Install {
         #[arg(long)]
         dry_run: bool,
+        #[arg(long, hide = true)]
+        managed: bool,
     },
     /// Gỡ các tệp ntl đã cài, giữ tệp bạn đã sửa
     Uninstall {
         #[arg(long)]
         dry_run: bool,
+        #[arg(long, hide = true)]
+        managed: bool,
         /// Xóa cả trạng thái, cấu hình tin cậy và worktree
         #[arg(long)]
         purge: bool,
@@ -738,6 +744,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
     let store = || Ok(Store { paths, project: Project::find(paths, &dir)? });
     match cli.command {
         Cmd::OpencodeCheck => guard::opencode_check(paths),
+        Cmd::OpencodeStatus => Ok(guard::opencode_status(paths)),
         Cmd::OpencodeCompatChild { binary } => guard::opencode_compat_child(&binary),
         Cmd::ResourceWorker => browser::resource_worker(paths),
         Cmd::Doctor { live, run, attest_free, .. } => {
@@ -901,8 +908,8 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
         Cmd::Probe { command: ProbeCmd::Revoke } => probe::revoke(paths),
         Cmd::Clean => store()?.clean(),
-        Cmd::Install { dry_run } => install::install(paths, dry_run),
-        Cmd::Uninstall { dry_run, purge } => install::uninstall(paths, dry_run, purge),
+        Cmd::Install { dry_run, managed } => install::install(paths, dry_run, managed),
+        Cmd::Uninstall { dry_run, purge, managed: _ } => install::uninstall(paths, dry_run, purge),
         Cmd::Mcp { .. } | Cmd::Rpc | Cmd::WebHost { .. } | Cmd::AttachWorker { .. } => unreachable!("handled in main"),
     }
 }
@@ -1011,7 +1018,18 @@ fn main() -> ExitCode {
         ) {
             profile::require_enabled(&paths)?;
         }
-        paths.ensure()?;
+        if !matches!(
+            cli.command,
+            Cmd::Install { .. }
+                | Cmd::Uninstall { .. }
+                | Cmd::OpencodeStatus
+                | Cmd::Cost
+                | Cmd::Modes { available: None, unavailable: None, trial: None, saw: None }
+                | Cmd::Tunnel { command: TunnelCmd::Status }
+                | Cmd::Browser { command: BrowserCmd::Status }
+        ) {
+            paths.ensure()?;
+        }
         match &cli.command {
             Cmd::Mcp { command: McpCmd::Serve { web, mock } } => {
                 let _lease = update::session_lease(&paths)?;

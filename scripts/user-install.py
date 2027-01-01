@@ -12,13 +12,19 @@ import subprocess
 import tempfile
 
 HOME = Path.home()
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or HOME / '.config')
-STATE = Path(os.environ.get('XDG_STATE_HOME') or HOME / '.local/state') / 'ntl-launcher'
-DATA = Path(os.environ.get('XDG_DATA_HOME') or HOME / '.local/share')
-BIN = HOME / '.local/bin'
-ACTIVE = HOME / '.local/share/ntl-versions/current/ntl'
+
+
+def xdg(variable, fallback):
+    for key in ('NTL_' + variable, variable):
+        if (value := Path(os.environ.get(key, ''))).is_absolute():
+            return value
+    return HOME / fallback
+
+
+CONFIG = xdg('XDG_CONFIG_HOME', '.config')
+STATE = xdg('XDG_STATE_HOME', '.local/state') / 'ntl-launcher'
+VERSIONS = HOME / '.local/share/ntl-versions'
 RECORD = STATE / 'ownership.json'
-MANAGER = HOME / '.local/share/ntl-versions/user-install.py'
 
 
 def check(condition, message):
@@ -186,63 +192,90 @@ def persist(record):
     replace(RECORD, read(RECORD), json.dumps(record, sort_keys=True).encode())
 
 
-def launchers(record, remove):
-    check(not any(c in str(BIN) for c in '\n\r"`$%\\'), 'Đường dẫn không dùng được trong desktop entry')
-    desktop = ('[Desktop Entry]\nType=Application\nName=OpenCode NTL\nTerminal=true\n'
-               f'Exec="{BIN}/ntl-oc" --desktop\nIcon=utilities-terminal\nCategories=Development;\n')
-    files = {BIN / 'ntl': (b'#!/bin/sh\nexec "$HOME/.local/share/ntl-versions/current/ntl" "$@"\n', 0o700),
-             BIN / 'ntl-oc': (b'#!/bin/sh\nexec "$HOME/.local/bin/ntl" go "$@"\n', 0o700),
-             DATA / 'applications/ntl-opencode.desktop': (desktop.encode(), 0o600),
-             MANAGER: (Path(__file__).read_bytes(), 0o700)}
-    owned = record.setdefault('files', {})
-    pending = []
-    for path, (content, mode) in files.items():
-        before = read(path)
-        key = str(path)
-        if remove and key not in owned:
-            continue
-        if before is not None and digest(before) != owned.get(key):
-            if remove:
-                print('KEEP_MODIFIED', path.name)
-                continue
-            raise SystemExit(f'CONFLICT: {path.name} không thuộc NTL hoặc đã sửa')
-        pending.append((path, before, None if remove else content, mode))
-    for path, before, after, mode in pending:
-        if after is not None:
-            owned[str(path)] = digest(after)
-            persist(record)
-        replace(path, before, after, mode)
-        if remove:
-            del owned[str(path)]
-            persist(record)
-    print('REMOVED' if remove else 'INSTALLED', 'launcher; NATIVE_UNPROTECTED')
+def active_binary():
+    """Open the same verified inode we will execute. Do not call the old installer via PATH."""
+    try:
+        pointer = VERSIONS / 'current'
+        version = os.readlink(pointer)
+        check(pointer.lstat().st_uid == os.geteuid() and re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?', version, re.ASCII),
+              'current không trỏ vào một bản NTL đã stage')
+        folder = VERSIONS / version
+        check(folder.resolve(strict=True) == folder, 'Đường dẫn bản đã stage có symlink')
+        for parent in (VERSIONS, folder):
+            info = parent.stat()
+            check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022,
+                  'Thư mục bản đã stage không an toàn')
+        receipt_fd = os.open(folder / 'STAGED.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(receipt_fd, 'rb') as receipt:
+            info = os.fstat(receipt.fileno())
+            check(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and
+                  not info.st_mode & 0o7022, 'Biên nhận stage không an toàn')
+            raw = receipt.read(2**20 + 1)
+        check(len(raw) <= 2**20, 'Biên nhận stage quá lớn')
+        record = json.loads(raw)
+        check(isinstance(record, dict) and re.fullmatch(r'[0-9a-f]{64}', str(record.get('package_sha256', ''))),
+              'Thiếu biên nhận stage')
+        fd = os.open(folder / 'ntl', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            check(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and
+                  info.st_mode & 0o500 == 0o500 and not info.st_mode & 0o7022,
+                  'Binary đang kích hoạt không an toàn')
+            with os.fdopen(os.dup(fd), 'rb') as stream:
+                check(stream.read(4) == b'\x7fELF', 'Binary đã stage không phải ELF')
+                sha = hashlib.sha256(b'\x7fELF')
+                for chunk in iter(lambda: stream.read(64 * 1024), b''):
+                    sha.update(chunk)
+                check(sha.hexdigest() == record.get('binary_sha256'), 'Binary đã đổi sau khi stage')
+            after = os.fstat(fd)
+            check((after.st_ctime_ns, after.st_nlink) == (info.st_ctime_ns, info.st_nlink),
+                  'Binary đang kích hoạt vừa thay đổi')
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'Không xác minh được bản đang kích hoạt: {error}') from error
 
 
 def main():
-    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['install', 'remove', 'enable-opencode-update', 'restore-opencode-update'])
+    parser.add_argument('--dry-run', action='store_true', help='Chỉ xem các tệp sẽ cài hoặc gỡ')
+    parser.add_argument('--json', action='store_true', help='Xuất kết quả cài hoặc gỡ dạng JSON')
     args = parser.parse_args()
+    if args.action in ('install', 'remove'):
+        binary = active_binary()
+        try:
+            argv = ['ntl', *(['--json'] if args.json else []),
+                    'install' if args.action == 'install' else 'uninstall', '--managed']
+            if args.dry_run:
+                argv.append('--dry-run')
+            # Old CLIs reject --managed before touching files, even after a rollback.
+            os.execve(binary, argv, os.environ)
+        finally:
+            os.close(binary)
+    check(not args.dry_run and not args.json, '--dry-run và --json chỉ dành cho install/remove')
+    os.umask(0o077)
     private_parent(RECORD)
     check(not STATE.stat().st_mode & 0o077, 'Cần thư mục backup riêng tư')
-    with os.fdopen(os.open(STATE / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+') as lock:
+    with os.fdopen(os.open(STATE / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), 'r+') as lock:
+        info = os.fstat(lock.fileno())
+        check(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and
+              stat.S_IMODE(info.st_mode) == 0o600, 'Khóa cài đặt không an toàn')
         fcntl.flock(lock, fcntl.LOCK_EX)
         record = json.loads(read(RECORD) or b'{}')
-        if args.action == 'install':
-            candidate = Path(__file__).resolve().parents[1] / 'ntl'
-            check(ACTIVE.is_file() and candidate.is_file() and
-                  (ACTIVE.samefile(candidate) or digest(ACTIVE.read_bytes()) == digest(candidate.read_bytes())),
-                  'Kích hoạt đúng gói đã kiểm trước khi cài launcher')
-            launchers(record, False)
-        elif args.action == 'remove':
-            configure(record, True)
-            launchers(record, True)
-        elif args.action == 'restore-opencode-update':
+        if args.action == 'restore-opencode-update':
             configure(record, True)
         else:
             oc = HOME / '.opencode/bin/opencode'
             check(oc.is_file() and not oc.is_symlink() and oc.stat().st_uid == os.getuid(), 'Không tự quản bản OpenCode này')
-            result = subprocess.run([ACTIVE, '--json', 'opencode-check'], capture_output=True, timeout=90)
+            binary = active_binary()
+            try:
+                result = subprocess.run([f'/proc/self/fd/{binary}', '--json', 'opencode-check'], pass_fds=(binary,),
+                                        capture_output=True, timeout=90)
+            finally:
+                os.close(binary)
             check(result.returncode == 0 and json.loads(result.stdout)['status'] == 'READY', 'Chưa có phép kiểm tương thích đạt')
             configure(record, False)
 

@@ -55,6 +55,9 @@ pub enum Cmd {
         version: String,
         #[arg(long)]
         yes: bool,
+        /// Cài launcher và plugin của chính bộ này trong giao dịch kích hoạt
+        #[arg(long)]
+        install: bool,
     },
     /// Quay lại bản trước, giữ nguyên dữ liệu
     Rollback {
@@ -553,6 +556,9 @@ fn stage_package(paths: &Paths, package: Package, signature: &str, stable: Optio
         let into = unpacked.to_str().map_or_else(|| err("PATH", "đường dẫn HOME không phải UTF-8"), Ok)?;
         tar(&package.bytes, &["--no-same-owner", "--no-same-permissions", "-xzf", "-", "-C", into])?;
         let root = unpacked.join(&package.top);
+        private_dir(&root)?;
+        let metadata = root.join("BUILD.json");
+        fs::set_permissions(&metadata, fs::Permissions::from_mode(0o600)).map_err(io(metadata.display()))?;
         let binary = root.join("ntl");
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).map_err(io(binary.display()))?;
         let binary_sha256 = file_sha256(&binary)?;
@@ -732,7 +738,7 @@ fn shell_word(path: &Path) -> String {
 }
 
 /// `None` rolls back to the version used before.
-fn switch(paths: &Paths, version: Option<&str>, yes: bool) -> Res<Value> {
+fn switch(paths: &Paths, version: Option<&str>, yes: bool, install: bool) -> Res<Value> {
     let _lock = lock(paths)?;
     let versions = versions_dir(paths);
     let _exclusive = exclusive_activation(paths)?;
@@ -748,7 +754,21 @@ fn switch(paths: &Paths, version: Option<&str>, yes: bool) -> Res<Value> {
     };
     let dir = installed(&versions, &version)?;
     let command = shell_word(&versions.join("current/ntl"));
-    let next = format!("chạy: {command}. ~/.local/bin/ntl và plugin không bị đổi; muốn đổi cả chúng: {command} install");
+    let next = format!("chạy: {command}. Launcher đã cài trỏ current; để cài launcher và plugin: {command} install");
+    if install {
+        if !yes
+            || version != env!("CARGO_PKG_VERSION")
+            || staged(&dir).is_none()
+            || old.as_ref().is_some_and(|v| numbers(v) > numbers(&version))
+            || file_sha256(&std::env::current_exe().map_err(io("current_exe"))?)? != file_sha256(&dir.join("ntl"))?
+        {
+            return err("CONFLICT", "cần chính bộ đã stage, --yes và không hạ phiên bản");
+        }
+        if old.as_ref() == Some(&version) {
+            refuse_busy(paths)?;
+            crate::install::install(paths, false, true)?;
+        }
+    }
     if old.as_ref() == Some(&version) {
         return Ok(json!({"status": "UNCHANGED", "current": version, "previous": previous(&versions), "command": command,
             "backup": null, "next": next}));
@@ -764,7 +784,7 @@ fn switch(paths: &Paths, version: Option<&str>, yes: bool) -> Res<Value> {
         return err("NEEDS_CONFIRM", format!("sẽ đổi bản đang dùng: {from} → {version}. Chạy lại với --yes"));
     }
     let backup = backup(paths, &versions)?;
-    stable::activate(paths, &versions, old.as_deref(), &version, None, rollback)?;
+    stable::activate(paths, &versions, old.as_deref(), &version, None, rollback, install)?;
     Ok(json!({"status": "SWITCHED", "current": version, "previous": old, "command": command, "backup": backup, "next": next}))
 }
 
@@ -805,8 +825,8 @@ pub fn run(paths: &Paths, command: Cmd) -> Res<Value> {
         Cmd::Contract => Ok(json!(stable::contract())),
         Cmd::Stage { file, unsigned } => stage(paths, &file, unsigned),
         Cmd::List => list(paths),
-        Cmd::Activate { version, yes } => switch(paths, Some(&version), yes),
-        Cmd::Rollback { yes } => switch(paths, None, yes),
+        Cmd::Activate { version, yes, install } => switch(paths, Some(&version), yes, install),
+        Cmd::Rollback { yes } => switch(paths, None, yes, false),
         Cmd::Remove { version } => remove(paths, &version),
     }
 }

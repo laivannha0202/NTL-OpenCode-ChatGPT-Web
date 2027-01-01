@@ -322,9 +322,12 @@ fn only_trusted_repositories_with_a_commit_are_accepted() {
 
 #[test]
 fn install_is_idempotent_and_uninstall_keeps_foreign_and_edited_files() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
     let env = Env::new();
+    fs::set_permissions(&env.dir, fs::Permissions::from_mode(0o700)).unwrap();
     let opencode = env.dir.join("config/opencode");
-    fs::create_dir_all(opencode.join("plugins")).unwrap();
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(opencode.join("plugins")).unwrap();
     let config = "{\n  // của tôi\n  \"plugins\": [\"other\"],\n}\n";
     fs::write(opencode.join("opencode.jsonc"), config).unwrap();
     fs::write(opencode.join("plugins/other.ts"), "export default {}").unwrap();

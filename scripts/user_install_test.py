@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""U01. Exercise the config transaction in a disposable home, without running the system updater."""
+"""U01/FIX-01. Exercise config ownership and active CLI verification in a disposable home."""
 import importlib.util
+import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 from cases import ok
 
@@ -57,3 +59,44 @@ with tempfile.TemporaryDirectory() as base:
             ok(config.read_text() == bad, 'U01 từ chối cấu hình mơ hồ hoặc hỏng')
         else:
             raise AssertionError('accepted invalid config')
+
+    app = load(Path(tempfile.mkdtemp(dir=base)))
+    version = app.VERSIONS / '0.6.4'
+    version.mkdir(mode=0o700, parents=True)
+    app.VERSIONS.chmod(0o700)
+    binary = version / 'ntl'
+    receipt = version / 'STAGED.json'
+    shutil.copy('/bin/true', binary)
+    staged = binary.read_bytes()
+    receipt.write_text(json.dumps(dict(package_sha256='a' * 64, binary_sha256=app.digest(staged))))
+    receipt.chmod(0o600)
+    (app.VERSIONS / 'current').symlink_to(version.name)
+    fd = app.active_binary()
+    try:
+        ok(os.fstat(fd).st_ino == binary.stat().st_ino, 'FIX-01 máy chạy đúng inode binary đã stage')
+    finally:
+        os.close(fd)
+
+    def rejected(name):
+        try:
+            fd = app.active_binary()
+        except SystemExit:
+            ok(True, name)
+        else:
+            os.close(fd)
+            raise AssertionError(name)
+
+    binary.write_bytes(staged + b'tampered')
+    rejected('FIX-01 từ chối binary không khớp biên nhận stage')
+    binary.write_bytes(staged)
+    alias = version / 'alias'
+    binary.rename(alias)
+    binary.symlink_to(alias)
+    rejected('FIX-01 từ chối binary là symlink dù nội dung đúng')
+    binary.unlink()
+    os.link(alias, binary)
+    rejected('FIX-01 từ chối binary có hardlink dù nội dung đúng')
+    alias.unlink()
+    receipt.rename(alias)
+    receipt.symlink_to(alias)
+    rejected('FIX-01 từ chối biên nhận stage là symlink')

@@ -406,7 +406,7 @@ fn attempt(paths: &Paths, s: &mut State, action: Action) -> Res<&'static str> {
         return err("CONFLICT", "binary dự phòng active đã đổi sau khi stage");
     }
     let _backup = backup(paths, &versions)?;
-    activate(paths, &versions, Some(active), &item.version, Some(item.contract), false)?;
+    activate(paths, &versions, Some(active), &item.version, Some(item.contract), false, false)?;
     // recover() records the transition and replay floor independently before releasing the activation lease.
     let saved = state(paths)?;
     s.floor = saved.floor;
@@ -501,6 +501,8 @@ struct Journal {
     to: String,
     contract: Option<Contract>,
     rollback: bool,
+    #[serde(default)]
+    install: bool,
     phase: Phase,
 }
 
@@ -522,8 +524,9 @@ pub(super) fn activate(
     to: &str,
     contract: Option<Contract>,
     rollback: bool,
+    install: bool,
 ) -> Res<()> {
-    let journal = Journal { from: from.map(str::to_string), to: to.into(), contract, rollback, phase: Phase::Pending };
+    let journal = Journal { from: from.map(str::to_string), to: to.into(), contract, rollback, install, phase: Phase::Pending };
     write_json(&versions.join(JOURNAL), &journal)?;
     fault("before-update-pointer");
     broken("update-pointer")?;
@@ -588,7 +591,24 @@ pub(super) fn recover(paths: &Paths, versions: &Path) -> Res<()> {
             }
         }
     } else {
-        candidate?;
+        let dir = candidate?;
+        if j.install {
+            // Replay only with the exact installer that prepared the journal, never an older plugin.
+            if file_sha256(&std::env::current_exe().map_err(io("current_exe"))?)? != file_sha256(&dir.join("ntl"))? {
+                return err("RESTART_PENDING", "tiếp tục bằng current/ntl của bộ đang kích hoạt");
+            }
+            if let Err(error) = crate::install::install(paths, false, true) {
+                if let Some(from) = &j.from {
+                    pointer(versions, from)?;
+                } else {
+                    fs::remove_file(versions.join("current")).map_err(io("current"))?;
+                    sync_dir(versions)?;
+                }
+                j.phase = Phase::RolledBack;
+                write_json(&path, &j)?;
+                return Err(error);
+            }
+        }
         if j.rollback {
             let mut state = state(paths)?;
             if state.source.is_some() {

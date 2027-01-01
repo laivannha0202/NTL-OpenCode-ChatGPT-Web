@@ -292,6 +292,7 @@ while :; do sleep 0.05; done
 #[test]
 fn tunnels_and_their_keys_stay_with_their_profile() {
     let env = Env::new();
+    fs::set_permissions(&env.dir, fs::Permissions::from_mode(0o700)).unwrap();
     let client = fake_client(&env);
     let saw = || fs::read_to_string(env.dir.join("client-saw")).unwrap();
     let running = |id: &str| profile(&run(&env, &["profile", "list"]), id)["tunnel_running"].clone();
@@ -309,6 +310,9 @@ fn tunnels_and_their_keys_stay_with_their_profile() {
     assert!(!env.dir.join("client-saw").exists(), "the client was never started");
     fs::rename(env.dir.join("moved"), &key).unwrap();
     assert_eq!(run(&env, &["tunnel", "start"])["ready"], true);
+    let removed = run(&env, &["uninstall"]);
+    assert_eq!(removed["status"], "REMOVED", "{removed}");
+    assert_eq!(running("default"), true, "gỡ thường phải giữ tunnel mượn");
 
     let other = add(&env, "B");
     let used = run(&env, &["profile", "use", "B", "--keep-tunnel"]);
@@ -336,6 +340,7 @@ fn tunnels_and_their_keys_stay_with_their_profile() {
     run(&env, &["profile", "use", "default", "--keep-tunnel"]);
     assert_eq!(run(&env, &["tunnel", "start"])["ready"], true);
     let gone = run(&env, &["uninstall", "--purge"]);
+    assert_eq!(gone["status"], "REMOVED", "{gone}");
     let listed: Vec<(&str, bool)> = gone["profiles"]
         .as_array()
         .unwrap()
