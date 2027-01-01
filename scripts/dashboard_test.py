@@ -7,7 +7,7 @@ Dùng: scripts/dashboard_test.py [ntl]     NTL_TEST_BROWSER=/đường/dẫn đ�
 NTL_SHOTS=THƯ_MỤC giữ lại ảnh chụp từng trang.
 """
 import base64, json, os, pathlib, shutil, subprocess, sys, tempfile, time
-from page import Tab, launch
+from page import Tab, close_fixture, launch
 from cases import skip
 from terminal import ok
 
@@ -161,8 +161,7 @@ def main():
         page.wait("!document.getElementById('banner').hidden && document.getElementById('banner').textContent.includes('Mất kết nối')", "trang báo mất kết nối", 20)
         page.shot("disconnected")
     finally:
-        browser.terminate()
-        browser.wait()
+        close_fixture(browser)
         ntl("dashboard", "stop")
 
 

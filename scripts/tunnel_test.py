@@ -204,7 +204,7 @@ def enter_key(plane, key):
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), shown
 
 
-def recovers(pid):
+def recovers(pid, link_file):
     """Sau khi máy ngủ, tunnel-client vẫn sống và tự nhận ready nhưng không nghe được OpenAI nữa."""
     os.kill(pid, signal.SIGSTOP)
     marker = HOME / ".local/state/ntl/tunnel/pid"
@@ -238,6 +238,17 @@ def recovers(pid):
             clock.write_text("300")
             ok(until(lambda: term.pump(0.2) or note.exists(), 90), "máy thức dậy: tunnel được kiểm tra ngay")
             after = json.loads(note.read_text())
+            if debug.resolve() != pathlib.Path(NTL).resolve():
+                ok(not after["restarted"] and after["ready_at"] is None and ntl("tunnel", "status")["pid"] == before,
+                   "khác build và còn lượt SENT: không đổi tunnel hay báo khởi động lại giả", after)
+                # Finish the synthetic outstanding turn before crossing a build boundary.
+                pending = json.loads(link_file.read_text())
+                link_file.write_text(json.dumps({**pending, "turn": None}))
+                note.unlink()
+                clock.write_text("450")
+                ok(until(lambda: term.pump(0.2) or note.exists(), 90), "đã đối soát: kiểm lại tunnel khi thức dậy")
+                after = json.loads(note.read_text())
+                link_file.write_text(json.dumps(pending))
             ok(after["restarted"] and ntl("tunnel", "status")["pid"] != before, "tunnel không chứng minh được còn nghe OpenAI thì bị thay", after)
         finally:
             term.close()
@@ -331,7 +342,7 @@ def managed(plane):
         began = time.time()
         busy = plane.call("relay_next", card=opened["_meta"]["ntl/card"])
         ok(busy == {"turn_id": None, "busy": True} and time.time() - began < 1, "ChatGPT đang làm một lượt: thẻ được trả lời ngay", busy)
-        recovers(started["pid"])
+        recovers(started["pid"], secret / "link.json")
         log = (HOME / ".local/state/ntl/tunnel/client.log").read_text()
         ok(KEY not in log and opened["_meta"]["ntl/card"] not in log, "log tunnel không có khóa hay mã của thẻ")
     finally:

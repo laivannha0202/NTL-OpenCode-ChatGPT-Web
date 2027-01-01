@@ -431,11 +431,15 @@ pub(crate) fn woke_leased(paths: &Paths, active: impl Fn() -> bool) -> Res<()> {
     while active() && has_lease(paths) && !heard() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(500));
     }
-    let restarted = !heard();
-    if restarted && active() {
+    let before = running(paths);
+    if !heard() && active() {
         launch(paths, false, at, Some(&active))?;
     }
-    let note = json!({"woke_at": at, "ready_at": now(), "restarted": restarted});
+    // launch may deliberately retain a different build while a turn is outstanding.
+    let after = running(paths);
+    let restarted = after.is_some() && after != before;
+    let ready = heard().then(now);
+    let note = json!({"woke_at": at, "ready_at": ready, "restarted": restarted});
     atomic_write(&run_dir(paths).join("wake.json"), &serde_json::to_vec(&note).expect("serializable"), 0o600)
 }
 

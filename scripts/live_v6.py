@@ -16,7 +16,7 @@ Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. C
 Kết quả: ~/.local/state/ntl/live6/results.json, không có câu trả lời, mã ghép hay liên kết đoạn chat.
 """
 import argparse, base64, concurrent.futures, hashlib, json, os, pathlib, random, re, secrets, shutil, subprocess, sys, tempfile, time
-from page import Tab, launch
+from page import Tab, close_fixture, launch
 from terminal import Terminal
 
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "ntl/live6"
@@ -378,8 +378,7 @@ def measure(folder, sizes, shots):
                 row["keyboard"] &= tab.js("location.hash") == "#c"
             return found
         finally:
-            process.terminate()
-            process.wait()
+            close_fixture(process)
 
 
 def ui(live, results):

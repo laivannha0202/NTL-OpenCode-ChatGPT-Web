@@ -1,11 +1,21 @@
 """Trình duyệt họ Chromium không giao diện, profile tạm, điều khiển qua DevTools. Chỉ cho trang của bài thử, không bao giờ cho cửa sổ ChatGPT."""
-import base64, json, os, socket, struct, subprocess, time, urllib.request
+import base64, json, os, signal, socket, struct, subprocess, time, urllib.request
+
+
+def close_fixture(process):
+    # The browser launcher may be a shell that starts Chromium as its child.
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=10)
 
 
 def launch(browser, profile, env):
     """Trả (tiến trình, địa chỉ của tab đầu). Trang không gọi được tên miền nào."""
     process = subprocess.Popen([browser, "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0", "--no-first-run", "--disable-gpu", "--disable-background-networking",
-                                "--no-default-browser-check", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                "--no-default-browser-check", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank"], env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     # Chromium advertises the debugging port before registering the first page.
     active, end = profile / "DevToolsActivePort", time.monotonic() + 30
     ready = False
@@ -22,9 +32,8 @@ def launch(browser, profile, env):
             time.sleep(0.05)
         raise RuntimeError("Trình duyệt mồi không mở được thẻ kiểm tra")
     finally:
-        if not ready and process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
+        if not ready:
+            close_fixture(process)
 
 
 class Tab:
