@@ -620,6 +620,10 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         let mut command = if profile == Profile::Web {
             let ntl = std::env::current_exe().map_err(io("current_exe"))?;
             let mut c = guard.command(&ntl, Purpose::Session, false);
+            #[cfg(debug_assertions)]
+            if std::env::var_os("NTL_TEST_RESUME_MOCK").is_some() {
+                c.env("NTL_TEST_RESUME_MOCK", "1");
+            }
             if windows {
                 c.env(web_host::WINDOWS, "1");
             }

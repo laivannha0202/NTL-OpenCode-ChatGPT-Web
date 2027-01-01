@@ -411,6 +411,11 @@ def tui(host):
         term.close()
     ok(until(lambda: not alive(b"sleep\x0061235")), "OpenCode đóng giữa lượt: test dừng, không còn tiến trình mồ côi")
     ok(until(lambda: last_turn()["state"] == "CANCELLED") and mcp.call("read_slice", task_token=task7, path="calc.py").get("error"), "lượt của OpenCode đã đóng bị hủy, tool đến muộn bị từ chối", last_turn())
+    # This mock host is now actually done. A local cancel alone cannot authorize profile deletion.
+    ok(ntl("browser", "forget", "--yes").get("error") == "BUSY", "chưa đối soát hủy: không xóa profile")
+    card = chat.opened["_meta"]["ntl/card"]
+    stopped = mcp.call("relay_next", card=card)["stopped"]
+    ok(mcp.call("relay_sent", card=card, turn_id=stopped, outcome="stopped")["open"], "thẻ nhận xác nhận đã dừng của host mồi")
     killed_before_any_card()
     return chat
 
@@ -476,6 +481,8 @@ def one_project(host):
         ok("return a + b" in fix(host.mcp, OTHER, turns[1][1], turns[1][3]), "phiên hai sửa và test trong khi phiên một còn chờ")
         interrupt(terms[0])
         ok(until(lambda: terms[0].pump(0.1) or host.mcp.call("git_diff", task_token=turns[0][1]).get("error")), "hủy phiên một")
+        late = host.mcp.call("submit_reply", turn_token=turns[0][2], text="khong-duoc-hien")
+        ok(late.get("error") == "STALE" and "khong-duoc-hien" not in terms[0].screen(), "callback muộn của phiên một không hồi sinh lượt")
         host.mcp.call("submit_reply", turn_token=turns[1][2], text="tra-loi-hai")
         ok(terms[1].wait("tra-loi-hai", 30) and "tra-loi-hai" not in terms[0].screen(), "phiên hai không bị ảnh hưởng, câu trả lời không lẫn", "\n" + terms[1].screen())
     finally:
@@ -522,8 +529,9 @@ def normal(host):
     try:
         ok(term.ready(), "tiến trình mới mở được bằng bằng chứng đã có", "\n" + term.screen())
         term.pump(3)
-        term.slash("/models", LABEL[MODE], "/models không lấy xác nhận cũ làm bằng chứng của tin tiếp")
-        ok(LABEL[other] in term.screen(), "chế độ kia không được hưởng ké bằng chứng", term.screen())
+        # The current model is already visible in the footer before the picker renders.
+        term.slash("/models", LABEL[other], "chế độ kia không được hưởng ké bằng chứng")
+        ok(term.wait(LABEL[MODE], 10), "/models không lấy xác nhận cũ làm bằng chứng của tin tiếp", term.screen())
         for char in NAME:
             term.keys(char, 0.02)
         term.pump(0.8)
@@ -719,10 +727,9 @@ def resumes(host, chat):
     try:
         ok("Ask anything" in term.screen() and "tra-loi" not in term.screen(), "--new: phiên sạch", "\n" + term.screen())
         ask(term, "luot-phien-sach")
-        ok(until(lambda: term.pump(0.3) or code_on(term.screen()), 40) and f"ntlgo{MODE}" in flat(term.screen()), "--new: xin ghép đoạn chat mới và chỉ cách quay lại phiên cũ", "\n" + term.screen())
+        ok(until(lambda: term.pump(0.3) or (code_on(term.screen()) and f"ntlgo{MODE}" in flat(term.screen())), 40), "--new: xin ghép đoạn chat mới và chỉ cách quay lại phiên cũ", "\n" + term.screen())
         ok(len(relay()) and chat.messages.empty(), "phiên sạch không gửi gì vào đoạn chat cũ")
-        term.keys("\x1b", 0.3)
-        term.keys("\x1b", 0.5)
+        interrupt(term)
         ok(until(lambda: term.pump(0.1) or last({l["session"]: l for l in relay() if l["mode"] == MODE})["state"] == "CANCELLED"),
            "hủy lượt chưa ghép trước khi đổi hồ sơ")
     finally:

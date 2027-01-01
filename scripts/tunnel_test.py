@@ -195,6 +195,10 @@ def enter_key(plane, key):
     shown = b""
     while b"hi\xe1\xbb\x87n ra: " not in shown:
         shown += os.read(fd, 4096)
+    import termios
+    if termios.tcgetattr(fd)[3] & termios.ECHO:
+        os.close(fd)
+        raise AssertionError("lời nhắc nhập khóa xuất hiện trước khi tắt echo")
     os.write(fd, (key + "\n").encode())
     try:
         while chunk := os.read(fd, 4096):

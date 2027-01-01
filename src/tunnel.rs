@@ -235,10 +235,10 @@ fn hidden_line(question: &str) -> Res<String> {
     let shown = tcgetattr(&tty).map_err(|e| io("/dev/tty")(e.into()))?;
     let mut hidden = shown.clone();
     hidden.local_modes -= LocalModes::ECHO;
-    write!(tty, "{question}").map_err(io("/dev/tty"))?;
+    // Disable echo before inviting a paste. A fast paste must neither echo nor be flushed.
     tcsetattr(&tty, OptionalActions::Flush, &hidden).map_err(|e| io("/dev/tty")(e.into()))?;
     let mut line = String::new();
-    let read = tty.try_clone().and_then(|t| BufReader::new(t.take(4096)).read_line(&mut line));
+    let read = write!(tty, "{question}").and_then(|_| BufReader::new((&tty).take(4096)).read_line(&mut line));
     let _ = tcsetattr(&tty, OptionalActions::Now, &shown);
     let _ = writeln!(tty);
     read.map_err(io("/dev/tty"))?;
