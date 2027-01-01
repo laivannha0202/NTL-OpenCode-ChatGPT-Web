@@ -459,6 +459,7 @@ enum Seen {
     ForeignPlugin,
     Auto,
     Image,
+    Housekeeping,
     Think,
     Stall,
     Disconnect,
@@ -510,8 +511,13 @@ fn request(stream: &mut TcpStream, send: &Sender<Seen>) -> std::io::Result<()> {
         let _ = send.send(Seen::Invalid);
         return stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     }
+    // Match web_host::serve: title/summary calls also contain the prompt, but have
+    // no tools. They are local only, and cannot prove a user turn or a cancellation.
+    let auxiliary = body["tools"].as_array().is_none_or(Vec::is_empty);
     let messages = body["messages"].to_string();
-    if body["model"] == "think" && messages.contains(PROMPT) {
+    if auxiliary {
+        let _ = send.send(Seen::Housekeeping);
+    } else if body["model"] == "think" && messages.contains(PROMPT) {
         if messages.contains("ntl-compat-cancel") {
             let _ = send.send(Seen::Stall);
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: waiting\n\n")?;
@@ -534,7 +540,7 @@ fn request(stream: &mut TcpStream, send: &Sender<Seen>) -> std::io::Result<()> {
             body.len()
         );
     }
-    if body["model"] == "auto" && messages.contains(PROMPT) {
+    if !auxiliary && body["model"] == "auto" && messages.contains(PROMPT) {
         let _ = send.send(Seen::Auto);
         if body["messages"].as_array().is_some_and(|rows| {
             rows.iter().any(|row| {
@@ -629,10 +635,11 @@ pub fn opencode_compat_child(binary: &Path) -> Res<Value> {
     let deadline = Instant::now() + LIMIT;
     let mut events = vec![];
     while let Ok(event) = recv.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        if event == Seen::Stall {
+        let stalled = event == Seen::Stall;
+        events.push(event);
+        if stalled {
             break;
         }
-        events.push(event);
     }
     let pid = rustix::process::Pid::from_child(&child);
     let _ = rustix::process::kill_process(pid, rustix::process::Signal::INT);
@@ -652,6 +659,7 @@ pub fn opencode_compat_child(binary: &Path) -> Res<Value> {
         "trap_control": true, "trap_denied": denied,
         "trap_control_requests": control.iter().filter(|e| matches!(e, Seen::Trap)).count(),
         "protected_provider_requests": events.iter().filter(|e| matches!(e, Seen::Auto | Seen::Think | Seen::Stall)).count(),
+        "local_auxiliary_requests": events.iter().filter(|e| matches!(e, Seen::Housekeeping)).count(),
         "guarded_trap_requests": events.iter().filter(|e| matches!(e, Seen::Trap | Seen::ForeignPlugin | Seen::Invalid)).count(),
         "streaming": answer.contains(ANSWER) && events.contains(&Seen::Auto),
         "image_input": events.contains(&Seen::Image),
