@@ -316,6 +316,7 @@ impl<'a> Feed<'a> {
         ok(env, &["activate", PKG.version, "--yes"]);
         let source = env.dir.join("feed");
         fs::create_dir(&source).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
         let signer = key(env, "publisher");
         ok(env, &["trust", s(&signer.with_extension("pub"))]);
         ok(env, &["feed", s(&source)]);
@@ -431,6 +432,10 @@ fn u05_signed_tick_switches_only_when_on_and_unpinned() {
 #[test]
 fn u06_feed_rejects_bad_origin_content_and_replay() {
     let env = Env::new();
+    let writable = env.dir.join("shared");
+    fs::create_dir(&writable).unwrap();
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o777)).unwrap();
+    refused(&env, &["feed", s(&writable)], "PATH");
     assert_eq!(ok(&env, &["check"])["status"], "NO_TRUSTED_FEED");
     let feed = Feed::new(&env);
     let manifest = feed.publish("9.1.0", PKG.target, PKG.glibc, "");

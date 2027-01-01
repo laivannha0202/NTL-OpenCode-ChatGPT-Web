@@ -24,7 +24,7 @@ install -m 755 scripts/ntl-update-timer.sh scripts/ntl-release-feed.sh scripts/u
 for tool in scripts/live*.py; do
   case $tool in scripts/live_test_test.py | scripts/live_web_test.py) ;; *) install -m 755 "$tool" "$root/scripts/" ;; esac
 done
-install -m 755 scripts/candidate.py scripts/soak.py "$root/scripts/"
+install -m 755 scripts/candidate.py scripts/soak.py scripts/device_watch.py scripts/pdf_grade.py "$root/scripts/"
 install -m 644 scripts/terminal.py scripts/gui_terminal.py scripts/page.py scripts/cases.py "$root/scripts/"
 cp -r fixtures/sum "$root/fixtures/"
 cp ./*.md LICENSE "$root/"

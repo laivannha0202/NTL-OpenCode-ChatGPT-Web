@@ -20,7 +20,7 @@ PARTS = {
     "local_tests": ["scripts/verify.sh", "scripts/ci-local.sh", "scripts/web_test.py", "scripts/opencode_test.py", "scripts/browser_test.py", "scripts/dashboard_test.py", "scripts/tunnel_test.py", "scripts/terminals_test.py",
                     "scripts/build-release.sh", "scripts/package-linux.sh", "scripts/package_test.sh", "scripts/soak.py", "scripts/bench.py",
                     "scripts/pdf_grade.py", "scripts/pdf_grade_test.py", "scripts/pdf_fixtures.py", "scripts/user-install.py", "scripts/ui_fixture_test.py",
-                    "scripts/user_install_test.py", "scripts/ntl-release-feed.sh", "scripts/ntl-update-timer.sh"],
+                    "scripts/user_install_test.py", "scripts/device_watch.py", "scripts/ntl-release-feed.sh", "scripts/ntl-update-timer.sh"],
     "locks": ["Cargo.lock", "plugin/bun.lock"],
 }
 

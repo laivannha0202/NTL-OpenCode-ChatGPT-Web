@@ -273,7 +273,7 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
     let access = Access::Web {
         trial: (options.trial || first).then_some(mode),
         browser: options.browser,
-        go: Some(guard::Go { mode, session: picked.as_ref().map(|l| l.session.clone()), link: picked.map(|l| l.link_id) }),
+        go: Some(guard::Go { mode, session: picked.map(|l| l.session) }),
     };
     guard::open(paths, &project.root, access, &args, agree)
 }
@@ -309,9 +309,6 @@ const NEW_CHAT: &str = "https://chatgpt.com/";
 /// Brings a lost card back while OpenCode is open, and opens the chat for a session that has none. Each step once per
 /// loss. Runs outside the namespace, beside the tunnel's watch.
 pub struct Recovery {
-    workspace_id: String,
-    /// The link this OpenCode was opened for, until its card is heard.
-    first: Option<String>,
     /// By link: a chat that does not come back must not keep the others of this project from being brought back.
     lost: BTreeMap<String, Lost>,
 }
@@ -345,29 +342,12 @@ fn open_carrier(paths: &Paths, (link, url): (Link, String)) -> Res<()> {
 }
 
 impl Recovery {
-    pub fn new(workspace_id: String, first: Option<String>) -> Self {
-        Self { workspace_id, first, lost: BTreeMap::new() }
+    pub fn new() -> Self {
+        Self { lost: BTreeMap::new() }
     }
 
-    /// Chats to bring back: those a request waits for, and the one this OpenCode was opened for.
-    fn targets(&mut self, paths: &Paths) -> Vec<Link> {
-        // Without a browser there is no card to wait for, however lately it was heard.
-        let running = browser::is_running(paths);
-        let lost = |l: &Link| l.silent() || (l.paired() && !running);
-        let mut targets: Vec<Link> = relay::waiting(paths, &self.workspace_id).into_iter().filter(lost).collect();
-        if let Some(link) = self.first.as_ref().and_then(|id| relay::load(paths, id)) {
-            if !lost(&link) {
-                self.first = None;
-            } else if targets.is_empty() {
-                // Once the user asks in the other mode, that chat is the one to open.
-                targets.push(link);
-            }
-        }
-        targets
-    }
-
-    fn invite(&self, paths: &Paths) {
-        for link in relay::waiting(paths, &self.workspace_id) {
+    fn invite(&self, paths: &Paths, waiting: &[Link]) {
+        for link in waiting {
             let Ok(Some(_)) = relay::take_invitation(paths, &link.link_id) else { continue };
             let how = match open_chat(paths, &link.link_id, NEW_CHAT, false) {
                 Ok(()) => "invite".into(),
@@ -378,9 +358,12 @@ impl Recovery {
     }
 
     /// A new session needs the card of another chat, and none of them is open.
-    fn reopen(&self, paths: &Paths) {
-        let helped = |l: &Link| !l.has_card() && l.mode == WebMode::Auto && relay::could_carry(paths, &l.link_id);
-        let Some(waits) = relay::waiting(paths, &self.workspace_id).into_iter().find(helped) else { return };
+    fn reopen(&self, paths: &Paths, waiting: &[Link]) {
+        let Some(waits) =
+            waiting.iter().find(|l| !l.has_card() && l.mode == WebMode::Auto && relay::could_carry(paths, &l.link_id))
+        else {
+            return;
+        };
         let running = browser::is_running(paths);
         // However lately a card was heard, it went with its browser. One that runs may hold the chat of the other mode only.
         if running && (waits.offered() || relay::can_carry(paths, &waits.link_id)) {
@@ -393,31 +376,39 @@ impl Recovery {
         };
     }
 
-    pub fn tick(&mut self, paths: &Paths) {
+    pub fn tick(&mut self, paths: &Paths, waiting: &[Link]) {
+        // An idle terminal is not permission to reopen a window the user closed.
+        if waiting.is_empty() {
+            self.lost.clear();
+            return;
+        }
         if windows::locked() {
             // Every step waits for the user to come back, and is then taken from the start.
             self.lost.clear();
-            for link in relay::waiting(paths, &self.workspace_id) {
+            for link in waiting {
                 if !link.card_alive() && link.recovery().is_none_or(|(how, _)| how != LOCKED) {
                     let _ = relay::recovering(paths, &link.link_id, LOCKED);
                 }
             }
             return;
         }
-        self.invite(paths);
-        if settings::load(paths).recover_windows {
-            self.reopen(paths);
-        }
-        let targets = if settings::load(paths).recover_windows { self.targets(paths) } else { vec![] };
-        self.lost.retain(|id, _| targets.iter().any(|l| l.link_id == *id));
-        // No card can be heard through a tunnel that is off, whatever window is open. Through one that was just turned on
-        // the cards of open windows ask again by themselves, and replacing their windows would only get in the way.
-        let young = || browser::is_running(paths) && tunnel::since(paths).is_some_and(|at| now() < at + GRACE_S);
-        if targets.is_empty() || (tunnel::configured(paths) && (!tunnel::up(paths) || young())) {
+        self.invite(paths, waiting);
+        if !settings::load(paths).recover_windows {
+            self.lost.clear();
             return;
         }
-        for link in targets {
-            self.bring_back(paths, &link);
+        self.reopen(paths, waiting);
+        let running = browser::is_running(paths);
+        let lost = |l: &Link| l.silent() || (l.paired() && !running);
+        self.lost.retain(|id, _| waiting.iter().any(|l| l.link_id == *id && lost(l)));
+        // No card can be heard through a tunnel that is off, whatever window is open. Through one that was just turned on
+        // the cards of open windows ask again by themselves, and replacing their windows would only get in the way.
+        let young = || running && tunnel::since(paths).is_some_and(|at| now() < at + GRACE_S);
+        if tunnel::configured(paths) && (!tunnel::up(paths) || young()) {
+            return;
+        }
+        for link in waiting.iter().filter(|l| lost(l)) {
+            self.bring_back(paths, link);
         }
     }
 

@@ -63,4 +63,18 @@ ntl browser close              # đóng Brave của NTL, giữ đăng nhập
 
 Gõ `opencode` như thường vẫn là OpenCode của bạn, với provider của bạn, và **không** được `ntl` bảo vệ chi phí. Chỉ `ntl go` và `ntl open` có lớp đó.
 
-Về 0.6.1: đóng OpenCode, rồi chạy `tunnel start` bằng binary 0.6.1. Dữ liệu dùng chung, không phải ghép lại. Chi tiết: [update.vi.md](update.vi.md). Đã thử tới đâu: [v6-2-matrix.md](v6-2-matrix.md).
+Không hạ bản khi còn phiên, tunnel đang làm việc hoặc kết quả cần đối soát. [Cập nhật và quay lui](update.vi.md). [Ma trận cũ V6.2](v6-2-matrix.md) không phải biên bản của V6.2.1.
+
+## Một lượt đi và về
+
+```text
+ntl go: src/resume.rs::go → src/guard.rs::open (rào mạng, lease, OpenCode standalone)
+  OpenCode: plugin/ntl-web/server.ts → HTTP loopback → src/web_host.rs::Host::serve
+  Rust: src/relay.rs::queue → thẻ src/relay.html hỏi next qua tunnel-client / src/mcp.rs::call_tool
+  ChatGPT Web: ui/message nếu đủ điều kiện → công cụ MCP trong phạm vi → submit_reply
+  Rust: src/relay.rs::reply → lưu kết quả → src/web_host.rs::Host::wait → OpenCode
+```
+
+`open_relay` ghép thẻ, không phải xác nhận chế độ. `relay_sent` nhận biên nhận giao tin, không phải câu trả lời. Chỉ áp bản vá vào cây chính sau khi xem và duyệt.
+
+Đo thụ động khi tự kiểm khóa máy hoặc mất mạng: `scripts/device_watch.py --seconds 720 > thiet-bi.jsonl`. Công cụ không khóa, ngắt mạng hoặc cho máy ngủ. Trạng thái đường truyền vật lý không chứng minh đã kết nối với dịch vụ.

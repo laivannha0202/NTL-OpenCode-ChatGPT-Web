@@ -95,9 +95,11 @@ esac
     (state / "web-proof.json").write_text(json.dumps({"auto": {"account_epoch": epoch, "last": round_, "confirmed": {"round": round_, "seen": "auto", "at": at}, "task_done_at": None}}))
     (state / "relay" / link).mkdir(parents=True, exist_ok=True)
 
-    def card(silent, conversation="mot"):
+    def card(silent, conversation="mot", pending=True):
+        turn = {"id": "t", "key": "k", "state": "QUEUED", "text": "x", "token_sha256": "", "task_id": "k",
+                "deadline": int(time.time()) + 900, "trail": [["QUEUED", int(time.time() * 1000)]]} if pending else None
         (state / "relay" / link / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": link, "workspace_id": record["workspace_id"], "session": "ses_a", "mode": "auto", "created_at": at,
-            "account_epoch": epoch, "code_sha256": "", "turn": None, "card": {"secret_sha256": "", "mock": False, "seen_at": int(time.time()) - silent, "conversation": conversation}}))
+            "account_epoch": epoch, "code_sha256": "", "turn": turn, "card": {"secret_sha256": "", "mock": False, "seen_at": int(time.time()) - silent, "conversation": conversation}}))
     chat = f"{ENV['NTL_BROWSER_URL']}c/68a1b2c3-aaaa"
     (state / "relay" / link / "chat.json").write_text(json.dumps({"url": "https://chatgpt.com/c/68a1b2c3-aaaa", "conversation": "mot"}))
     argv = lambda: (WORK / "argv").read_text().splitlines()
@@ -113,6 +115,8 @@ esac
     card(0)
     ok(go(3) == [], "thẻ còn sống: ntl go không mở cửa sổ hay thẻ nào")
     ntl("browser", "close")
+    card(500, pending=False)
+    ok(go(3) == [], "TUI rảnh, thẻ đã ghép vắng: không mở Brave cho đến khi có việc")
     card(0)
     began = time.time()
     lines = go(5)
@@ -140,14 +144,14 @@ esac
             (folder / "chat.json").write_text(json.dumps({"url": f"https://chatgpt.com/c/{chat}", "conversation": "ba"}))
     old = {"secret_sha256": "", "mock": False, "seen_at": int(time.time()) - 500, "conversation": "ba", "begins_chats": True}
     # Mở bằng ntl go auto, rồi hỏi ở Think: đoạn chat Think là thứ cần mở, dù thẻ Auto cũng vắng.
-    card(500)
+    card(500, pending=False)
     waits("b" * 16, "think", "ses_a", "68a1b2c3-bbbb", old)
     ntl("browser", "close")
     lines = go(5)
     ok(len(lines) == 1 and lines[0].endswith("/c/68a1b2c3-bbbb"), "yêu cầu chờ ở Think: mở đúng đoạn chat Think, một cửa sổ", lines)
     shutil.rmtree(state / "relay" / ("b" * 16))
     # Repo mới ở Auto khi trình duyệt đã đóng: một đoạn chat Auto đã lưu là đủ để chở, không khôi phục mọi cửa sổ cũ.
-    card(500)
+    card(500, pending=False)
     kept = json.loads((state / "relay" / link / "link.json").read_text())
     kept["card"].update(begins_chats=True, subject="fixture-owner")
     (state / "relay" / link / "link.json").write_text(json.dumps(kept))
@@ -158,8 +162,6 @@ esac
     # Phiên dùng cuối có đoạn chat do thẻ khác mở, chưa ai lưu địa chỉ: câu sau cũng đi qua thẻ khác, nên cũng chỉ cần một cửa sổ.
     card(500)
     waits("c" * 16, "auto", "ses_moi", card={**old, "seen_at": 0, "begins_chats": False})
-    late = state / "relay" / ("c" * 16) / "link.json"
-    late.write_text(json.dumps({**json.loads(late.read_text()), "turn": None}))
     (state / "relay" / link / "link.json").write_text(json.dumps(kept))
     ntl("browser", "close")
     lines = go(5, "--session", "ses_moi")

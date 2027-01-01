@@ -892,7 +892,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Profile { command } => profile::run(paths, Project::find(paths, &dir), command),
         Cmd::Dashboard { command } => dashboard::run(paths, Project::find(paths, &dir), command),
         Cmd::Skills { command } => skills::run(paths, Project::find(paths, &dir), command),
-        Cmd::Update { command } => update::run(paths, Project::find(paths, &dir), command),
+        Cmd::Update { command } => update::run(paths, command),
         Cmd::Improve { command } => improve::run(paths, Project::find(paths, &dir), command),
         Cmd::Settings { name, value } => settings::run(paths, name.as_deref().zip(value.as_deref())),
         Cmd::Attach { session, command } => attach::run(paths, &dir, &session, command, None),

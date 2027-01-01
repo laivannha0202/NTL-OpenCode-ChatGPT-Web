@@ -1,7 +1,7 @@
 //! Local package installation and a separately configured, signed stable release feed.
 #[path = "update/feed.rs"]
 mod stable;
-use crate::config::{DEFAULT_PROFILE, Paths, Project, valid_profile};
+use crate::config::{DEFAULT_PROFILE, Paths, valid_profile};
 use crate::util::{NtlError, Res, atomic_write, err, fault, io, now, private_dir, random_hex, sha256, sync_dir};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -791,7 +791,7 @@ fn remove(paths: &Paths, version: &str) -> Res<Value> {
     Ok(json!({"removed": version, "current": current}))
 }
 
-pub fn run(paths: &Paths, _project: Res<Project>, command: Cmd) -> Res<Value> {
+pub fn run(paths: &Paths, command: Cmd) -> Res<Value> {
     match command {
         Cmd::Trust { keyfile, yes } => trust(paths, &keyfile, yes),
         Cmd::Check { file: Some(file) } => check(paths, &file),

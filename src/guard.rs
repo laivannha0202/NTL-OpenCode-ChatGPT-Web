@@ -97,7 +97,6 @@ impl Profile {
 #[derive(Clone)]
 pub struct Go {
     pub mode: WebMode,
-    pub link: Option<String>,
     /// The session of that link. It may have been left in the other mode.
     pub session: Option<String>,
 }
@@ -658,12 +657,17 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         let ticket = lease.session();
         let workspace = project.workspace_id;
         let mut tunnel_used = go.is_none() && tunnel::configured(&own);
-        let mut recovery = browser.then(|| Recovery::new(workspace.clone(), go.and_then(|g| g.link)));
+        let mut recovery = browser.then(Recovery::new);
         std::thread::spawn(move || {
             let mut checked = Instant::now();
             let (mut wall, mut ran) = (now(), Instant::now());
             while ticket.active(&own) {
-                if !tunnel_used && tunnel::configured(&own) && !relay::waiting(&own, &workspace).is_empty() {
+                let waiting = if recovery.is_some() || !tunnel_used && tunnel::configured(&own) {
+                    relay::waiting(&own, &workspace)
+                } else {
+                    Vec::new()
+                };
+                if !tunnel_used && !waiting.is_empty() && tunnel::configured(&own) {
                     tunnel_used = ticket.start_tunnel(&own).is_ok();
                     checked = Instant::now();
                 }
@@ -674,7 +678,7 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
                 }
                 (wall, ran) = (now(), Instant::now());
                 if let Some(recovery) = &mut recovery {
-                    recovery.tick(&own);
+                    recovery.tick(&own, &waiting);
                 }
                 std::thread::sleep(CARD_CHECK);
                 if tunnel_used && checked.elapsed() >= TUNNEL_CHECK {

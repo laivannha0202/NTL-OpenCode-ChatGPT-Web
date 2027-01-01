@@ -22,6 +22,7 @@ Từ thư mục gói đã kích hoạt, dùng `scripts/user-install.py install` 
 Chủ dự án ký ngoài máy khách: `bash scripts/ntl-release-feed.sh THƯ_MỤC_RIÊNG GÓI.tar.gz BINARY_ĐÃ_KIỂM KHÓA_KÝ`. Chỉ chuyển thư mục phát hành tới máy khách. Đối chiếu khóa công khai Ed25519 qua kênh độc lập trước khi đăng ký. Không dùng khóa trong gói.
 
 ```sh
+# Nguồn nằm ngoài Git, do chính bạn sở hữu, không cho nhóm hay người khác ghi.
 ntl update trust /đường/dẫn/nhà-phát-hành.pub
 ntl update feed /đường/dẫn/nguồn-stable
 ntl update check

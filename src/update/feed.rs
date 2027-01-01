@@ -128,8 +128,13 @@ fn save(paths: &Paths, state: &State) -> Res<()> {
 
 fn owned_feed(path: &Path) -> Res<PathBuf> {
     let directory = fs::canonicalize(path).map_err(io(path.display()))?;
-    if !directory.is_dir() || directory.ancestors().any(|p| p.join(".git").exists()) {
-        return err("PATH", "nguồn stable phải là thư mục riêng ngoài cây Git");
+    let meta = directory.metadata().map_err(io(directory.display()))?;
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::getuid().as_raw()
+        || meta.mode() & 0o022 != 0
+        || directory.ancestors().any(|p| p.join(".git").exists())
+    {
+        return err("PATH", "nguồn stable phải do bạn sở hữu, không cho nhóm/người khác ghi và nằm ngoài cây Git");
     }
     Ok(directory)
 }
@@ -222,9 +227,16 @@ pub(crate) fn status(paths: &Paths) -> Res<Value> {
 pub(crate) fn trigger_on_launch(paths: &Paths) {
     let versions = versions_dir(paths);
     if state(paths).is_ok_and(|s| s.auto && s.pin.is_none() && s.source.is_some() && due(&s)) {
-        let mut command = Command::new(versions.join("current/ntl"));
+        let mut command = Command::new("/usr/bin/timeout");
+        let mut path = paths.home.join(".opencode/bin").into_os_string();
+        path.push(":/usr/local/bin:/usr/bin:/bin");
         command
+            .args(["--kill-after=5", "240"])
+            .arg(versions.join("current/ntl"))
             .args(["--json", "update", "tick"])
+            .env_clear()
+            .env("HOME", &paths.home)
+            .env("PATH", path)
             .envs(paths.inherited())
             .current_dir(&paths.home)
             .stdin(Stdio::null())
