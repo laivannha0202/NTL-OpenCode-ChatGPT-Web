@@ -1,0 +1,4458 @@
+{
+ "schema_version": 2,
+ "candidate": {
+  "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+  "binary_bytes": 8705632,
+  "version": "ntl 0.6.2",
+  "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+  "source_tree": "0ee118ff2f269d6fb23818db95f688ac50733094",
+  "source_clean": true,
+  "cargo_lock_sha256": "736efdc00a47f73ca0bf1024d1a6e264f1a32d773c9c79c8d6126305acc20ce3",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+  "target": "x86_64-unknown-linux-gnu",
+  "features": "default",
+  "build": "cargo build --release --locked",
+  "rustflags": null,
+  "opencode": "opencode v2.7.0",
+  "browser": "Brave Browser 159.1.101.68",
+  "tunnel_client": "0.0.23+72a71696e39463b60e1b9a9eb87fe98d75c3aec1",
+  "parts_sha256": {
+   "plugin": "699297cfa272d565c7ee9737ccdd61283c81ac88cc3124ec07eb690917e58847",
+   "card": "5824b8f9be47d4caa826e0c10d557b59731279ec521a5e2f62b95e7352d4c0b5",
+   "dashboard": "558b8cb4453db1654dc90af032a07cd64e9e20bf9437734b116f37fad3e941fe",
+   "live_tests": "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+   "local_tests": "1d3ae4010a17c16791be9c5bbe2bdae23338ca3e00a81039ea73c15d66d84048",
+   "locks": "2e7c0f81e5f92f3a0aded1791e9f94e944df1736d3873a0ac4ef46d0846ca691"
+  }
+ },
+ "items": [
+  {
+   "id": "P0-01",
+   "title": "Hai model trong /models, đổi qua lại cùng TUI",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L5-positive",
+     "auto"
+    ],
+    [
+     "L5-positive",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v62.rs",
+    "scripts/web_test.py",
+    "scripts/opencode_test.py"
+   ],
+   "proved": "Một ntl go có đủ hai model. Auto → Think → Auto trong cùng TUI và cùng phiên: ba câu trả lời khác nhau, mỗi lượt gửi một lần, 0 lần bấm.",
+   "limits": "Model chọn đoạn chat đã ghép. NTL không tự bật Think trên trang ChatGPT."
+  },
+  {
+   "id": "P0-02",
+   "title": "Ghép, mở lại, ít cửa sổ, nguồn chế độ trung thực",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "USER_CONFIRMED",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L0-A",
+     "auto"
+    ],
+    [
+     "L0-B",
+     "auto"
+    ],
+    [
+     "L0-B",
+     "think"
+    ],
+    [
+     "L0-C",
+     "auto"
+    ],
+    [
+     "L0-C",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v62.rs",
+    "scripts/browser_test.py",
+    "scripts/web_test.py"
+   ],
+   "proved": "Repo mới với Auto, thẻ sống và Brave đã đóng: 0 thao tác ngoài OpenCode. Brave đóng thì từ 0 lên đúng 1 cửa sổ ở cả hai chế độ.",
+   "limits": "Think ở repo mới cần người dùng bật Think và gửi một lần: host không có API chọn hay đọc chế độ. Đoạn chat Auto do thẻ mở ghi nguồn chế độ UNKNOWN. Mất chat và hết đăng nhập chỉ thử bằng trang giả."
+  },
+  {
+   "id": "P0-03",
+   "title": "Nhiều phiên, xung đột, tách riêng",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L11-overlap",
+     "auto"
+    ],
+    [
+     "L11-overlap",
+     "think"
+    ],
+    [
+     "L11-conflict",
+     "auto"
+    ],
+    [
+     "L6",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/v61.rs",
+    "tests/v62.rs",
+    "scripts/soak.py"
+   ],
+   "proved": "Auto và Think sửa hai repo, hai khoảng từ SENT tới trả lời giao nhau thật. Hai phiên sửa cùng tệp: báo CONFLICT, giữ cả hai bản vá, người dùng chọn. Hủy một phiên, phiên kia vẫn xong.",
+   "limits": "Ca thật có hai lượt chồng nhau. Tám luồng chỉ thử với host giả."
+  },
+  {
+   "id": "P0-04",
+   "title": "Không mất, không gửi trùng, phục hồi",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "R3",
+     "auto"
+    ],
+    [
+     "R3",
+     "think"
+    ],
+    [
+     "L9-tunnel",
+     "auto"
+    ],
+    [
+     "NEN-THU-NHO",
+     "auto"
+    ],
+    [
+     "NEN-THU-NHO",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v51.rs",
+    "tests/v61.rs",
+    "tests/v62.rs",
+    "scripts/tunnel_test.py",
+    "scripts/soak.py"
+   ],
+   "proved": "Đóng OpenCode khi ChatGPT đang làm rồi mở lại: đọc đúng câu đã lưu, không gửi lại. Giết tunnel-client rồi hỏi: tự nối lại, gửi một lần. Cửa sổ thu nhỏ 11 phút vẫn trả lời. Soak 61 phút có sự cố: 0 lượt mất, trùng hay lạc.",
+   "limits": "Chưa thử khóa hoặc ngủ máy trên 5 phút, rút mạng thật, và cửa sổ bị che 11 phút bằng ứng viên này. ChatGPT gỡ thẻ đúng lúc nó cầm yêu cầu thì ntl báo DELIVERY_UNKNOWN và để bạn quyết định."
+  },
+  {
+   "id": "P1-01",
+   "title": "Ảnh clipboard, kéo thả, PDF trên terminal thật",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL"
+   ],
+   "cases": [
+    [
+     "L10-xfce",
+     "auto"
+    ],
+    [
+     "L10-vscode",
+     "think"
+    ],
+    [
+     "L10-anh",
+     "auto"
+    ],
+    [
+     "L10-anh",
+     "think"
+    ],
+    [
+     "L10-pdf",
+     "auto"
+    ],
+    [
+     "L10-pdf",
+     "think"
+    ],
+    [
+     "L10-khay",
+     "auto"
+    ],
+    [
+     "L10-khay",
+     "think"
+    ],
+    [
+     "L10-ui",
+     "auto"
+    ],
+    [
+     "L10-ui",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/terminals_test.py",
+    "tests/attach.rs"
+   ],
+   "proved": "Ctrl+V một bitmap trong cửa sổ xfce4-terminal và VS Code thật. Hai ảnh đúng thứ tự, PDF chỉ có hình và khay được mở đủ. Sửa giao diện từ ảnh ở cả hai chế độ, đo lại ở hai cỡ màn hình.",
+   "limits": "PDF ở Auto đạt 1 trên 3 lần: cả ba lần ChatGPT đều mở tệp, một lần không nộp câu trả lời, một lần đọc sai. PDF ở Think đạt. Hai cửa sổ terminal chạy trong một màn hình X lồng để không đụng clipboard của người dùng. XFCE thử thật với Auto, VS Code với Think. Kéo thả thử bằng đường dẫn mà terminal dán vào, không bằng chuột."
+  },
+  {
+   "id": "P1-02",
+   "title": "Tệp đính kèm bền và tách phiên",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL"
+   ],
+   "cases": [
+    [
+     "L10-khay",
+     "auto"
+    ],
+    [
+     "L10-khay",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v61.rs",
+    "tests/v62.rs",
+    "tests/attach.rs"
+   ],
+   "proved": "Khay nhớ chế độ. Tệp chọn cho Auto không sang Think khi chưa được chuyển bằng lệnh.",
+   "limits": ""
+  },
+  {
+   "id": "P1-03",
+   "title": "Bằng chứng chế độ, hồ sơ, tunnel, keyring",
+   "status": "PARTIAL",
+   "kinds": [
+    "WEB_REAL",
+    "USER_CONFIRMED",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L9-tunnel",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/profile.rs",
+    "tests/v62.rs",
+    "scripts/keyring_test.py",
+    "scripts/tunnel_test.py"
+   ],
+   "proved": "Ghi riêng chế độ được yêu cầu, nguồn xác nhận và hạn. Hạn được xét ở từng yêu cầu. Hai hồ sơ giả A → B → A không lẫn dữ liệu.",
+   "limits": "Chưa có tài khoản ChatGPT thật thứ hai để đổi qua lại. Bài keyring không nằm trong nhóm kiểm tra cục bộ vì cần desktop."
+  },
+  {
+   "id": "P1-04",
+   "title": "Dashboard và điều khiển trong OpenCode",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/dashboard.rs",
+    "scripts/dashboard_test.py",
+    "scripts/web_test.py"
+   ],
+   "proved": "Dashboard hiện nguồn chế độ và điều đang chờ. Mở bằng địa chỉ thường, không bí mật trong URL hay argv. Các lệnh /ntl-* chạy trong OpenCode thật.",
+   "limits": "Trình duyệt thật, dữ liệu giả."
+  },
+  {
+   "id": "P1-05",
+   "title": "Tiến độ thật, kết quả gọn",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L4",
+     "auto"
+    ],
+    [
+     "L4",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v62.rs",
+    "scripts/web_test.py"
+   ],
+   "proved": "Các giai đoạn hiện theo sự kiện thật. Thời gian tính từ lúc bắt đầu, kèm số lần đã gửi.",
+   "limits": "Câu trả lời về một khối, không hiện dần từng chữ."
+  },
+  {
+   "id": "P1-06",
+   "title": "Skill, context lớn, tự sửa",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L4",
+     "auto"
+    ],
+    [
+     "L4",
+     "think"
+    ],
+    [
+     "L4-nho",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/skills.rs",
+    "tests/improve.rs",
+    "tests/v61.rs",
+    "scripts/bench.py"
+   ],
+   "proved": "Ca thật: test đỏ, vá nhiều tệp, test xanh, bài chấm ngoài đạt. Bản vá đầu sai rồi sửa tiếp trong cùng task đạt với client giả. Đo tới 50.000 tệp.",
+   "limits": "ChatGPT thật vá đúng ngay lần đầu ở mọi ca, nên vòng sửa sau bản vá hỏng chưa có bằng chứng thật."
+  },
+  {
+   "id": "P1-07",
+   "title": "Bằng chứng, bộ chấm, kiểm tra cục bộ",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/cases.py",
+    "scripts/candidate.py",
+    "scripts/report_v62.py",
+    "scripts/live_v62.py",
+    "scripts/verify.sh"
+   ],
+   "proved": "Mỗi ca có tên, nhóm thiếu ca thì hỏng. Bộ chấm bắt được các báo cáo cố ý làm sai: nhầm chế độ, gửi hai lần, chồng nhau giả, bỏ quên ảnh, khác binary.",
+   "limits": ""
+  },
+  {
+   "id": "P1-08",
+   "title": "Gói Linux, nâng cấp, quay lại",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/ci-local.sh",
+    "scripts/package_test.sh"
+   ],
+   "proved": "Gói tạo từ clone sạch, không mạng. Trong HOME tạm: cài, nâng từ 0.6.1, quay lại, gỡ, việc cũ vẫn đọc được.",
+   "limits": "Gói cần glibc 2.39 trở lên."
+  },
+  {
+   "id": "ATT-01",
+   "title": "Một giới hạn cho tệp dán thẳng và khay",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/v61.rs",
+    "src/attach.rs"
+   ],
+   "proved": "Đếm chung byte gốc, số tệp và số trang PDF của hai đường.",
+   "limits": ""
+  },
+  {
+   "id": "ATT-02",
+   "title": "Khay không mất tệp khi giao việc hỏng",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/v61.rs"
+   ],
+   "proved": "Sập giữa chừng hoặc lỗi đĩa: tệp còn trong khay, hoặc nằm trong đúng một lượt.",
+   "limits": ""
+  },
+  {
+   "id": "LOCAL-A",
+   "title": "Tắt Actions trong cài đặt của repo",
+   "status": "BLOCKED",
+   "kinds": [],
+   "cases": [],
+   "tests": [],
+   "proved": "API công khai: ba lần chạy, đều hỏng, không lần nào đang chạy. main không đòi check nào.",
+   "limits": "REMOTE_UNVERIFIED: máy không có quyền quản trị repo. Chủ repo tắt ở Settings → Actions → General."
+  },
+  {
+   "id": "LOCAL-B",
+   "title": "Không còn workflow",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/check_no_actions.py"
+   ],
+   "proved": "Không có trong cây, index, HEAD và gói. Thêm lại thì kiểm tra hỏng.",
+   "limits": "origin/main còn hai tệp cho tới khi nhánh này được đưa lên."
+  },
+  {
+   "id": "LOCAL-C",
+   "title": "Kiểm tra và đóng gói không cần GitHub",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/ci-local.sh",
+    "scripts/verify.sh"
+   ],
+   "proved": "Clone sạch trong vùng không có mạng, chỉ dùng cache phụ thuộc đã chuẩn bị.",
+   "limits": ""
+  },
+  {
+   "id": "LOCAL-D",
+   "title": "Chuyển đủ các bước workflow cũ",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "docs/v6-2-local-checks.md"
+   ],
+   "proved": "Bảng ánh xạ từng bước cũ sang lệnh tại máy.",
+   "limits": ""
+  },
+  {
+   "id": "L0",
+   "title": "Bốn trạng thái khởi động",
+   "status": "PARTIAL",
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L0-A",
+     "auto"
+    ],
+    [
+     "L0-B",
+     "auto"
+    ],
+    [
+     "L0-B",
+     "think"
+    ],
+    [
+     "L0-C",
+     "auto"
+    ],
+    [
+     "L0-C",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/browser_test.py",
+    "scripts/web_test.py"
+   ],
+   "proved": "A, B, C với Auto và B, C với Think chạy thật.",
+   "limits": "A với Think cần ghép tay một lần. D chỉ thử với trang giả."
+  },
+  {
+   "id": "L1",
+   "title": "Plugin thật đọc đúng repo",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL"
+   ],
+   "cases": [
+    [
+     "L1",
+     "auto"
+    ],
+    [
+     "L1",
+     "think"
+    ]
+   ],
+   "tests": [],
+   "proved": "Gọi ping và đọc mã ngẫu nhiên không có trong câu hỏi.",
+   "limits": ""
+  },
+  {
+   "id": "L2",
+   "title": "Hỏi và nhận trong cùng phiên",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL"
+   ],
+   "cases": [
+    [
+     "L2",
+     "auto"
+    ],
+    [
+     "L2",
+     "think"
+    ]
+   ],
+   "tests": [],
+   "proved": "Một tin gửi, một câu trả lời đúng.",
+   "limits": "Think thử ở repo đã ghép."
+  },
+  {
+   "id": "L3",
+   "title": "Hỏi tiếp, mở lại",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL"
+   ],
+   "cases": [
+    [
+     "L3",
+     "auto"
+    ],
+    [
+     "L3",
+     "think"
+    ],
+    [
+     "R2",
+     "auto"
+    ],
+    [
+     "R2",
+     "think"
+    ]
+   ],
+   "tests": [],
+   "proved": "Câu sau dùng chi tiết của câu trước. Mở lại vẫn đúng phiên.",
+   "limits": ""
+  },
+  {
+   "id": "L4",
+   "title": "Sửa nhiều tệp",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L4",
+     "auto"
+    ],
+    [
+     "L4",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/web_test.py"
+   ],
+   "proved": "Test đỏ, vá, test xanh, diff. Cây chính không đổi khi chưa /ntl-take.",
+   "limits": "L4-retry chỉ có với client giả."
+  },
+  {
+   "id": "L5",
+   "title": "Đổi model",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L5-positive",
+     "auto"
+    ],
+    [
+     "L5-positive",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/web_test.py",
+    "tests/v62.rs"
+   ],
+   "proved": "L5-positive chạy thật. L5-negative: chế độ chưa ghép thì không gửi sang chế độ kia.",
+   "limits": "L5-negative dùng host giả."
+  },
+  {
+   "id": "L6",
+   "title": "Hủy",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L6",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/v51.rs",
+    "tests/v61.rs",
+    "scripts/web_test.py"
+   ],
+   "proved": "Hủy khi ChatGPT đang viết. Phiên khác xong bình thường, câu trả lời muộn bị từ chối.",
+   "limits": "Host không xác nhận đã dừng: REMOTE_CANCEL_UNKNOWN. Các thời điểm hủy khác dùng host giả."
+  },
+  {
+   "id": "L7",
+   "title": "Kiểm soát đường gọi và phí",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/opencode_test.py",
+    "tests/v6.rs"
+   ],
+   "proved": "Khóa giả ở nhiều nguồn và provider bẫy: 0 yêu cầu khi chạy ntl go. opencode thường có gọi bẫy.",
+   "limits": "opencode thường không được bảo vệ."
+  },
+  {
+   "id": "L8",
+   "title": "Chạy nền",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "NEN-THU-NHO",
+     "auto"
+    ],
+    [
+     "NEN-THU-NHO",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/browser_test.py"
+   ],
+   "proved": "Thu nhỏ 11 phút rồi hỏi, cả hai chế độ.",
+   "limits": "Cửa sổ bị che và chat rất dài chưa đo riêng."
+  },
+  {
+   "id": "L9",
+   "title": "Mất kết nối",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "L9-tunnel",
+     "auto"
+    ],
+    [
+     "R3",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "scripts/tunnel_test.py",
+    "scripts/web_test.py",
+    "scripts/soak.py"
+   ],
+   "proved": "Tunnel chết trước khi gửi và OpenCode đóng khi đang làm.",
+   "limits": "Ngủ máy, khóa lâu và rút mạng thật: NOT_RUN."
+  },
+  {
+   "id": "L10",
+   "title": "Ảnh, khay, PDF, sửa giao diện",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL"
+   ],
+   "cases": [
+    [
+     "L10-anh",
+     "auto"
+    ],
+    [
+     "L10-anh",
+     "think"
+    ],
+    [
+     "L10-pdf",
+     "auto"
+    ],
+    [
+     "L10-pdf",
+     "think"
+    ],
+    [
+     "L10-khay",
+     "auto"
+    ],
+    [
+     "L10-khay",
+     "think"
+    ],
+    [
+     "L10-ui",
+     "auto"
+    ],
+    [
+     "L10-ui",
+     "think"
+    ],
+    [
+     "L10-xfce",
+     "auto"
+    ],
+    [
+     "L10-vscode",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/terminals_test.py"
+   ],
+   "proved": "Tập tệp đã mở đối chiếu với tập tệp đã gửi.",
+   "limits": "PDF ở Auto đạt 1 trên 3 lần: cả ba lần ChatGPT đều mở tệp, một lần không nộp câu trả lời, một lần đọc sai. PDF ở Think đạt. Mỗi terminal thật thử với một chế độ."
+  },
+  {
+   "id": "L11",
+   "title": "Nhiều dự án và phiên",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "LOCAL"
+   ],
+   "cases": [
+    [
+     "L11-overlap",
+     "auto"
+    ],
+    [
+     "L11-overlap",
+     "think"
+    ],
+    [
+     "L11-conflict",
+     "auto"
+    ]
+   ],
+   "tests": [
+    "tests/profile.rs",
+    "scripts/soak.py"
+   ],
+   "proved": "Tách riêng, xung đột và chồng nhau đều có ca thật.",
+   "limits": "L11-profile chỉ thử với hai hồ sơ giả."
+  },
+  {
+   "id": "L12",
+   "title": "Dashboard, skill, tự cải tiến",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/dashboard_test.py",
+    "tests/skills.rs",
+    "tests/improve.rs",
+    "tests/context.rs"
+   ],
+   "proved": "Trình duyệt thật với dữ liệu giả. Tự cải tiến chạy trên bản sao.",
+   "limits": "Không dùng hồ sơ cá nhân thật."
+  },
+  {
+   "id": "L13",
+   "title": "Gói và kiểm tra tại máy",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "scripts/ci-local.sh",
+    "scripts/package_test.sh",
+    "scripts/check_no_actions.py"
+   ],
+   "proved": "Cài, nâng cấp, quay lại, gỡ, checksum và manifest.",
+   "limits": ""
+  },
+  {
+   "id": "R1",
+   "title": "Ảnh → sửa giao diện → kết quả tại chỗ",
+   "status": "PARTIAL",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL"
+   ],
+   "cases": [
+    [
+     "L10-ui",
+     "auto"
+    ],
+    [
+     "L10-ui",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/live_v62.py"
+   ],
+   "proved": "Một câu lệnh kèm ảnh, sửa HTML và CSS, đo lại độc lập, trả lời trong TUI ở cả hai chế độ.",
+   "limits": "Model chọn bằng lệnh ntl go, ảnh đưa vào như khi kéo thả. Chưa gộp /models và Ctrl+V vào cùng một ca; hai bước đó đạt ở ca riêng."
+  },
+  {
+   "id": "R2",
+   "title": "Mở lại khi Brave đóng",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "R2",
+     "auto"
+    ],
+    [
+     "R2",
+     "think"
+    ]
+   ],
+   "tests": [
+    "scripts/browser_test.py"
+   ],
+   "proved": "Từ 0 lên đúng 1 cửa sổ, đúng phiên OpenCode cũ. Với Auto, câu hỏi đi vào một đoạn chat mới kèm lịch sử khi đoạn chat trước do thẻ mở.",
+   "limits": ""
+  },
+  {
+   "id": "R3",
+   "title": "TUI ngắt, kết quả còn",
+   "status": "PASS",
+   "needs_web": true,
+   "kinds": [
+    "WEB_REAL",
+    "MOCK"
+   ],
+   "cases": [
+    [
+     "R3",
+     "auto"
+    ],
+    [
+     "R3",
+     "think"
+    ]
+   ],
+   "tests": [
+    "tests/v61.rs",
+    "tests/v51.rs"
+   ],
+   "proved": "Mở lại đọc đúng câu đã lưu, không lượt mới. Kết quả muộn sau khi hủy bị từ chối.",
+   "limits": ""
+  },
+  {
+   "id": "R4",
+   "title": "Khay và tệp trực tiếp qua lỗi giao việc",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/v61.rs",
+    "tests/v62.rs"
+   ],
+   "proved": "Lỗi gây bằng fixture, phục hồi, đúng thứ tự, mỗi tệp dùng một lần.",
+   "limits": "Không gây lỗi với ChatGPT thật."
+  },
+  {
+   "id": "R5",
+   "title": "Mỗi lỗi một chỉ dẫn",
+   "status": "PASS",
+   "kinds": [
+    "LOCAL",
+    "MOCK"
+   ],
+   "cases": [],
+   "tests": [
+    "tests/v62.rs",
+    "tests/profile.rs",
+    "scripts/web_test.py",
+    "scripts/opencode_test.py",
+    "scripts/tunnel_test.py"
+   ],
+   "proved": "Quyền, chế độ, hạn xác nhận, khóa, tunnel, provider lạ và đổi hồ sơ: dừng và nói cách sửa, không gửi sang nơi khác.",
+   "limits": "Hết hạn mức thật không được tạo ra để thử."
+  }
+ ],
+ "live": [
+  {
+   "schema": 2,
+   "case": "L0-C",
+   "mode": "auto",
+   "key": [
+    "L0-C",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "61e113b0",
+   "attempt_id": "6a7adc18",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775039,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "c6b813adef",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775024757
+      ],
+      [
+       "DELIVERED",
+       1798775028746
+      ],
+      [
+       "SENT",
+       1798775031803
+      ],
+      [
+       "ANSWERED",
+       1798775036895
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "answer_s": 15.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775024,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "R2",
+   "mode": "auto",
+   "key": [
+    "R2",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "61e113b0",
+   "attempt_id": "65bd4415",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775039,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "c6b813adef",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775024757
+      ],
+      [
+       "DELIVERED",
+       1798775028746
+      ],
+      [
+       "SENT",
+       1798775031803
+      ],
+      [
+       "ANSWERED",
+       1798775036895
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "answer_s": 15.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775024,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L5-positive",
+   "mode": "auto+think",
+   "key": [
+    "L5-positive",
+    "auto+think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "77032780",
+   "attempt_id": "77fda393",
+   "attempt": 7,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775138,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "aa88542948",
+     "task": "e28d6687c9",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775052600
+      ],
+      [
+       "DELIVERED",
+       1798775053336
+      ],
+      [
+       "SENT",
+       1798775054829
+      ],
+      [
+       "STARTED",
+       1798775058874
+      ],
+      [
+       "ANSWERED",
+       1798775061402
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    },
+    {
+     "turn": "5887876aeb",
+     "task": "5eefd4bbfc",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798775071119
+      ],
+      [
+       "DELIVERED",
+       1798775097274
+      ],
+      [
+       "SENT",
+       1798775104325
+      ],
+      [
+       "STARTED",
+       1798775110991
+      ],
+      [
+       "ANSWERED",
+       1798775113889
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    },
+    {
+     "turn": "d7afb1baf4",
+     "task": "e28d6687c9",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775123603
+      ],
+      [
+       "DELIVERED",
+       1798775123653
+      ],
+      [
+       "SENT",
+       1798775125639
+      ],
+      [
+       "STARTED",
+       1798775130419
+      ],
+      [
+       "ANSWERED",
+       1798775135040
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_tui": true,
+   "windows": [
+    1,
+    2
+   ],
+   "facts": {
+    "auto": {
+     "begun_by_card": true,
+     "confirmed_at": 1798682871,
+     "expires_at": 1799287671,
+     "mode_source": "UNKNOWN",
+     "observed_mode": null,
+     "offered_at": 1798775123,
+     "requested_mode": "auto",
+     "route_mode": "auto"
+    },
+    "think": {
+     "begun_by_card": false,
+     "confirmed_at": 1798678738,
+     "expires_at": 1799283538,
+     "mode_source": "USER_CONFIRMED_PROFILE",
+     "observed_mode": null,
+     "offered_at": 1798775071,
+     "requested_mode": "think",
+     "route_mode": "think"
+    }
+   },
+   "sends": [
+    1,
+    1,
+    1
+   ],
+   "mock": false
+  },
+  {
+   "schema": 2,
+   "case": "L0-B",
+   "mode": "auto",
+   "key": [
+    "L0-B",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "cb3af7d7",
+   "attempt_id": "bf826780",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775159,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "d9529b1dd6",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775144987
+      ],
+      [
+       "DELIVERED",
+       1798775145821
+      ],
+      [
+       "SENT",
+       1798775147788
+      ],
+      [
+       "STARTED",
+       1798775153348
+      ],
+      [
+       "ANSWERED",
+       1798775156951
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "answer_s": 14.3,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775144,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L9-tunnel",
+   "mode": "auto",
+   "key": [
+    "L9-tunnel",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b9759b0d",
+   "attempt_id": "37ee7fb9",
+   "attempt": 5,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775192,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "211a486170",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775167993
+      ],
+      [
+       "DELIVERED",
+       1798775183113
+      ],
+      [
+       "SENT",
+       1798775185337
+      ],
+      [
+       "ANSWERED",
+       1798775190231
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "tunnel_was_ready": true,
+   "tunnel_killed": true,
+   "answer_s": 24.9,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 4.4,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775167,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L0-A",
+   "mode": "auto",
+   "key": [
+    "L0-A",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b8a9bd13",
+   "attempt_id": "21fe17f8",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775213,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "b97478510d",
+     "task": "e2f59899f7",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775199927
+      ],
+      [
+       "DELIVERED",
+       1798775199936
+      ],
+      [
+       "SENT",
+       1798775201026
+      ],
+      [
+       "STARTED",
+       1798775207622
+      ],
+      [
+       "ANSWERED",
+       1798775210805
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "answer_s": 14.2,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775199,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L1",
+   "mode": "auto",
+   "key": [
+    "L1",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b8a9bd13",
+   "attempt_id": "ee039dd9",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775214,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "b97478510d",
+     "task": "e2f59899f7",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775199927
+      ],
+      [
+       "DELIVERED",
+       1798775199936
+      ],
+      [
+       "SENT",
+       1798775201026
+      ],
+      [
+       "STARTED",
+       1798775207622
+      ],
+      [
+       "ANSWERED",
+       1798775210805
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "pinged": true,
+   "was_read": true,
+   "answer_s": 14.2,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775199,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L2",
+   "mode": "auto",
+   "key": [
+    "L2",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b8a9bd13",
+   "attempt_id": "09e413c2",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775214,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "b97478510d",
+     "task": "e2f59899f7",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775199927
+      ],
+      [
+       "DELIVERED",
+       1798775199936
+      ],
+      [
+       "SENT",
+       1798775201026
+      ],
+      [
+       "STARTED",
+       1798775207622
+      ],
+      [
+       "ANSWERED",
+       1798775210805
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "answer_s": 14.2,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775199,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L3",
+   "mode": "auto",
+   "key": [
+    "L3",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b8a9bd13",
+   "attempt_id": "c65aa162",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775227,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "5a50f765b3",
+     "task": "e2f59899f7",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775215223
+      ],
+      [
+       "DELIVERED",
+       1798775215632
+      ],
+      [
+       "SENT",
+       1798775217203
+      ],
+      [
+       "STARTED",
+       1798775222357
+      ],
+      [
+       "ANSWERED",
+       1798775224542
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "answer_s": 12.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775215,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L4-nho",
+   "mode": "auto",
+   "key": [
+    "L4-nho",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b8a9bd13",
+   "attempt_id": "0baa0113",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775264,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "d6d0b6a821",
+     "task": "e2f59899f7",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775228513
+      ],
+      [
+       "DELIVERED",
+       1798775229525
+      ],
+      [
+       "SENT",
+       1798775231392
+      ],
+      [
+       "STARTED",
+       1798775236020
+      ],
+      [
+       "ANSWERED",
+       1798775260841
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "files": [
+    "calc.py"
+   ],
+   "patch_in": "WORKTREE",
+   "gpt_answer": true,
+   "answer_s": 35.5,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775228,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "R3",
+   "mode": "auto",
+   "key": [
+    "R3",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "56037401",
+   "attempt_id": "a4785f91",
+   "attempt": 5,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775296,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "5c0be07525",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775270359
+      ],
+      [
+       "DELIVERED",
+       1798775270379
+      ],
+      [
+       "SENT",
+       1798775272461
+      ],
+      [
+       "ANSWERED",
+       1798775278445
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "sends": 1,
+   "clicks": 0,
+   "carried": true,
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775270,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L4",
+   "mode": "auto",
+   "key": [
+    "L4",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "10b6ec75",
+   "attempt_id": "4b55013c",
+   "attempt": 4,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775361,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "42d42dd529",
+     "task": "fcf3aca04a",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775303873
+      ],
+      [
+       "DELIVERED",
+       1798775303895
+      ],
+      [
+       "SENT",
+       1798775305576
+      ],
+      [
+       "STARTED",
+       1798775311325
+      ],
+      [
+       "ANSWERED",
+       1798775358923
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "tools": [
+    "project_summary",
+    "run_named_test",
+    "read_slice",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "search_text",
+    "search_text",
+    "search_text",
+    "set_plan",
+    "propose_patch",
+    "propose_patch",
+    "apply_approved_patch",
+    "run_named_test",
+    "git_diff"
+   ],
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "rounds": 1,
+   "retried_after_red": false,
+   "files": [
+    "kho/bao_cao.py",
+    "kho/don.py",
+    "kho/gia.py"
+   ],
+   "patch_in": "WORKTREE",
+   "skill": "sua-loi 1.0.0 (yêu cầu khớp từ khóa: đang đỏ, tới khi xanh, mọi nguyên nhân)",
+   "answer_s": 57.6,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775303,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L4",
+   "mode": "think",
+   "key": [
+    "L4",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "10b6ec75",
+   "attempt_id": "2bf891a6",
+   "attempt": 4,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775361,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "3bae4ec47f",
+     "task": "c1d80e519e",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798775305677
+      ],
+      [
+       "DELIVERED",
+       1798775306258
+      ],
+      [
+       "SENT",
+       1798775308889
+      ],
+      [
+       "STARTED",
+       1798775315662
+      ],
+      [
+       "ANSWERED",
+       1798775356707
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "tools": [
+    "project_summary",
+    "run_named_test",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "find_symbol",
+    "search_text",
+    "search_text",
+    "search_text",
+    "search_text",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "read_slice",
+    "set_plan",
+    "propose_patch",
+    "apply_approved_patch",
+    "run_named_test",
+    "git_diff"
+   ],
+   "tests": [
+    "failed",
+    "passed"
+   ],
+   "rounds": 1,
+   "retried_after_red": false,
+   "files": [
+    "lich/doc.py",
+    "lich/gop.py"
+   ],
+   "patch_in": "WORKTREE",
+   "skill": "sua-loi 1.0.0 (yêu cầu khớp từ khóa: đang đỏ, còn đỏ, từng nguyên nhân)",
+   "answer_s": 53.4,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 4.2,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798775305,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L11-overlap",
+   "mode": "auto+think",
+   "key": [
+    "L11-overlap",
+    "auto+think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "10b6ec75",
+   "attempt_id": "3e787f43",
+   "attempt": 4,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775361,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "42d42dd529",
+     "task": "fcf3aca04a",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775303873
+      ],
+      [
+       "DELIVERED",
+       1798775303895
+      ],
+      [
+       "SENT",
+       1798775305576
+      ],
+      [
+       "STARTED",
+       1798775311325
+      ],
+      [
+       "ANSWERED",
+       1798775358923
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    },
+    {
+     "turn": "3bae4ec47f",
+     "task": "c1d80e519e",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798775305677
+      ],
+      [
+       "DELIVERED",
+       1798775306258
+      ],
+      [
+       "SENT",
+       1798775308889
+      ],
+      [
+       "STARTED",
+       1798775315662
+      ],
+      [
+       "ANSWERED",
+       1798775356707
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "overlap_s": 47.8,
+   "spans_s": [
+    53.3,
+    47.8
+   ],
+   "queued_s": [
+    1.7,
+    3.2
+   ],
+   "terminals": 2,
+   "repos": 2
+  },
+  {
+   "schema": 2,
+   "case": "L10-ui",
+   "mode": "auto",
+   "key": [
+    "L10-ui",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "efa44a58",
+   "attempt_id": "12894f18",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775447,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "9b24d3d8b9",
+     "task": "38947250d9",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775377653
+      ],
+      [
+       "DELIVERED",
+       1798775387664
+      ],
+      [
+       "SENT",
+       1798775389063
+      ],
+      [
+       "STARTED",
+       1798775395612
+      ],
+      [
+       "ANSWERED",
+       1798775442558
+      ]
+     ],
+     "carried": true,
+     "files": [
+      "att_2c37343002bf",
+      "att_cf78ed7dd24b"
+     ],
+     "viewed": [
+      "att_2c37343002bf",
+      "att_cf78ed7dd24b"
+     ]
+    }
+   ],
+   "before": [
+    {
+     "overflow": 842,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    },
+    {
+     "overflow": 0,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    }
+   ],
+   "after": [
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 3,
+     "contrast": 15.909984431773273
+    },
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 1,
+     "contrast": 15.909984431773273
+    }
+   ],
+   "files": [
+    "trang/index.html",
+    "trang/style.css"
+   ],
+   "viewed": 5,
+   "rounds": 1,
+   "answer_s": 67.5,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": false,
+   "open_s": 3.6,
+   "recovery": null,
+   "mock": false,
+   "carried": true,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775377,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-anh",
+   "mode": "auto",
+   "key": [
+    "L10-anh",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "624cd271",
+   "attempt_id": "bc8c0e9f",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798775482,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "e8f5a964c5",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798775460518
+      ],
+      [
+       "DELIVERED",
+       1798775460939
+      ],
+      [
+       "SENT",
+       1798775462888
+      ],
+      [
+       "STARTED",
+       1798775468099
+      ],
+      [
+       "ANSWERED",
+       1798775479109
+      ]
+     ],
+     "carried": true,
+     "files": [
+      "att_67ae5da1f0a8",
+      "att_94bafedcd708"
+     ],
+     "viewed": [
+      "att_67ae5da1f0a8",
+      "att_94bafedcd708"
+     ]
+    }
+   ],
+   "shown_in_input": 2,
+   "path": "thả tệp ảnh",
+   "answer_s": 21.7,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798775460,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-pdf",
+   "mode": "auto",
+   "key": [
+    "L10-pdf",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "6d713f49",
+   "attempt_id": "ceca1ca1",
+   "attempt": 3,
+   "result": "FAIL",
+   "why": "DỪNG: hết giờ, không gửi lại",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798776392,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": []
+  },
+  {
+   "schema": 2,
+   "case": "L10-khay",
+   "mode": "auto",
+   "key": [
+    "L10-khay",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "e2507da6",
+   "attempt_id": "874aa880",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777001,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "3c86c90fe7",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798776980803
+      ],
+      [
+       "DELIVERED",
+       1798776982027
+      ],
+      [
+       "SENT",
+       1798776984044
+      ],
+      [
+       "STARTED",
+       1798776988311
+      ],
+      [
+       "ANSWERED",
+       1798776998636
+      ]
+     ],
+     "carried": true,
+     "files": [
+      "att_f8b4ad825f29",
+      "att_306640e1c685"
+     ],
+     "viewed": [
+      "att_f8b4ad825f29",
+      "att_306640e1c685"
+     ]
+    }
+   ],
+   "shown_in_input": 2,
+   "path": "Ctrl+V bitmap + /ntl-paste",
+   "answer_s": 20.6,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    0,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798776980,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-xfce",
+   "mode": "auto",
+   "key": [
+    "L10-xfce",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "bfa27ad1",
+   "attempt_id": "600ac077",
+   "attempt": 4,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777030,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "7d9de991d7",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798777014359
+      ],
+      [
+       "DELIVERED",
+       1798777014923
+      ],
+      [
+       "SENT",
+       1798777016735
+      ],
+      [
+       "STARTED",
+       1798777021879
+      ],
+      [
+       "ANSWERED",
+       1798777027841
+      ]
+     ],
+     "carried": true,
+     "files": [
+      "att_92eca78e9735"
+     ],
+     "viewed": [
+      "att_92eca78e9735"
+     ]
+    }
+   ],
+   "app": "xfce4-terminal 1.1.3 (Xfce 4.18)",
+   "keys": "XTEST, Ctrl+V",
+   "answer_s": 16.4,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.2,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798777014,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-pdf",
+   "mode": "auto",
+   "key": [
+    "L10-pdf",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "56ab364e",
+   "attempt_id": "1b37d47a",
+   "attempt": 4,
+   "result": "FAIL",
+   "why": "ảnh 1: số; ảnh 1: trên phải; ảnh 1: trên trái; ảnh 1: dưới phải",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777058,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "e5401a21e4",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798777043693
+      ],
+      [
+       "DELIVERED",
+       1798777044606
+      ],
+      [
+       "SENT",
+       1798777046584
+      ],
+      [
+       "STARTED",
+       1798777051000
+      ],
+      [
+       "ANSWERED",
+       1798777056222
+      ]
+     ],
+     "carried": true,
+     "files": [
+      "att_b8ccb50d4f40"
+     ],
+     "viewed": [
+      "att_b8ccb50d4f40"
+     ]
+    }
+   ],
+   "shown_in_input": 1,
+   "path": "thả tệp PDF",
+   "answer_s": 15.3,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798777043,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L0-C",
+   "mode": "think",
+   "key": [
+    "L0-C",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "e21d325a",
+   "attempt_id": "17dac625",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777093,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "58b3ef70a1",
+     "task": "c1d80e519e",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777066355
+      ],
+      [
+       "DELIVERED",
+       1798777068622
+      ],
+      [
+       "SENT",
+       1798777078955
+      ],
+      [
+       "STARTED",
+       1798777087714
+      ],
+      [
+       "ANSWERED",
+       1798777090467
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "answer_s": 27.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777066,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "R2",
+   "mode": "think",
+   "key": [
+    "R2",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "e21d325a",
+   "attempt_id": "fd7d22ce",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777093,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "58b3ef70a1",
+     "task": "c1d80e519e",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777066355
+      ],
+      [
+       "DELIVERED",
+       1798777068622
+      ],
+      [
+       "SENT",
+       1798777078955
+      ],
+      [
+       "STARTED",
+       1798777087714
+      ],
+      [
+       "ANSWERED",
+       1798777090467
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "answer_s": 27.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777066,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L1",
+   "mode": "think",
+   "key": [
+    "L1",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "c299f429",
+   "attempt_id": "4af8b756",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777126,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "271c7b564f",
+     "task": "30dc44154a",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777100939
+      ],
+      [
+       "DELIVERED",
+       1798777115474
+      ],
+      [
+       "SENT",
+       1798777117623
+      ],
+      [
+       "STARTED",
+       1798777121137
+      ],
+      [
+       "ANSWERED",
+       1798777124103
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "answer_s": 26.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777100,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L2",
+   "mode": "think",
+   "key": [
+    "L2",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "c299f429",
+   "attempt_id": "5ddf496c",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777126,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "271c7b564f",
+     "task": "30dc44154a",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777100939
+      ],
+      [
+       "DELIVERED",
+       1798777115474
+      ],
+      [
+       "SENT",
+       1798777117623
+      ],
+      [
+       "STARTED",
+       1798777121137
+      ],
+      [
+       "ANSWERED",
+       1798777124103
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "answer_s": 26.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777100,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L3",
+   "mode": "think",
+   "key": [
+    "L3",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "c299f429",
+   "attempt_id": "5a99790b",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777161,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "350dcc81e6",
+     "task": "30dc44154a",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777128186
+      ],
+      [
+       "DELIVERED",
+       1798777150070
+      ],
+      [
+       "SENT",
+       1798777151441
+      ],
+      [
+       "STARTED",
+       1798777156974
+      ],
+      [
+       "ANSWERED",
+       1798777159359
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "answer_s": 33.6,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777128,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L0-B",
+   "mode": "think",
+   "key": [
+    "L0-B",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "fb6b32c7",
+   "attempt_id": "8e9d837e",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777195,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "a335cd80c2",
+     "task": "30dc44154a",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777169157
+      ],
+      [
+       "DELIVERED",
+       1798777184890
+      ],
+      [
+       "SENT",
+       1798777186707
+      ],
+      [
+       "STARTED",
+       1798777190215
+      ],
+      [
+       "ANSWERED",
+       1798777192601
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "answer_s": 26.0,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777169,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "R3",
+   "mode": "think",
+   "key": [
+    "R3",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "8bcabbbe",
+   "attempt_id": "f3b329f6",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777246,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "e7825c4e45",
+     "task": "30dc44154a",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777201887
+      ],
+      [
+       "DELIVERED",
+       1798777218274
+      ],
+      [
+       "SENT",
+       1798777220031
+      ],
+      [
+       "CANCELLED",
+       1798777220759
+      ],
+      [
+       "ANSWERED",
+       1798777229288
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "sends": 1,
+   "clicks": 0,
+   "carried": false,
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777201,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-ui",
+   "mode": "think",
+   "key": [
+    "L10-ui",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "fc40cca1",
+   "attempt_id": "a41032ee",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777319,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "4cb6749535",
+     "task": "41d1af49dd",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777262698
+      ],
+      [
+       "DELIVERED",
+       1798777262706
+      ],
+      [
+       "SENT",
+       1798777264629
+      ],
+      [
+       "STARTED",
+       1798777269708
+      ],
+      [
+       "ANSWERED",
+       1798777313556
+      ]
+     ],
+     "carried": false,
+     "files": [
+      "att_a70f039fd150",
+      "att_831f664a1073"
+     ],
+     "viewed": [
+      "att_a70f039fd150",
+      "att_831f664a1073"
+     ]
+    }
+   ],
+   "before": [
+    {
+     "overflow": 842,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    },
+    {
+     "overflow": 0,
+     "tap": 14,
+     "rows": 1,
+     "contrast": 1.2495827409167148
+    }
+   ],
+   "after": [
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 3,
+     "contrast": 12.63465434445799
+    },
+    {
+     "overflow": 0,
+     "tap": 44,
+     "rows": 1,
+     "contrast": 12.63465434445799
+    }
+   ],
+   "files": [
+    "trang/index.html",
+    "trang/style.css"
+   ],
+   "viewed": 2,
+   "rounds": 1,
+   "answer_s": 53.7,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777262,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-anh",
+   "mode": "think",
+   "key": [
+    "L10-anh",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "c8d2eaf4",
+   "attempt_id": "6f1b0532",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777352,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "8e2ca3b0fb",
+     "task": "41d1af49dd",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777332194
+      ],
+      [
+       "DELIVERED",
+       1798777338033
+      ],
+      [
+       "SENT",
+       1798777339633
+      ],
+      [
+       "STARTED",
+       1798777344679
+      ],
+      [
+       "ANSWERED",
+       1798777349913
+      ]
+     ],
+     "carried": false,
+     "files": [
+      "att_fe296895635f",
+      "att_92316025f72e"
+     ],
+     "viewed": [
+      "att_fe296895635f",
+      "att_92316025f72e"
+     ]
+    }
+   ],
+   "shown_in_input": 2,
+   "path": "thả tệp ảnh",
+   "answer_s": 20.6,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777332,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-pdf",
+   "mode": "think",
+   "key": [
+    "L10-pdf",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "b776c719",
+   "attempt_id": "fdfc0596",
+   "attempt": 2,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777390,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "1ff72de1af",
+     "task": "41d1af49dd",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777363629
+      ],
+      [
+       "DELIVERED",
+       1798777375292
+      ],
+      [
+       "SENT",
+       1798777376991
+      ],
+      [
+       "STARTED",
+       1798777381981
+      ],
+      [
+       "ANSWERED",
+       1798777387930
+      ]
+     ],
+     "carried": false,
+     "files": [
+      "att_a00691f62d82"
+     ],
+     "viewed": [
+      "att_a00691f62d82"
+     ]
+    }
+   ],
+   "shown_in_input": 1,
+   "path": "thả tệp PDF",
+   "answer_s": 27.1,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777363,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-khay",
+   "mode": "think",
+   "key": [
+    "L10-khay",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "a0666994",
+   "attempt_id": "4c9e2b1f",
+   "attempt": 2,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777428,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "a6902083d4",
+     "task": "41d1af49dd",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777405179
+      ],
+      [
+       "DELIVERED",
+       1798777413604
+      ],
+      [
+       "SENT",
+       1798777415473
+      ],
+      [
+       "STARTED",
+       1798777420869
+      ],
+      [
+       "ANSWERED",
+       1798777425918
+      ]
+     ],
+     "carried": false,
+     "files": [
+      "att_b36b5bf93b68",
+      "att_cfa2c1a6b191"
+     ],
+     "viewed": [
+      "att_b36b5bf93b68",
+      "att_cfa2c1a6b191"
+     ]
+    }
+   ],
+   "shown_in_input": 1,
+   "path": "Ctrl+V bitmap + /ntl-paste",
+   "answer_s": 23.9,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 2,
+   "viewed_files": 2,
+   "all_viewed": true,
+   "windows": [
+    0,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777405,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-vscode",
+   "mode": "think",
+   "key": [
+    "L10-vscode",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "9a69aa66",
+   "attempt_id": "f755009c",
+   "attempt": 2,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777463,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "bce2cbdfcc",
+     "task": "41d1af49dd",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798777446918
+      ],
+      [
+       "DELIVERED",
+       1798777450098
+      ],
+      [
+       "SENT",
+       1798777451965
+      ],
+      [
+       "STARTED",
+       1798777456413
+      ],
+      [
+       "ANSWERED",
+       1798777459984
+      ]
+     ],
+     "carried": false,
+     "files": [
+      "att_9f551489ee44"
+     ],
+     "viewed": [
+      "att_9f551489ee44"
+     ]
+    }
+   ],
+   "app": "1.151.1",
+   "keys": "XTEST, Ctrl+V",
+   "answer_s": 16.3,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 8.8,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    1,
+    1
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798777446,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L11-conflict",
+   "mode": "auto",
+   "key": [
+    "L11-conflict",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "3e052401",
+   "attempt_id": "c75639df",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777531,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [],
+   "overlapped": false,
+   "sends": [
+    1,
+    1
+   ],
+   "clicks": [
+    0,
+    0
+   ],
+   "answer_s": [
+    28.1,
+    52.6
+   ]
+  },
+  {
+   "schema": 2,
+   "case": "L6",
+   "mode": "auto",
+   "key": [
+    "L6",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "3e052401",
+   "attempt_id": "8da1bb91",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798777554,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [],
+   "remote_after_cancel": "REMOTE_CANCEL_UNKNOWN",
+   "late_reply_refused": true,
+   "other_answer_s": 21.8
+  },
+  {
+   "schema": 2,
+   "case": "NEN-THU-NHO",
+   "mode": "auto",
+   "key": [
+    "NEN-THU-NHO",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "4e1adc9f",
+   "attempt_id": "51abcb98",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798778237,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "cb51ac1863",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798778224262
+      ],
+      [
+       "DELIVERED",
+       1798778225344
+      ],
+      [
+       "SENT",
+       1798778228009
+      ],
+      [
+       "ANSWERED",
+       1798778234330
+      ]
+     ],
+     "carried": true,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "minimized": 2,
+   "hidden_s": 660,
+   "answer_s": 13.2,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798778224,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "NEN-THU-NHO",
+   "mode": "think",
+   "key": [
+    "NEN-THU-NHO",
+    "think",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "4286121b",
+   "attempt_id": "094e0b88",
+   "attempt": 3,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798778263,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "2ad58c827a",
+     "task": "41d1af49dd",
+     "mode": "think",
+     "trail": [
+      [
+       "QUEUED",
+       1798778244085
+      ],
+      [
+       "DELIVERED",
+       1798778245366
+      ],
+      [
+       "SENT",
+       1798778247242
+      ],
+      [
+       "STARTED",
+       1798778257516
+      ],
+      [
+       "ANSWERED",
+       1798778261261
+      ]
+     ],
+     "carried": false,
+     "files": [],
+     "viewed": []
+    }
+   ],
+   "same_session": true,
+   "minimized": 2,
+   "hidden_s": 680,
+   "answer_s": 19.5,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.4,
+   "recovery": "chat",
+   "mock": false,
+   "carried": false,
+   "sent_files": 0,
+   "viewed_files": 0,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": false,
+    "confirmed_at": 1798678738,
+    "expires_at": 1799283538,
+    "mode_source": "USER_CONFIRMED_PROFILE",
+    "observed_mode": null,
+    "offered_at": 1798778244,
+    "requested_mode": "think",
+    "route_mode": "think"
+   }
+  },
+  {
+   "schema": 2,
+   "case": "L10-pdf",
+   "mode": "auto",
+   "key": [
+    "L10-pdf",
+    "auto",
+    1,
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+    "4cddae1b853edeacc71421c40c51ba8e81f4dcd2dfebc251c6f8fc971cfcafef",
+    "CANDIDATE"
+   ],
+   "run_id": "11ec17ae",
+   "attempt_id": "8daf7872",
+   "attempt": 5,
+   "result": "PASS",
+   "why": "",
+   "evidence": "WEB_REAL",
+   "stage": "CANDIDATE",
+   "source_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+   "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+   "served_sha256": [
+    "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7"
+   ],
+   "at": 1798778300,
+   "script_actions_outside_opencode": 0,
+   "user_actions_outside_opencode": "UNKNOWN",
+   "events": [
+    {
+     "turn": "819780886a",
+     "task": "53b770dabb",
+     "mode": "auto",
+     "trail": [
+      [
+       "QUEUED",
+       1798778282343
+      ],
+      [
+       "DELIVERED",
+       1798778282422
+      ],
+      [
+       "SENT",
+       1798778284219
+      ],
+      [
+       "STARTED",
+       1798778288854
+      ],
+      [
+       "ANSWERED",
+       1798778297829
+      ]
+     ],
+     "carried": true,
+     "files": [
+      "att_5f31d04a5af3"
+     ],
+     "viewed": [
+      "att_5f31d04a5af3"
+     ]
+    }
+   ],
+   "shown_in_input": 1,
+   "path": "thả tệp PDF",
+   "answer_s": 18.5,
+   "clicks": 0,
+   "sends": 1,
+   "card_alive_before": true,
+   "open_s": 3.6,
+   "recovery": "invite",
+   "mock": false,
+   "carried": true,
+   "sent_files": 1,
+   "viewed_files": 1,
+   "all_viewed": true,
+   "windows": [
+    2,
+    2
+   ],
+   "facts": {
+    "begun_by_card": true,
+    "confirmed_at": 1798682871,
+    "expires_at": 1799287671,
+    "mode_source": "UNKNOWN",
+    "observed_mode": null,
+    "offered_at": 1798778282,
+    "requested_mode": "auto",
+    "route_mode": "auto"
+   }
+  }
+ ],
+ "earlier": {
+  "turns": 72,
+  "failed": [
+   [
+    "L5-positive",
+    "auto+think",
+    "a27d9c51a09b",
+    "lượt 2 think: không thấy đúng chuỗi"
+   ],
+   [
+    "R3",
+    "auto",
+    "e080b8a5857c",
+    "DỪNG: yêu cầu chưa tới đoạn chat trong 180 giây"
+   ],
+   [
+    "L9-tunnel",
+    "auto",
+    "e080b8a5857c",
+    "DỪNG: hết giờ, không gửi lại"
+   ],
+   [
+    "NEN-THU-NHO",
+    "auto",
+    "132e3f56ced6",
+    "MCP server sau tunnel không chạy đúng binary này"
+   ],
+   [
+    "NEN-THU-NHO",
+    "think",
+    "132e3f56ced6",
+    "MCP server sau tunnel không chạy đúng binary này"
+   ]
+  ]
+ },
+ "ci": {
+  "tested_sha": "c2a9fd24a78477d85b7a961ee94ad254b5d2ce76",
+  "tested_tree": "0ee118ff2f269d6fb23818db95f688ac50733094",
+  "result": "PASS",
+  "why": [],
+  "suites": {
+   "no_actions": 7,
+   "cargo": 177,
+   "reports": 75,
+   "plugin": 1,
+   "tunnel": 47,
+   "opencode": 106,
+   "web_think": 167,
+   "dashboard": 33,
+   "terminals": 12,
+   "web_auto": 172,
+   "browser": 36,
+   "package": 22
+  },
+  "counts": {
+   "PASS": 855,
+   "FAIL": 0,
+   "SKIPPED": 0,
+   "MISSING": 0
+  },
+  "where": "máy của chủ repo, không mạng ngoài",
+  "git_status": "sạch, clone riêng của tested_sha",
+  "started_at": "2027-01-01T03:27:29Z",
+  "finished_at": "2027-01-01T03:43:23Z",
+  "system": "Linux 7.0.0-56-generic",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "opencode": "opencode v2.7.0",
+  "tunnel_client": "0.0.23+72a71696e39463b60e1b9a9eb87fe98d75c3aec1"
+ },
+ "soak": {
+  "evidence": "MOCK",
+  "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+  "minutes": 61.1,
+  "sessions": 8,
+  "projects": 4,
+  "turns": 5378,
+  "lost": 0,
+  "doubled": 0,
+  "foreign": 0,
+  "bad": [],
+  "faults": {
+   "MCP bị giết": 26,
+   "đứng hình 20 giây": 25,
+   "giết OpenCode": 447,
+   "nộp khi OpenCode tắt": 445
+  },
+  "calm_turns": 2231,
+  "p50_s": 0.94,
+  "p95_s": 1.53,
+  "server_first": {
+   "rss_mib": 10.3,
+   "fds": 6
+  },
+  "server_last": {
+   "rss_mib": 14.7,
+   "fds": 6
+  },
+  "rss_max_mib": 14.9
+ },
+ "bench": {
+  "binary_sha256": "7d632f92cde4d77630acda446f830b69b531332bd19b2bc8f1a8eb8867535aa7",
+  "rows": [
+   {
+    "name": "pack_query, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "287.42 / 411.03",
+    "new": "324.98 / 515.53"
+   },
+   {
+    "name": "status_hot, 1000 tệp, p50 / p95 ms (100 lần)",
+    "old": "5.99 / 7.2",
+    "new": "6.27 / 8.55"
+   },
+   {
+    "name": "follow, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "48.21 / 57.42",
+    "new": "48.04 / 79.4"
+   },
+   {
+    "name": "mcp_search_text, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "9.51 / 10.83",
+    "new": "9.0 / 9.67"
+   },
+   {
+    "name": "mcp_find_symbol_cold, 1000 tệp, p50 / p95 ms (5 lần)",
+    "old": "54.37 / 58.7",
+    "new": "53.96 / 58.17"
+   },
+   {
+    "name": "mcp_find_symbol_warm, 1000 tệp, p50 / p95 ms (20 lần)",
+    "old": "24.15 / 26.92",
+    "new": "22.31 / 24.1"
+   },
+   {
+    "name": "MCP lúc rảnh, 1000 tệp, RSS / CPU",
+    "old": "8.0 MiB / 0.0%",
+    "new": "7.9 MiB / 0.0%"
+   },
+   {
+    "name": "pack_query, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "1236.16 / 1409.59",
+    "new": "1215.14 / 1347.59"
+   },
+   {
+    "name": "status_hot, 10000 tệp, p50 / p95 ms (100 lần)",
+    "old": "5.87 / 7.97",
+    "new": "5.64 / 6.75"
+   },
+   {
+    "name": "follow, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "28.71 / 49.53",
+    "new": "33.46 / 44.37"
+   },
+   {
+    "name": "mcp_search_text, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "64.1 / 66.31",
+    "new": "60.21 / 64.53"
+   },
+   {
+    "name": "mcp_find_symbol_cold, 10000 tệp, p50 / p95 ms (5 lần)",
+    "old": "391.01 / 407.13",
+    "new": "384.4 / 521.37"
+   },
+   {
+    "name": "mcp_find_symbol_warm, 10000 tệp, p50 / p95 ms (20 lần)",
+    "old": "164.88 / 179.91",
+    "new": "166.5 / 178.92"
+   },
+   {
+    "name": "MCP lúc rảnh, 10000 tệp, RSS / CPU",
+    "old": "8.2 MiB / 0.0%",
+    "new": "8.0 MiB / 0.0%"
+   },
+   {
+    "name": "pack_query, 50000 tệp, p50 / p95 ms (5 lần)",
+    "old": "5373.23 / 6031.93",
+    "new": "4867.34 / 5605.85"
+   },
+   {
+    "name": "status_hot, 50000 tệp, p50 / p95 ms (100 lần)",
+    "old": "6.3 / 8.88",
+    "new": "4.79 / 11.21"
+   },
+   {
+    "name": "follow, 50000 tệp, p50 / p95 ms (5 lần)",
+    "old": "62.26 / 101.31",
+    "new": "61.16 / 68.03"
+   },
+   {
+    "name": "mcp_search_text, 50000 tệp, p50 / p95 ms (20 lần)",
+    "old": "292.64 / 303.64",
+    "new": "296.7 / 334.95"
+   },
+   {
+    "name": "mcp_find_symbol_cold, 50000 tệp, p50 / p95 ms (5 lần)",
+    "old": "1345.9 / 1405.43",
+    "new": "1315.53 / 1342.25"
+   },
+   {
+    "name": "mcp_find_symbol_warm, 50000 tệp, p50 / p95 ms (20 lần)",
+    "old": "563.52 / 600.18",
+    "new": "575.63 / 587.71"
+   },
+   {
+    "name": "MCP lúc rảnh, 50000 tệp, RSS / CPU",
+    "old": "8.2 MiB / 0.0%",
+    "new": "7.9 MiB / 0.0%"
+   },
+   {
+    "name": "Cỡ binary, MiB",
+    "old": "8.24",
+    "new": "8.3"
+   }
+  ]
+ },
+ "github": {
+  "actions_enabled": null,
+  "why": "API permissions trả 401, máy không có gh",
+  "main_sha": "8cc60d5570ffe4c593c4425b76c54d0ffb7a5194",
+  "main_workflows": [
+   ".github/workflows/ci.yml",
+   ".github/workflows/release.yml"
+  ],
+  "branch_workflows": []
+ }
+}

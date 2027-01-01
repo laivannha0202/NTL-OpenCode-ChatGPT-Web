@@ -147,10 +147,14 @@ def matrix(report):
             facts = r.get("facts") or {}
             source = facts.get("mode_source") or ", ".join(f"{m}: {f['mode_source']}" for m, f in facts.items() if isinstance(f, dict)) or "-"
             note = r["why"] or (f"chồng nhau {r['overlap_s']} giây" if "overlap_s" in r else r.get("app") or ("đoạn chat mới do thẻ mở" if r.get("carried") else "-"))
-            windows = " → ".join(map(str, r["windows"])) if r.get("windows") else "-"
+            windows = " → ".join(map(str, r["windows"])) if r.get("windows") and r["case"] != "L10-khay" else "-"  # ca khay chạy trên màn hình thử, nơi không thấy cửa sổ của người dùng
             say(f"| {r['case']} | {r['mode']} | {r['attempt']} | {r['result']} | {seconds(r)} | {sum(map(sent, r['events'])) or r.get('sends') or '-'} | {r.get('clicks', 0 if r['events'] else '-')} | {windows} | {source} | {str(note)[:160]} |")
     turns = {e["turn"] for r in report["live"] for e in r["events"]}
-    say(f"\nLượt khác nhau có trong các dòng, kể cả lúc phát triển: {len(turns)}. Dòng DEV: {sum(r['stage'] == 'DEV' for r in report['live'])}, không tính vào nghiệm thu.")
+    earlier = report.get("earlier", {"turns": 0, "failed": []})
+    say(f"\nLượt khác nhau trong bảng: {len(turns)}. Các bản bị loại trước ứng viên này đã dùng thêm {earlier['turns']} lượt, không tính vào nghiệm thu. L6, L11-conflict và ca DỪNG không ghi mã lượt, nên số tin thật cao hơn một ít.")
+    if earlier["failed"]:
+        say("\nCa hỏng ở các bản bị loại:\n")
+        out.extend(f"- {case} {mode}, bản `{binary}`: {why}" for case, mode, binary, why in earlier["failed"])
     ci, soak, bench = report["ci"], report["soak"], report["bench"]
     say(f"\n## Kiểm tra cục bộ\n\n`{ci['tested_sha']}`: {ci['result']}, {ci['where']}.\n\n| Nhóm | Ca đạt |\n| --- | --- |")
     out.extend(f"| {n} | {k} |" for n, k in ci["suites"].items())
@@ -168,7 +172,12 @@ def build(args):
     load = lambda p: json.loads(pathlib.Path(p).read_text())
     hide = ("repo", "task", "plan", "notes", "turns", "actions_by", "actions_outside_opencode", "display")
     live = [{k: v for k, v in r.items() if k not in hide} | {"why": r["why"].split("\n")[0][:200]} for r in load(args.live)]
-    report = {"schema_version": 2, "candidate": load(args.manifest), "items": load(ITEMS)["items"], "live": live, "ci": {k: v for k, v in load(args.ci).items() if k != "steps"}, "soak": load(args.soak), "bench": load(args.bench), "github": load(args.github)}
+    # Bản bị loại không chứng minh gì cho ứng viên, nhưng lượt đã tốn và ca đã hỏng thì vẫn phải đếm.
+    mine, other = [], []
+    for row in live:
+        (mine if row["binary_sha256"] == load(args.manifest)["binary_sha256"] else other).append(row)
+    earlier = {"turns": len({e["turn"] for r in other for e in r["events"]}), "failed": [[r["case"], r["mode"], r["binary_sha256"][:12], r["why"]] for r in other if r["result"] != "PASS"]}
+    report = {"schema_version": 2, "candidate": load(args.manifest), "items": load(ITEMS)["items"], "live": mine, "earlier": earlier, "ci": {k: v for k, v in load(args.ci).items() if k != "steps"}, "soak": load(args.soak), "bench": load(args.bench), "github": load(args.github)}
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n")
     MATRIX.write_text(matrix(report))
 
