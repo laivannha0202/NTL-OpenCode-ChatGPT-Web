@@ -243,6 +243,45 @@ fn what_makes_two_requests_one() {
 }
 
 #[test]
+fn a_request_that_reached_the_chat_is_not_sent_again_after_opencode_died() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let same = json!([ask("s1", 'a', text("sửa"))]);
+    let host = web.host(same.clone(), &[]);
+    let card = web.pair(&mut mcp, "s1");
+    let (_, _, token) = receive(&mut mcp, &card);
+    drop(host);
+    // The card notices before ChatGPT is done, and the very same request comes back in between.
+    let noticed = |mcp: &mut Mcp| {
+        until("the card to notice", || {
+            let next = mcp.call("relay_next", json!({"card": card})).unwrap();
+            next["stopped"].is_string().then_some(())
+        })
+    };
+    noticed(&mut mcp);
+    let host = web.host(same.clone(), &[]);
+    host.wait(0, "KHÔNG GỬI LẠI");
+    reply(&mut mcp, &token, "xong rồi").unwrap();
+    assert!(host.wait(0, "[DONE]").contains("xong rồi"));
+    assert_eq!(mcp.call("relay_next", json!({"card": card})).unwrap()["text"], Value::Null, "one message in all");
+    drop(host);
+
+    // ChatGPT never answers: the wait ends, and still nothing goes out without a word from the user.
+    let host = web.host(json!([ask("s1", 'c', text("hỏi"))]), &[]);
+    receive(&mut mcp, &card);
+    drop(host);
+    noticed(&mut mcp);
+    fs::write(web.env.dir.join("clock"), "400").unwrap();
+    let host = web.host(json!([ask("s1", 'c', text("hỏi")), ask("s1", 'd', text("hỏi"))]), &[]);
+    assert!(host.wait(0, "[DONE]").contains("Gõ lại"), "{}", host.out(0));
+    // The same words typed anew are a new request.
+    let (_, _, token) = receive(&mut mcp, &card);
+    reply(&mut mcp, &token, "trả lời mới").unwrap();
+    host.wait(1, "trả lời mới");
+    mcp.close();
+}
+
+#[test]
 fn a_patch_is_tested_again_with_what_the_users_tree_has_become() {
     let env = Env::ready(&["--write", "auto"]);
     let pack = env.ntl(&["pack", "--yes", "--channel", "web-mcp", "sửa calc.py"]).json;

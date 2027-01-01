@@ -171,6 +171,15 @@ impl Turn {
         self.state.open() && now() < self.deadline
     }
 
+    /// A card had it when its OpenCode died, so ChatGPT may have it, and may still hand in the answer.
+    pub fn left_there(&self) -> bool {
+        self.left && self.state == TurnState::Cancelled && self.trail.iter().any(|(state, _)| state.maybe_running())
+    }
+
+    pub fn may_still_come(&self) -> bool {
+        self.left_there() && now() < self.changed_at() + STOPPING_S
+    }
+
     /// No card has had it yet, not even one that could not post it.
     pub fn untouched(&self) -> bool {
         self.trail.len() == 1
@@ -813,7 +822,7 @@ pub fn viewed(paths: &Paths, link: &Link, file: &str) -> Res<()> {
 
 /// Joins the turn this request already has, or tells the caller to build one.
 pub fn existing(link: &Link, key: &str) -> Option<Turn> {
-    let over = |t: &Turn| matches!(t.state, TurnState::Cancelled | TurnState::Expired);
+    let over = |t: &Turn| matches!(t.state, TurnState::Cancelled | TurnState::Expired) && !t.left_there();
     // What has ended well stays the answer to this very request, however late OpenCode asks again.
     link.turn.clone().filter(|t| t.key == key && !over(t) && (!t.state.open() || now() < t.deadline))
 }

@@ -20,7 +20,7 @@
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Một ca được bỏ qua chỉ khi đã PASS với đúng ứng viên, đúng bài thử này và đúng
 chế độ. Không có --manifest thì mọi kết quả là DEV. Kết quả: ~/.local/state/ntl/live62/results.json, không có câu trả lời, mã ghép hay liên kết.
 """
-import argparse, hashlib, json, os, pathlib, secrets, subprocess, sys, tempfile, threading, time
+import argparse, fcntl, hashlib, json, os, pathlib, secrets, subprocess, sys, tempfile, threading, time
 import live_v6 as v6
 import live_v61 as v61
 import terminal as terminal_module
@@ -235,6 +235,7 @@ def window(live, results, app):
     """Từ cửa sổ terminal thật: Ctrl+V, một câu không dấu, và câu trả lời phải đọc đúng ảnh."""
     import random
     from gui_terminal import Display, GuiTerminal, version
+    awake(live)
     display, size = Display(), (terminal_module.ROWS, terminal_module.COLS)
     with tempfile.TemporaryDirectory(prefix="ntl-anh-") as tmp:
         facts_of = [v6.picture(f"{tmp}/a.png", random.SystemRandom())]
@@ -327,13 +328,24 @@ def lost_tunnel(live, results):
     v61.small(live, results, ["L9-tunnel"], tunnel_was_ready=status.get("ready"), tunnel_killed=dead)
 
 
+def awake(live):
+    """Lấy lại đoạn chat đã lưu bằng chính ntl go, chưa gửi gì. Cho các ca sau đó mở bằng --no-browser."""
+    if any(l["card"] == "open" for l in live.links()):
+        return
+    tui = Tui(live)
+    tui.term.pump(30)
+    tui.close()
+
+
+def pictures(live, results, case):
+    awake(live)
+    v61.pictures(live, results, case)
+
+
 def hidden(live, results):
     lives = [v6.Live(live.ntl, m) for m in ANY]
     for one in lives:
-        # Lấy lại đoạn chat đã lưu bằng chính ntl go, chưa gửi gì.
-        tui = Tui(one)
-        tui.term.pump(25)
-        tui.close()
+        awake(one)
     small_now, total = v61.minimize(live.ntl)
     if not total or small_now != total:
         raise Stop(f"chỉ thu nhỏ được {small_now}/{total} cửa sổ")
@@ -344,8 +356,8 @@ def hidden(live, results):
 
 
 CASES = {"modes": ("L5-positive", modes), "new": ("L4-nho", v61.new), "ask": ("L3", ask), "alive": ("L0-B", lambda *a: v61.small(*a, ["L0-B"])), "closed": ("L0-C", lambda *a: v61.small(*a, ["L0-C", "R2"], closed=True)),
-         "overlap": ("L11-overlap", overlap), "two": ("L6", two), "ui": ("L10-ui", ui), "cut": ("R3", cut), "tunnel": ("L9-tunnel", lost_tunnel), "images": ("L10-anh", lambda *a: v61.pictures(*a, "L10-anh")), "pdf": ("L10-pdf", lambda *a: v61.pictures(*a, "L10-pdf")),
-         "tray": ("L10-khay", lambda *a: v61.pictures(*a, "L10-khay")), "xfce": ("L10-xfce", lambda *a: window(*a, "xfce")), "vscode": ("L10-vscode", lambda *a: window(*a, "vscode")), "hidden": ("NEN-THU-NHO", hidden)}
+         "overlap": ("L11-overlap", overlap), "two": ("L6", two), "ui": ("L10-ui", ui), "cut": ("R3", cut), "tunnel": ("L9-tunnel", lost_tunnel), "images": ("L10-anh", lambda *a: pictures(*a, "L10-anh")), "pdf": ("L10-pdf", lambda *a: pictures(*a, "L10-pdf")),
+         "tray": ("L10-khay", lambda *a: pictures(*a, "L10-khay")), "xfce": ("L10-xfce", lambda *a: window(*a, "xfce")), "vscode": ("L10-vscode", lambda *a: window(*a, "vscode")), "hidden": ("NEN-THU-NHO", hidden)}
 BOTH = {"modes", "overlap"}
 
 
@@ -368,6 +380,12 @@ def main():
         for r in json.loads((STATE / "results.json").read_text()) if (STATE / "results.json").exists() else []:
             print(r["result"], r["case"], r["mode"], r["stage"], "bản này" if r["binary_sha256"] == sha(args.ntl) else "bản khác", r["why"][:200])
         return
+    # Hai lần chạy cùng lúc dùng chung repo mồi, phiên và sổ kết quả.
+    alone = open(STATE / "lock", "w")
+    try:
+        fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("DỪNG: một lần chạy khác đang dùng các repo mồi")
     tunnel = v61.ntl(args.ntl, "tunnel", "status" if args.dry_run else "start")
     offered = {m["mode"]: m["in_models"] for m in v61.ntl(args.ntl, "modes")["modes"]}
     ready = {"tunnel sẵn sàng": tunnel.get("ready"), "tunnel dẫn tới đúng bản này": tunnel.get("other_build") is False and v61.served(args.ntl) == [sha(args.ntl)],

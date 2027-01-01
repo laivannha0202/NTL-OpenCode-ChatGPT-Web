@@ -359,10 +359,48 @@ impl Host {
             }
         };
         self.waiting.lock().expect("no panic while held").push((link.clone(), turn.clone(), project.clone()));
-        let done = self.wait(stream, request, link, &turn, project);
+        let done = if turn.left_there() {
+            self.wait_late(stream, request, &link, &turn)
+        } else {
+            self.wait(stream, request, link, &turn, project)
+        };
         self.waiting.lock().expect("no panic while held").retain(|(_, t, _)| t.id != turn.id);
         drop(hold);
         done
+    }
+
+    /// The same request again, whose OpenCode died after the chat had got it. Sending it once more would be a second
+    /// message, so only the user's own words do that.
+    fn wait_late(&self, stream: &mut TcpStream, request: &Request, link: &Link, turn: &Turn) -> Result<(), Refusal> {
+        let mut reply = Reply::start(stream, &request.model);
+        reply.note("KHÔNG GỬI LẠI: đoạn chat đã nhận đúng yêu cầu này trước khi OpenCode dừng. Đang chờ câu trả lời của nó.");
+        let mut quiet = Instant::now();
+        loop {
+            let now = relay::load(&self.paths, &link.link_id).and_then(|l| l.turn).filter(|t| t.id == turn.id);
+            if let Some(answer) = now.as_ref().and_then(|t| t.answer.as_ref()) {
+                reply.text(answer);
+                if reply.intact {
+                    let _ = relay::shown(&self.paths, &link.link_id, &turn.id);
+                }
+                break;
+            }
+            if !now.is_some_and(|t| t.may_still_come()) {
+                reply.note(
+                    "ChatGPT không nộp câu trả lời nào cho yêu cầu này. Việc đã làm: /ntl-report. Gõ lại nếu muốn hỏi lần nữa.",
+                );
+                break;
+            }
+            if quiet.elapsed() >= KEEP_ALIVE {
+                quiet = Instant::now();
+                reply.raw(": ntl\n\n");
+            }
+            if reply.gone() {
+                return Ok(());
+            }
+            std::thread::sleep(TICK);
+        }
+        reply.finish();
+        Ok(())
     }
 
     /// Shows what becomes of the turn until it ends one way or another.
