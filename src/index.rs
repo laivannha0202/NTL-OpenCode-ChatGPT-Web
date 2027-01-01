@@ -181,7 +181,12 @@ fn symbols(language: &str, text: &str) -> String {
     // Two patterns may see the same definition; the first one names its kind.
     found.sort_by_key(|(line, name, _)| (*line, *name));
     found.dedup_by_key(|(line, name, _)| (*line, *name));
-    found.iter().map(|(line, name, kind)| format!("{kind}\t{line}\t{name}\n")).collect()
+    use std::fmt::Write;
+    let mut result = String::new();
+    for (line, name, kind) in found {
+        writeln!(result, "{kind}\t{line}\t{name}").expect("writing to a string");
+    }
+    result
 }
 
 /// Symbols of one file, or `None` when it could not be read this time and nothing should be remembered.
@@ -250,8 +255,8 @@ impl<'a> Cache<'a> {
         atomic_write(path, format!("{HEADER}{}\n{body}", sha256(body.as_bytes())).as_bytes(), 0o600)
     }
 
-    /// Marks what `tree` holds. Returns true when the cache did not know this tree yet.
-    fn remember<'k>(&mut self, tree: &'a str, keys: impl Iterator<Item = &'k str>) -> bool {
+    /// Marks what `tree` holds when the tree or one of its cached entries is new.
+    fn remember<'k>(&mut self, tree: &'a str, keys: impl Iterator<Item = &'k str>) {
         let known = self.trees.iter().position(|t| *t == tree);
         if known.is_none() {
             if self.trees.len() == TREES {
@@ -266,7 +271,6 @@ impl<'a> Cache<'a> {
                 *mask |= bit;
             }
         }
-        known.is_none()
     }
 }
 
@@ -382,8 +386,9 @@ fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &[u8], 
         }
     }
     let tree = sha256(listing);
-    let new_tree = cache.remember(&tree[..16], files.iter().filter_map(|f| f.key.as_ref().map(|(k, _)| k.as_str())));
-    if added || new_tree {
+    let key = &tree[..16];
+    if added || !cache.trees.contains(&key) {
+        cache.remember(key, files.iter().filter_map(|f| f.key.as_ref().map(|(k, _)| k.as_str())));
         cache.entries.retain(|_, (mask, _)| *mask != 0);
         cache.store(&cache_path)?;
     }
@@ -403,7 +408,8 @@ fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &[u8], 
         for symbol in symbols.lines() {
             let mut fields = symbol.split('\t');
             let (Some(kind), Some(line), Some(found)) = (fields.next(), fields.next(), fields.next()) else { continue };
-            let (Some(rank), Ok(line)) = (rank(found, name), line.parse()) else { continue };
+            let Some(rank) = rank(found, name) else { continue };
+            let Ok(line) = line.parse() else { continue };
             definitions.push(Definition { rank, path: file.path, line, kind: kind.into() });
         }
     }
@@ -448,12 +454,13 @@ pub fn find(paths: &Paths, workspace_id: &str, worktree: &Path, name: &str, limi
         return err("SCHEMA", format!("name cần là một tên, 1 đến {MAX_NAME} byte, không có khoảng trắng"));
     }
     let limit = limit.clamp(1, MAX_LIMIT);
-    let listing = git(worktree, LISTING)?;
     let excluded = ignored(worktree, &[])?;
-    let tracked = files(&listing, &excluded);
-    let (scanned, mentions) = std::thread::scope(|scope| {
+    let listing = git(worktree, LISTING)?;
+    let (tracked, scanned, mentions) = std::thread::scope(|scope| {
         let mentions = scope.spawn(|| grep_visible(worktree, name, true, &excluded));
-        (scan(paths, workspace_id, worktree, &listing, &tracked, name), mentions.join().expect("git does not panic"))
+        let tracked = files(&listing, &excluded);
+        let scanned = scan(paths, workspace_id, worktree, &listing, &tracked, name);
+        (tracked, scanned, mentions.join().expect("git does not panic"))
     });
     let (Scan { definitions, parsed, indexed }, mentions) = (scanned?, mentions?);
     let mut texts = Texts { root: Root::open(worktree)?, read: HashMap::new() };
