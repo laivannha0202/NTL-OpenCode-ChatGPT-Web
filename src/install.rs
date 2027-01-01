@@ -680,6 +680,7 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
     let mut changes = vec![];
     let mut modified = false;
     let mut legacy_changed = false;
+    let mut removed_plugin = false;
     for (i, (path, mode)) in layout.targets().into_iter().enumerate() {
         if !manifest.files.contains_key(&path) && !legacy.files.contains_key(&path) {
             continue;
@@ -689,6 +690,7 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
             Ok(Some(have)) if owns(&manifest, &legacy, &path, &have, i <= 2, (i == 0 || i >= 3).then_some(mode)) => {
                 if !dry_run {
                     changes.push(Change::stage(&path, Some(have.stamp), None)?);
+                    removed_plugin |= path.parent() == Some(layout.plugin.as_path());
                 }
                 "remove"
             }
@@ -736,6 +738,10 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool) -> Res<Value> {
             }
         }
         commit(changes)?;
+        // Only remove the now-empty plugin directory, never other plugin data.
+        if removed_plugin && let Ok(Some(parent)) = directory(layout.plugin.parent().expect("plugins"), false) {
+            let _ = unlinkat(&parent, "ntl-web", AtFlags::REMOVEDIR);
+        }
     }
     if purge {
         let worktrees = profiles.iter().flat_map(|(own, _)| fs::read_dir(own.state.join("worktrees")).into_iter().flatten());

@@ -94,6 +94,7 @@ fn fix_01_script_and_cli_use_one_dry_run_lock_and_manifest() {
     );
     assert_eq!(success(parse(script(&env, &manager, &["remove"]).output().unwrap()))["status"], "KEEP_MODIFIED");
     assert!(!bin.exists() && !manager.exists());
+    assert!(!env.dir.join("config/opencode/plugins/ntl-web").exists());
     assert_eq!(success(env.ntl(&["uninstall"]))["status"], "KEEP_MODIFIED");
     assert_eq!(fs::read_to_string(oc).unwrap(), "user edit");
 }
