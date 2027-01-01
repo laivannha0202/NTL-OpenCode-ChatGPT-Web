@@ -39,7 +39,7 @@ case "$1 $2" in
 "models --standalone") printf '%s' "$OPENCODE_CONFIG_CONTENT" | python3 -c 'import json,sys
 for m in json.load(sys.stdin)["providers"]["ntl-web"]["models"]: print("ntl-web/" + m)' ;;
 "session list") cat DIR/sessions ;;
-*) echo "$*" > DIR/opened; printf '%s' "$OPENCODE_CONFIG_CONTENT" > DIR/config.json; pwd > DIR/cwd ;;
+*) echo "$*" > DIR/opened; echo "$NTL_CONFIRMED $NTL_BEGIN" > DIR/modes; printf '%s' "$OPENCODE_CONFIG_CONTENT" > DIR/config.json; pwd > DIR/cwd ;;
 esac
 "#;
         let path = go.env.dir.join("opencode");
@@ -110,7 +110,7 @@ esac
 fn go_opens_only_the_session_of_this_project_and_mode() {
     let go = Go::new();
     let (repo, other) = (go.env.repo.clone(), go.other.clone());
-    assert_eq!(go.code(&repo, &[]), "NEEDS_CONFIRM", "nothing used yet, so no mode is assumed");
+    assert_eq!(go.go(&repo, &[]).unwrap(), "--standalone", "nothing used yet: a clean session, and /models has both modes");
     go.link('a', &repo, "ses_nha", "auto", 0, json!({}));
     // Heard later than ours, and still none of our business.
     go.link('b', &other, "ses_khac", "auto", 0, json!({}));
@@ -124,15 +124,46 @@ fn go_opens_only_the_session_of_this_project_and_mode() {
     assert_eq!(go.go(&other, &["auto"]).unwrap(), "--session ses_khac --standalone");
     assert_eq!(go.go(&repo.join("tests"), &[]).unwrap(), "--session ses_nha --standalone");
     assert_eq!(fs::read_to_string(go.env.dir.join("cwd")).unwrap().trim(), fs::canonicalize(&repo).unwrap().to_str().unwrap());
-    let config: Value = serde_json::from_slice(&fs::read(go.env.dir.join("config.json")).unwrap()).unwrap();
-    let models: Vec<&String> = config["providers"]["ntl-web"]["models"].as_object().unwrap().keys().collect();
-    assert_eq!((models, &config["model"]), (vec![&"auto".to_string()], &json!("ntl-web/auto")), "no other mode to slip into");
     for session in ["ses_khac", "ses_gia", "ses_chua_ghep"] {
         assert_eq!(go.code(&repo, &["auto", "--session", session]), "STATE", "{session}");
     }
     // A clean session never carries the old id.
     assert_eq!(go.go(&repo, &["auto", "--new"]).unwrap(), "--standalone");
     assert_eq!(go.go(&repo, &["think"]).unwrap(), "--standalone", "Auto's chat is not Think's");
+}
+
+#[test]
+fn the_mode_go_begins_with_takes_the_other_one_from_nobody() {
+    let go = Go::new();
+    let repo = go.env.repo.clone();
+    go.link('a', &repo, "ses_nha", "auto", 0, json!({}));
+    go.link('b', &repo, "ses_nha", "think", 30, json!({}));
+    go.sessions(&[("ses_nha", &repo)]);
+    let offered = |args: &[&str]| {
+        go.go(&repo, args).unwrap();
+        let config: Value = serde_json::from_slice(&fs::read(go.env.dir.join("config.json")).unwrap()).unwrap();
+        let models: Vec<String> = config["providers"]["ntl-web"]["models"].as_object().unwrap().keys().cloned().collect();
+        let modes = fs::read_to_string(go.env.dir.join("modes")).unwrap();
+        (models.join(" "), config["model"].as_str().unwrap().to_string(), modes.trim().to_string())
+    };
+    let want = |first: &str| ("auto think".into(), format!("ntl-web/{first}"), format!("auto,think ses_nha:{first}"));
+    assert_eq!(offered(&["auto"]), want("auto"));
+    assert_eq!(offered(&["think"]), want("think"));
+    let used = json!({workspace(&repo): {"auto": {"session": "ses_nha", "account_epoch": "", "at": now() - 9},
+        "think": {"session": "ses_nha", "account_epoch": "", "at": now()}}});
+    fs::write(go.env.dir.join("state/ntl/go.json"), used.to_string()).unwrap();
+    assert_eq!(offered(&[]), want("think"), "the last choice here");
+    // Only one is confirmed: the other is not in the list, and a trial adds the one it names and no other.
+    let proofs = go.env.dir.join("state/ntl/web-proof.json");
+    let mut all: Value = serde_json::from_slice(&fs::read(&proofs).unwrap()).unwrap();
+    all["think"]["confirmed"] = Value::Null;
+    fs::write(&proofs, all.to_string()).unwrap();
+    assert_eq!(offered(&["auto"]), ("auto".into(), "ntl-web/auto".into(), "auto ses_nha:auto".into()));
+    assert_eq!(go.code(&repo, &["think"]), "MODE_UNVERIFIED");
+    assert_eq!(offered(&["think", "--trial"]), ("auto think".into(), "ntl-web/think".into(), "auto ses_nha:think".into()));
+    fs::write(&proofs, "{}").unwrap();
+    fs::remove_file(go.env.dir.join("state/ntl/go.json")).unwrap();
+    assert_eq!(offered(&["auto"]), ("auto".into(), "ntl-web/auto".into(), "ses_nha:auto".into()), "a trial opens nothing else");
 }
 
 #[test]

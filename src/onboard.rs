@@ -1,6 +1,6 @@
 //! The first `ntl go` in a repository: what is here, which tests its own files suggest, and what the user would agree
 //! to. Nothing from the repository runs, and nothing is saved before the user said yes.
-use crate::config::{self, Paths, Project, TestSpec};
+use crate::config::{self, Paths, Project, TestSpec, WritePolicy};
 use crate::context;
 use crate::util::{Res, err};
 use serde_json::Value;
@@ -73,7 +73,8 @@ pub fn first(paths: &Paths, dir: &Path, dry_run: bool, agree: impl FnOnce(&str) 
     let scope = format!(
         "Repo mới với ntl: {}\nHồ sơ tài khoản: {}\n\nNếu đồng ý:\n\
          - ChatGPT Web được đọc từng phần, khi cần, trong {} tệp đã commit: {}. Không gồm .env, khóa, credential, tệp chưa commit.\n\
-         - Bản vá chỉ vào worktree riêng, và từng bản phải chờ bạn duyệt. Muốn tự áp dụng trong worktree: ntl init --write auto\n\
+         - ChatGPT tự sửa mã và chạy test trong một worktree riêng, không hỏi từng bước. Cây chính chỉ đổi khi bạn gõ /ntl-take. \
+         Muốn duyệt từng bản vá: ntl init --write ask\n\
          - Test được phép chạy trong sandbox không mạng, đề xuất từ manifest, chưa chạy lần nào:\n{}",
         root.display(),
         paths.profile,
@@ -96,6 +97,7 @@ pub fn first(paths: &Paths, dir: &Path, dry_run: bool, agree: impl FnOnce(&str) 
         );
     }
     project.tests = found.into_iter().map(|(t, _)| t).collect();
+    project.write_policy = WritePolicy::Auto;
     project.share_acknowledged = true;
     project.save(paths)?;
     Ok(Some(project))

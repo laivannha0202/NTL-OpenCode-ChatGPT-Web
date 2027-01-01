@@ -29,6 +29,10 @@ use std::time::{Duration, Instant};
 pub const PROVIDER: &str = "ntl-web";
 /// Set when the `ntl` outside the namespace may open chat windows, so OpenCode can say that one is coming.
 pub const WINDOWS: &str = "NTL_WINDOWS";
+/// The modes this OpenCode was opened with because the user had confirmed them. That word can run out while it is open.
+pub const CONFIRMED: &str = "NTL_CONFIRMED";
+/// For the plugin: `<session>:<mode>` that `ntl go` was asked for. OpenCode itself opens a session in its last mode.
+pub const BEGIN: &str = "NTL_BEGIN";
 const MAX_HEAD: usize = 32 * 1024;
 /// OpenCode sends every image of the session again with each request, in base64.
 const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -345,6 +349,7 @@ impl Host {
                 if let Some(turn) = relay::existing(&link, &key) {
                     turn
                 } else {
+                    still_confirmed(&self.paths, mode)?;
                     if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
                         // Its OpenCode died without saying so.
                         self.stop(&link, old, project.clone());
@@ -464,9 +469,9 @@ impl Host {
                     }
                     if let Some(result) = began.result(&store, &turn.task_id, &link.session) {
                         reply.text("\n\n");
+                        let (seconds, sent) = link.turn.as_ref().map_or((0, 0), |t| (t.took(), t.times_sent()));
                         reply.note(&format!(
-                            "{result}\nThời gian: {} giây. Lượt ChatGPT đã dùng: 1",
-                            now().saturating_sub(turn.changed_at())
+                            "{result}\nThời gian: {seconds} giây, kể cả lúc chờ. Tin ntl thấy đoạn chat nhận cho yêu cầu này: {sent}"
                         ));
                     }
                     // Not worth failing an answer that is here already.
@@ -663,8 +668,8 @@ impl Host {
                 Some(task_id) => drop(store.cancel(Some(task_id), Some(&link.session))?),
                 // It may have died right after the task began, before the note could name it.
                 None => {
-                    for task in store.tasks().iter().filter(|t| t.oc_session.as_ref() == Some(&link.session) && t.status.active())
-                    {
+                    let mine = |t: &&Task| t.oc_session.as_ref() == Some(&link.session) && t.requested_mode == link.mode;
+                    for task in store.tasks().iter().filter(mine).filter(|t| t.status.active()) {
                         if relay::of_task(&self.paths, &task.task_id).is_none() {
                             store.cancel(Some(&task.task_id), Some(&link.session))?;
                         }
@@ -689,10 +694,16 @@ impl Host {
         task: &mut Option<String>,
     ) -> Res<Turn> {
         let session = Some(link.session.as_str());
+        // Each mode of a session is a chat of its own, so it has a task, a worktree and a history of its own as well.
         let mine = store
             .tasks()
             .into_iter()
-            .find(|t| t.oc_session.as_deref() == session && t.channel == Channel::WebMcp && t.worktree.is_dir())
+            .find(|t| {
+                t.oc_session.as_deref() == session
+                    && t.channel == Channel::WebMcp
+                    && t.requested_mode == link.mode
+                    && t.worktree.is_dir()
+            })
             .filter(|t| !store.behind(t));
         // Everything a chat needs to know, unless this one goes to a chat that has seen the work before it.
         let whole = mine.is_none() || !link.card_alive();
@@ -739,6 +750,22 @@ const MISSING: &str = "THIẾU LỜI GPT (REPLY_MISSING): việc đã xong và t
 
 fn windows() -> bool {
     std::env::var_os(WINDOWS).is_some()
+}
+
+/// OpenCode cannot drop a model from its list while it runs, so a confirmation that ran out is noticed here.
+fn still_confirmed(paths: &Paths, mode: WebMode) -> Res<()> {
+    let name = mode.name();
+    let opened_as = std::env::var(CONFIRMED).is_ok_and(|all| all.split(',').any(|m| m == name));
+    match relay::missing(paths, mode).filter(|_| opened_as) {
+        None => Ok(()),
+        Some(why) => err(
+            "MODE_UNVERIFIED",
+            format!(
+                "{name}: {why}. Yêu cầu này CHƯA được gửi, khay tệp còn nguyên. Chế độ kia trong /models không bị ảnh hưởng. Muốn dùng lại {name}: \
+                 thoát, chạy ntl go {name} --trial, gửi một câu, rồi ntl modes --trial {name} --saw {name}"
+            ),
+        ),
+    }
 }
 
 /// `others` are paired sessions of the same project and mode. Going on there is another command, never done silently.

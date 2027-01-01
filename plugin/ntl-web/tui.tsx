@@ -62,6 +62,12 @@ function call(operation: string, sessionID: string, directory: string, payload: 
   })
 }
 
+/** A leading `auto` or `think` names the work of that mode in this session, whatever is selected; the rest is the command's own. */
+function ofMode(input: string): Payload {
+  const named = /^(auto|think)(?:\s+|$)/.exec(input)
+  return named ? { mode: named[1] as Mode, text: input.slice(named[0].length) } : { text: input }
+}
+
 /** Leading `--file x --auto --think --yes --full` flags, then free text. */
 function parseRequest(input: string): Payload {
   const payload: Payload = { files: [] }
@@ -209,21 +215,31 @@ const showFiles = (r: Result) =>
   [
     ...(r.added ? [`Đã thêm ${(r.added as string[]).length} phần.`] : []),
     ...(typeof r.removed === "number" ? [`Đã bỏ ${r.removed} phần.`] : []),
+    ...(typeof r.moved === "number" ? [`Cả khay sẽ đi tới ${r.mode}.`] : []),
     r.preview ? `Đi cùng yêu cầu kế tiếp, theo thứ tự này, sau các tệp dán thẳng vào ô nhập:\n${r.preview}` : "Khay trống. Yêu cầu kế tiếp chỉ gửi tệp bạn dán thẳng vào ô nhập.",
     "",
     "Ảnh có thể chứa mật khẩu hay thông tin riêng. Xem lại trước khi gửi.",
     "Dán ảnh từ clipboard: /ntl-paste. Bỏ: /ntl-files remove <id>, hoặc remove all. Tự hết hạn sau 1 giờ.",
   ].join("\n")
 
+interface Beside { task_id: string; mode: string; status: string }
+
+/** The same session may have work in the other mode, with a patch of its own. */
+const beside = (r: Result, command: string) =>
+  ((r.beside as Beside[] | undefined) ?? []).map((t) => `Phiên này còn một việc khác ở ${t.mode} (${t.status}), bản vá riêng. Xem nó: chọn ${t.mode} trong /models rồi gõ lại /${command}`)
+
 function showReport(r: Result): string {
   return [
+    `Chế độ: ${r.requested_mode}`,
+    ...beside(r, "ntl-report"),
     ...words(r.turn as Told | null),
     `Task ${r.task_id}: ${r.status}. ${r.reason}`,
     ...tests("Trước", r.before),
     ...tests("Sau", r.after),
     `Người thực thi: ${r.executor}`,
     ...changedLines(r),
-    ...(r.can_take ? ["Đưa bản này vào cây chính: /ntl-take"] : []),
+    ...(r.can_take ? [`Đưa bản này vào cây chính: /ntl-take${(r.beside as Beside[]).length ? ` ${r.requested_mode}` : ""}`] : []),
+    `Worktree: ${r.worktree}`,
     `Vòng sửa: ${r.rounds}. Số lần dán: ${r.user_pastes}. Phí: ${r.cost}`,
     r.patch_in === "MAIN_TREE" ? "Bản vá đã có trong cây chính." : r.merge ? `Đưa vào repo gốc khi bạn đồng ý: ${r.merge}` : `CONFLICT, chưa đưa vào repo gốc được: ${(r.conflicts as { path: string; with: string }[]).map((c) => `${c.path} (${c.with})`).join(", ")}. Bản vá: ${r.patch_file}`,
     "",
@@ -255,7 +271,9 @@ function showStatus(r: Result): string {
 
 const showTake = (r: Result) =>
   [
-    r.taken ? "ĐÃ GHI vào cây chính, chưa commit." : `CHƯA GHI. Đồng ý với đúng diff này thì gõ:\n/ntl-take ${r.diff_sha256}`,
+    `Chế độ: ${r.mode}`,
+    ...beside(r, "ntl-take"),
+    r.taken ? "ĐÃ GHI vào cây chính, chưa commit." : `CHƯA GHI. Đồng ý với đúng diff này thì gõ:\n/ntl-take ${(r.beside as Beside[]).length ? `${r.mode} ` : ""}${r.diff_sha256}`,
     `Tệp: ${(r.files as string[]).join(", ")}`,
     "",
     String(r.diff),
@@ -274,6 +292,18 @@ const plugin: Plugin.Definition = {
       const route = context.ui.router.current()
       return route.type === "session" ? route.sessionID : ""
     }
+
+    /** What `/models` has selected, when it is one of ntl's. */
+    const selected = (): { mode?: Mode } => {
+      const model = context.ui.model.current()
+      return model?.providerID === "ntl-web" ? { mode: model.modelID as Mode } : {}
+    }
+
+    // OpenCode opens a session in the mode it was left in. `ntl go think` means Think, whatever that was.
+    const [beginSession, beginMode] = (process.env.NTL_BEGIN ?? "").split(":")
+    if (beginSession && beginMode)
+      context.client.session.switchModel({ sessionID: beginSession, model: { id: beginMode, providerID: "ntl-web" } }).catch(() =>
+        context.ui.toast.show({ title: "ntl", message: `Chưa chọn sẵn được ${beginMode}. Xem tên model dưới ô nhập, hoặc chọn trong /models`, variant: "warning" }))
 
     /** `refresh` keeps the text current until the dialog closes. */
     const show = (title: string, first: string, refresh?: () => Promise<string>) => {
@@ -344,14 +374,14 @@ const plugin: Plugin.Definition = {
       add("ntl-modes", "Auto và Think: trạng thái, và chọn cho phiên này", "modes", showModes, (t) => (t === "auto" || t === "think" ? { mode: t } : {}), 30),
       add("ntl-apply", "Vá theo JSON trong clipboard, chạy test, báo kết quả", "apply", showApply),
       add("ntl-approve", "Duyệt bản vá MCP theo hash", "approve", plain, (text) => ({ text }), 30),
-      add("ntl-status", "Trạng thái task ntl", "status", showStatus, undefined, 30),
-      add("ntl-report", "Bằng chứng test và diff cuối", "report", showReport, undefined, 30),
-      add("ntl-take", "Đưa bản vá đã đạt test vào cây chính. Không ghi gì cho tới khi bạn nhắc lại hash. Thêm --prefer khi hai phiên sửa cùng tệp", "take", showTake, (t) => ({ text: t.replace(/--prefer/, "").trim(), flag: /--prefer/.test(t) }), 60),
+      add("ntl-status", "Trạng thái việc của chế độ đang chọn", "status", showStatus, () => selected(), 30),
+      add("ntl-report", "Câu trả lời, test và diff của chế độ đang chọn", "report", showReport, () => selected(), 30),
+      add("ntl-take", "Đưa bản vá đã đạt test vào cây chính. Không ghi gì cho tới khi bạn nhắc lại hash. Thêm --prefer khi hai phiên sửa cùng tệp", "take", showTake, (t) => ({ ...selected(), ...ofMode(t.replace(/--prefer/, "").trim()), flag: /--prefer/.test(t) })),
       add("ntl-pair", "Đoạn chat cũ không còn: ghép đoạn chat mới ngay cho yêu cầu đang chờ", "pair", plain, undefined, 30),
       add("ntl-chat", "Nhớ địa chỉ đoạn chat của phiên này. Bỏ trống để lấy từ clipboard", "chat", plain, (text) => ({ text }), 30),
-      add("ntl-paste", "Đưa ảnh trong clipboard vào yêu cầu kế tiếp, khi terminal không dán được ảnh", "files", showFiles, () => ({ text: "paste" }), 60),
-      add("ntl-files", "Tệp sẽ đi cùng yêu cầu kế tiếp. Thêm: add <tệp>. Bỏ: remove <id> hoặc remove all", "files", showFiles, (text) => ({ text }), 60),
-      add("ntl-cancel", "Hủy task ntl", "cancel", plain, undefined, 30),
+      add("ntl-paste", "Đưa ảnh trong clipboard vào yêu cầu kế tiếp, khi terminal không dán được ảnh", "files", showFiles, () => ({ text: "paste", ...selected() }), 60),
+      add("ntl-files", "Tệp sẽ đi cùng yêu cầu kế tiếp. Thêm: add <tệp>. Gửi cho chế độ đang chọn: use. Bỏ: remove <id> hoặc remove all", "files", showFiles, (text) => ({ text, ...selected() }), 60),
+      add("ntl-cancel", "Hủy việc của yêu cầu gần nhất trong phiên", "cancel", plain, undefined, 30),
       add("ntl-resume", "Tiếp tục task ntl. Thêm rollback để bỏ lần ghi dở", "resume", plain, (t) => ({ flag: t === "rollback" })),
       add("ntl-doctor", "Kiểm tra môi trường. Thêm live để kiểm tra tunnel", "doctor", showDoctor, (t) => ({ flag: t === "live" }), 60),
     ]

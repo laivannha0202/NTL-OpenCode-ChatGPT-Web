@@ -3,7 +3,7 @@
 //! Decoders are where a hostile file attacks, so images and PDFs are only ever parsed by a child of this binary inside
 //! bubblewrap: no network, no home, bounded memory and time. What comes back is freshly encoded, so nothing hidden in
 //! the original (EXIF, GPS, comments) can travel with it.
-use crate::config::Paths;
+use crate::config::{Paths, WebMode};
 use crate::evidence;
 use crate::policy;
 use crate::relay::{self, Fate, Link};
@@ -604,13 +604,16 @@ struct Meta {
     account_epoch: Option<String>,
     #[serde(default)]
     tray: bool,
+    /// The mode that was selected when the user chose it. `None`: nobody said, as from the command line.
+    #[serde(default)]
+    mode: Option<WebMode>,
 }
 
 impl Meta {
     fn summary(&self) -> Value {
         json!({"id": self.id, "name": self.name, "kind": self.kind, "mime": self.mime, "width": self.width,
             "height": self.height, "bytes": self.bytes, "source_bytes": self.source_bytes, "input": self.input,
-            "from": if self.tray { "tray" } else { "direct" }})
+            "mode": self.mode, "from": if self.tray { "tray" } else { "direct" }})
     }
 }
 
@@ -651,6 +654,10 @@ fn discard(dir: &Path, id: &str) -> bool {
 
 /// Keeps `media` in `dir`, readable by this user only. Returns one summary per item, in order. All or nothing.
 pub fn store(paths: &Paths, dir: &Path, media: &[Media]) -> Res<Vec<Value>> {
+    store_for(paths, dir, media, None)
+}
+
+fn store_for(paths: &Paths, dir: &Path, media: &[Media], mode: Option<WebMode>) -> Res<Vec<Value>> {
     if media.is_empty() {
         return Ok(vec![]);
     }
@@ -677,6 +684,7 @@ pub fn store(paths: &Paths, dir: &Path, media: &[Media]) -> Res<Vec<Value>> {
                 source_bytes: Some(m.source_bytes),
                 account_epoch: Some(epoch.clone()),
                 tray: m.tray,
+                mode,
             };
             atomic_write(&dir.join(format!("{}.bin", meta.id)), &m.bytes, 0o600)?;
             broken("store")?;
@@ -833,7 +841,7 @@ fn listing(tray: &Tray) -> Vec<Value> {
 }
 
 /// Checks and prepares the files now, so the user hears about a refusal at once and refused content is never stored.
-pub fn tray_add(paths: &Paths, session: &str, inputs: Vec<Input>) -> Res<Vec<Value>> {
+pub fn tray_add(paths: &Paths, session: &str, inputs: Vec<Input>, mode: Option<WebMode>) -> Res<Vec<Value>> {
     valid_session(session)?;
     let mut media = prepare(inputs)?;
     media.iter_mut().for_each(|m| m.tray = true);
@@ -841,7 +849,38 @@ pub fn tray_add(paths: &Paths, session: &str, inputs: Vec<Input>) -> Res<Vec<Val
     let free = tray.free();
     known(paths, &free)?;
     fits(Load::default(), Load::of(free.iter().map(count).chain(media.iter().map(counted))))?;
-    store(paths, &tray.dir, &media)
+    store_for(paths, &tray.dir, &media, mode)
+}
+
+/// The user looked at the tray and wants all of it to go to this mode. Returns how many files that changed.
+fn tray_use(paths: &Paths, session: &str, mode: WebMode) -> Res<usize> {
+    let tray = tray(paths, session)?;
+    let mut changed = 0;
+    for mut meta in tray.free().into_iter().filter(|m| m.mode != Some(mode)) {
+        meta.mode = Some(mode);
+        let json = serde_json::to_vec(&meta).expect("serializable");
+        atomic_write(&tray.dir.join(format!("{}.json", meta.id)), &json, 0o600)?;
+        changed += 1;
+    }
+    Ok(changed)
+}
+
+/// Files chosen while the other mode was selected do not follow the user into this one unasked: it is another chat.
+fn meant_for(held: &[Meta], mode: WebMode) -> Res<()> {
+    let names: Vec<&str> = held.iter().filter(|m| m.mode.is_some_and(|m| m != mode)).map(|m| m.name.as_str()).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let name = mode.name();
+    err(
+        "TRAY_MODE",
+        format!(
+            "khay có {} tệp bạn chọn khi đang ở chế độ kia: {}. Yêu cầu này đi tới {name}. Chưa gửi gì, khay còn nguyên. Gửi chúng cho {name}: \
+             /ntl-files use, rồi gửi lại yêu cầu. Không gửi: /ntl-files remove all",
+            names.len(),
+            names.join(", ")
+        ),
+    )
 }
 
 pub fn tray_list(paths: &Paths, session: &str) -> Res<Vec<Value>> {
@@ -906,6 +945,7 @@ pub fn reserve(paths: &Paths, link: &Link, turn_id: &str, direct: &[Media]) -> R
     let tray = tray(paths, &link.session)?;
     let free = tray.free();
     known(paths, &free)?;
+    meant_for(&free, link.mode)?;
     fits(Load::of_media(direct), Load::of(free.iter().map(count)))?;
     broken("reserve")?;
     relay::hand_over(paths, link, turn_id, free.iter().map(|m| m.id.clone()).collect(), None)?;
@@ -969,8 +1009,9 @@ pub fn listed(files: &[Value]) -> String {
             _ => "",
         };
         let id = f["state"].as_str().and(f["id"].as_str()).map_or_else(String::new, |id| format!("  [{id}]"));
+        let mode = f["state"].as_str().and(f["mode"].as_str()).map_or_else(String::new, |mode| format!(", cho {mode}"));
         let (name, bytes) = (f["name"].as_str().unwrap_or(""), size(f["bytes"].as_u64().unwrap_or(0)));
-        format!("{}. {name} ({kind}, {bytes}, {from}{state}){id}", i + 1)
+        format!("{}. {name} ({kind}, {bytes}, {from}{mode}{state}){id}", i + 1)
     };
     files.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
 }
@@ -1052,14 +1093,17 @@ pub enum Cmd {
     List,
     /// Bỏ một tệp, hoặc all để bỏ hết
     Remove { id: String },
+    /// Gửi cả khay cho chế độ này, dù tệp được chọn khi đang ở chế độ kia
+    Use { mode: WebMode },
 }
 
 /// `ntl attach`: `{session, items}`, plus `added` (ids) after add and paste, `removed` (count) after remove.
 /// `dir` is where relative file names start.
-pub fn run(paths: &Paths, dir: &Path, session: &str, command: Cmd) -> Res<Value> {
+/// `mode` is the one selected in OpenCode, when it is known.
+pub fn run(paths: &Paths, dir: &Path, session: &str, command: Cmd, mode: Option<WebMode>) -> Res<Value> {
     valid_session(session)?;
     let add = |inputs| -> Res<Value> {
-        let added = tray_add(paths, session, inputs)?;
+        let added = tray_add(paths, session, inputs, mode)?;
         Ok(json!({"added": added.iter().map(|a| &a["id"]).collect::<Vec<_>>()}))
     };
     let mut result = match command {
@@ -1071,6 +1115,7 @@ pub fn run(paths: &Paths, dir: &Path, session: &str, command: Cmd) -> Res<Value>
         Cmd::Paste => add(vec![from_clipboard()?])?,
         Cmd::List => json!({}),
         Cmd::Remove { id } => json!({"removed": tray_remove(paths, session, &id)?}),
+        Cmd::Use { mode } => json!({"moved": tray_use(paths, session, mode)?, "mode": mode}),
     };
     let items = tray_list(paths, session)?;
     result["session"] = json!(session);
@@ -1148,8 +1193,8 @@ mod tests {
     fn a_reserved_tray_keeps_its_files_until_the_turn_exists_and_a_view_needs_a_real_id() {
         let (dir, paths) = scratch("take");
         let text = |name: &str, body: &str| Input { name: name.into(), bytes: body.into() };
-        tray_add(&paths, "s1", vec![text("b.txt", "hai"), text("a.txt", "một")]).unwrap();
-        let added = tray_add(&paths, "s1", vec![text("c.txt", "ba")]).unwrap();
+        tray_add(&paths, "s1", vec![text("b.txt", "hai"), text("a.txt", "một")], None).unwrap();
+        let added = tray_add(&paths, "s1", vec![text("c.txt", "ba")], None).unwrap();
         let held = paths.state.join("attach/s1");
         let (value, image) = view(&held, added[0]["id"].as_str().unwrap()).unwrap();
         assert_eq!((value["text"].as_str(), image), (Some("ba"), None));
@@ -1170,7 +1215,7 @@ mod tests {
         assert!(reserve(&paths, &other, "t2", &[]).unwrap().is_empty());
         relay::end_handover(&paths, &other.link_id);
         // Added while the others are leaving: belongs to the next request.
-        let late = tray_add(&paths, "s1", vec![text("d.txt", "bốn")]).unwrap();
+        let late = tray_add(&paths, "s1", vec![text("d.txt", "bốn")], None).unwrap();
         // The process dies before the turn exists. All is as before, in the same order.
         drop(hold);
         assert_eq!(states(&paths), ["READY"; 4]);
@@ -1178,7 +1223,7 @@ mod tests {
         let hold = relay::hold(&paths, &link.link_id).unwrap().unwrap();
         tray_remove(&paths, "s1", late[0]["id"].as_str().unwrap()).unwrap();
         let ids: Vec<String> = reserve(&paths, &link, "t3", &[]).unwrap().into_iter().map(|m| m.id).collect();
-        let late = tray_add(&paths, "s1", vec![text("e.txt", "năm")]).unwrap();
+        let late = tray_add(&paths, "s1", vec![text("e.txt", "năm")], None).unwrap();
         let new = relay::NewTurn { id: "t3".into(), key: "k", task_id: "x", files: vec![], whole: true };
         relay::queue(&paths, &link.link_id, new, |_| "tin".into()).unwrap();
         drop(hold);
@@ -1196,7 +1241,7 @@ mod tests {
         fs::create_dir_all(&paths.state).unwrap();
         let text = |name: &str| Input { name: name.into(), bytes: b"x".to_vec() };
         let link = relay::link(&paths, "w", "s1", crate::config::WebMode::Auto).unwrap();
-        tray_add(&paths, "s1", vec![text("a.txt")]).unwrap();
+        tray_add(&paths, "s1", vec![text("a.txt")], None).unwrap();
         reserve(&paths, &link, "t1", &[]).unwrap();
         // The account changes, so the link that could tell is no longer readable.
         evidence::account_changed(&paths).unwrap();
@@ -1206,7 +1251,7 @@ mod tests {
         relay::end_handover(&paths, &link.link_id);
         assert_eq!(tray_remove(&paths, "s1", "all").unwrap(), 1, "the user may decide");
         // Chosen under one sign-in, not sent under another.
-        tray_add(&paths, "s2", vec![text("b.txt")]).unwrap();
+        tray_add(&paths, "s2", vec![text("b.txt")], None).unwrap();
         evidence::account_changed(&paths).unwrap();
         let link = relay::link(&paths, "w", "s2", crate::config::WebMode::Auto).unwrap();
         assert_eq!(reserve(&paths, &link, "t3", &[]).err().unwrap().code, "TRAY_ACCOUNT");

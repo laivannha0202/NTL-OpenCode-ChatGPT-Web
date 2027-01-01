@@ -122,12 +122,14 @@ pub enum WebMode {
 }
 
 impl WebMode {
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Think];
+
     pub fn name(self) -> &'static str {
         if self == Self::Auto { "auto" } else { "think" }
     }
 
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Auto, Self::Think].into_iter().find(|m| m.name() == name)
+        Self::ALL.into_iter().find(|m| m.name() == name)
     }
 }
 

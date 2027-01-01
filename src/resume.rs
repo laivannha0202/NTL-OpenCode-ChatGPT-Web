@@ -191,12 +191,14 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
     let paired = |mode| relay::paired(paths, &project.workspace_id, mode);
     let recent = || last.iter().max_by_key(|(_, u)| u.at).map(|(m, _)| *m);
     // From before ntl remembered anything: one mode with paired chats leaves nothing to ask.
-    let only = || match [WebMode::Auto, WebMode::Think].map(|m| (m, paired(m).is_empty())) {
+    let only = || match WebMode::ALL.map(|m| (m, paired(m).is_empty())) {
         [(mode, false), (_, true)] | [(_, true), (mode, false)] => Some(mode),
         _ => None,
     };
-    let Some(mode) = options.mode.or_else(recent).or_else(only) else {
-        return err("NEEDS_CONFIRM", "repo này chưa có chế độ nào đã dùng. Chạy: ntl go auto, hoặc ntl go think");
+    // Nothing was used here: any confirmed mode will do, because the other one is a choice in `/models` away.
+    let any = || WebMode::ALL.into_iter().find(|m| relay::missing(paths, *m).is_none());
+    let Some(mode) = options.mode.or_else(recent).or_else(only).or_else(any) else {
+        return err("NEEDS_CONFIRM", "hồ sơ này chưa có chế độ nào đã xác nhận. Chạy: ntl go auto, hoặc ntl go think");
     };
     let name = mode.name();
     let missing = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat && !options.dry_run);
@@ -250,7 +252,7 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
     let access = Access::Web {
         trial: (options.trial || first).then_some(mode),
         browser: options.browser,
-        go: Some(guard::Go { mode, link: picked.map(|l| l.link_id) }),
+        go: Some(guard::Go { mode, session: picked.as_ref().map(|l| l.session.clone()), link: picked.map(|l| l.link_id) }),
     };
     guard::open(paths, &project.root, access, &args, agree)
 }
@@ -282,7 +284,7 @@ fn open_chat(paths: &Paths, link_id: &str, url: &str, alone: bool) -> Res<()> {
 /// Closes the windows ntl opened for this project's chats, for users who asked for that. A chat that still works, or
 /// whose address nobody saved, keeps its window: it could not be found again.
 pub fn close_windows(paths: &Paths, workspace_id: &str) {
-    for mode in [WebMode::Auto, WebMode::Think] {
+    for mode in WebMode::ALL {
         for link in relay::paired(paths, workspace_id, mode) {
             let idle = !relay::busy(&link) && !link.chat_may_be_busy() && saved_chat(paths, &link).is_some();
             if let Some((window, _)) = window(paths, &link.link_id).filter(|_| idle) {
@@ -308,13 +310,13 @@ pub struct Recovery {
     workspace_id: String,
     /// The link this OpenCode was opened for, until its card is heard.
     first: Option<String>,
-    lost: Option<Lost>,
+    /// By link: a chat that does not come back must not keep the others of this project from being brought back.
+    lost: BTreeMap<String, Lost>,
     /// Since when the browser has run without a window.
     blank: Option<u64>,
 }
 
 struct Lost {
-    link_id: String,
     since: u64,
     steps: std::vec::IntoIter<Step>,
 }
@@ -331,20 +333,23 @@ enum Step {
 
 impl Recovery {
     pub fn new(workspace_id: String, first: Option<String>) -> Self {
-        Self { workspace_id, first, lost: None, blank: None }
+        Self { workspace_id, first, lost: BTreeMap::new(), blank: None }
     }
 
-    fn target(&mut self, paths: &Paths) -> Option<Link> {
+    /// Chats to bring back: those a request waits for, and the one this OpenCode was opened for.
+    fn targets(&mut self, paths: &Paths) -> Vec<Link> {
         // Without a browser there is no card to wait for, however lately it was heard.
         let lost = |l: &Link| l.silent() || (l.paired() && !l.chat_may_be_busy() && !browser::is_running(paths));
+        let mut targets: Vec<Link> = relay::waiting(paths, &self.workspace_id).into_iter().filter(lost).collect();
         if let Some(link) = self.first.as_ref().and_then(|id| relay::load(paths, id)) {
-            let lost = lost(&link);
-            if !lost {
+            if !lost(&link) {
                 self.first = None;
+            } else if targets.is_empty() {
+                // Once the user asks in the other mode, that chat is the one to open.
+                targets.push(link);
             }
-            return lost.then_some(link);
         }
-        relay::waiting(paths, &self.workspace_id).into_iter().find(lost)
+        targets
     }
 
     fn invite(&self, paths: &Paths) {
@@ -362,9 +367,16 @@ impl Recovery {
     /// A new session needs the card of another chat, and all of them went with the browser.
     fn reopen(&self, paths: &Paths) {
         let helped = |l: &Link| !l.has_card() && l.mode == WebMode::Auto && relay::could_carry(paths, &l.link_id);
-        if !browser::is_running(paths) && relay::waiting(paths, &self.workspace_id).iter().any(helped) {
-            let _ = browser::restore(paths, false);
+        let Some(waits) = relay::waiting(paths, &self.workspace_id).into_iter().find(helped) else { return };
+        if browser::is_running(paths) {
+            return;
         }
+        // One chat whose address is known is enough, and spares the user every other window of last time.
+        let known = relay::carriers(paths, &waits.link_id).into_iter().find_map(|l| saved_chat(paths, &l).map(|url| (l, url)));
+        let _ = match known {
+            Some((link, url)) => open_chat(paths, &link.link_id, &url, true),
+            None => browser::restore(paths, false).map(|_| ()),
+        };
     }
 
     /// A browser without a window has no card either, and would swallow every address it is asked to open.
@@ -380,7 +392,8 @@ impl Recovery {
     pub fn tick(&mut self, paths: &Paths) {
         if windows::locked() {
             // Every step waits for the user to come back, and is then taken from the start.
-            (self.lost, self.blank) = (None, None);
+            self.lost.clear();
+            self.blank = None;
             for link in relay::waiting(paths, &self.workspace_id) {
                 if !link.card_alive() && link.recovery().is_none_or(|(how, _)| how != LOCKED) {
                     let _ = relay::recovering(paths, &link.link_id, LOCKED);
@@ -395,26 +408,30 @@ impl Recovery {
         if settings::load(paths).recover_windows {
             self.reopen(paths);
         }
-        let Some(link) = self.target(paths).filter(|_| settings::load(paths).recover_windows) else {
-            self.lost = None;
-            return;
-        };
+        let targets = if settings::load(paths).recover_windows { self.targets(paths) } else { vec![] };
+        self.lost.retain(|id, _| targets.iter().any(|l| l.link_id == *id));
         // No card can be heard through a tunnel that is off, whatever window is open.
-        if tunnel::configured(paths) && !tunnel::up(paths) {
+        if targets.is_empty() || (tunnel::configured(paths) && !tunnel::up(paths)) {
             return;
         }
-        if self.lost.as_ref().is_none_or(|l| l.link_id != link.link_id) {
+        for link in targets {
+            self.bring_back(paths, &link);
+        }
+    }
+
+    /// The next step for one lost chat, if it is time for one.
+    fn bring_back(&mut self, paths: &Paths, link: &Link) {
+        let lost = self.lost.entry(link.link_id.clone()).or_insert_with(|| {
             let known = window(paths, &link.link_id);
-            let chat = saved_chat(paths, &link).is_some();
+            let chat = saved_chat(paths, link).is_some();
             let steps = match (known, chat) {
                 (Some((_, true)), true) => vec![Step::Wake, Step::Chat],
                 (Some((_, true)), false) => vec![Step::Wake],
                 (_, true) => vec![Step::Chat],
                 (_, false) => vec![Step::Window],
             };
-            self.lost = Some(Lost { link_id: link.link_id.clone(), since: 0, steps: steps.into_iter() });
-        }
-        let lost = self.lost.as_mut().expect("set above");
+            Lost { since: 0, steps: steps.into_iter() }
+        });
         if now() < lost.since + GRACE_S {
             return;
         }
@@ -424,7 +441,7 @@ impl Recovery {
             Step::Wake => Ok(window(paths, &link.link_id).is_some_and(|(w, _)| w.wake(paths))),
             Step::Window => browser::restore(paths, false),
             // Another OpenCode may have opened it a moment ago.
-            Step::Chat => match (saved_chat(paths, &link), relay::recovering(paths, &link.link_id, "chat")) {
+            Step::Chat => match (saved_chat(paths, link), relay::recovering(paths, &link.link_id, "chat")) {
                 (Some(url), Ok(true)) => open_chat(paths, &link.link_id, &url, true).map(|()| false),
                 _ => Ok(false),
             },

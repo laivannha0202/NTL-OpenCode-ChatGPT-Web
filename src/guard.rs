@@ -89,11 +89,14 @@ impl Profile {
     }
 }
 
-/// `ntl go`: one mode, and the paired link to go on with, if any.
+/// `ntl go`: the mode that is selected when OpenCode opens, and the paired link to go on with, if any. The other mode
+/// stays in `/models` whenever it is allowed there.
 #[derive(Clone)]
 pub struct Go {
     pub mode: WebMode,
     pub link: Option<String>,
+    /// The session of that link. It may have been left in the other mode.
+    pub session: Option<String>,
 }
 
 /// How the user asked to open OpenCode.
@@ -161,12 +164,14 @@ struct Guard<'a> {
     profile: Profile,
     /// Modes offered with `Profile::Web`, and whether each is verified.
     web: Vec<(WebMode, bool)>,
+    /// Which of them a new session begins with.
+    first: Option<WebMode>,
 }
 
 impl<'a> Guard<'a> {
     fn new(paths: &'a Paths, dir: &'a Path, profile: Profile) -> Res<Self> {
         match find_program(paths, "opencode") {
-            Some(opencode) => Ok(Self { paths, opencode, dir, profile, web: vec![] }),
+            Some(opencode) => Ok(Self { paths, opencode, dir, profile, web: vec![], first: None }),
             None => err("BLOCKED", "không tìm thấy opencode"),
         }
     }
@@ -212,7 +217,7 @@ impl<'a> Guard<'a> {
         if self.profile == Profile::Web {
             config["providers"] = web_host::provider(&self.web);
             config["compaction"] = json!({"auto": false});
-            if let [(mode, _)] = self.web[..] {
+            if let Some(mode) = self.first {
                 config["model"] = json!(format!("{}/{}", web_host::PROVIDER, mode.name()));
             }
         }
@@ -449,12 +454,12 @@ pub fn last_report(paths: &Paths) -> Value {
     last
 }
 
-/// The modes to offer, after everything that has to hold before a request may leave for ChatGPT.
+/// The modes to offer, after everything that has to hold before a request may leave for ChatGPT. Every confirmed one, and
+/// the one on trial: which of them the user begins with takes none of the others away.
 fn web_ready(
     paths: &Paths,
     dir: &Path,
     trial: Option<WebMode>,
-    only: Option<WebMode>,
     agree: impl FnOnce(&str) -> Res<bool>,
 ) -> Res<Vec<(WebMode, bool)>> {
     let mut project = Project::find(paths, dir)?;
@@ -464,9 +469,8 @@ fn web_ready(
             "bạn đã báo tài khoản này không nối được MCP qua Tunnel. Nếu đã khác: ntl setup --custom-mcp tunnel",
         );
     }
-    let modes: Vec<(WebMode, bool)> = [WebMode::Auto, WebMode::Think]
+    let modes: Vec<(WebMode, bool)> = WebMode::ALL
         .into_iter()
-        .filter(|mode| only.is_none_or(|o| o == *mode))
         .map(|mode| (mode, relay::missing(paths, mode).is_none()))
         .filter(|(mode, verified)| *verified || trial == Some(*mode))
         .collect();
@@ -536,7 +540,17 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         }
         let mut guard = Guard::new(paths, dir, profile)?;
         if let Access::Web { trial, go, .. } = &access {
-            guard.web = web_ready(paths, dir, *trial, go.as_ref().map(|g| g.mode), agree)?;
+            guard.web = web_ready(paths, dir, *trial, agree)?;
+            let only = guard.web.first().filter(|_| guard.web.len() == 1).map(|(mode, _)| *mode);
+            guard.first = go.as_ref().map(|g| g.mode).or(only);
+            for mode in WebMode::ALL.into_iter().filter(|_| go.is_some()) {
+                if let Some(why) = relay::missing(paths, mode).filter(|_| *trial != Some(mode)) {
+                    let name = mode.name();
+                    eprintln!(
+                        "/models chưa có {name}: {why}. Muốn có: ntl go {name} --trial, gửi một câu, rồi ntl modes --trial {name} --saw {name}"
+                    );
+                }
+            }
         }
         guard.prepare()?;
         guard.verify(&mut attempt)?;
@@ -568,6 +582,11 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
             let mut c = guard.command(&ntl, Purpose::Session, false);
             if windows {
                 c.env(web_host::WINDOWS, "1");
+            }
+            let confirmed: Vec<&str> = guard.web.iter().filter(|(_, sure)| *sure).map(|(mode, _)| mode.name()).collect();
+            c.env(web_host::CONFIRMED, confirmed.join(","));
+            if let Access::Web { go: Some(Go { mode, session: Some(session), .. }), .. } = &access {
+                c.env(web_host::BEGIN, format!("{session}:{}", mode.name()));
             }
             c.arg("--root").arg(dir).args(["web-host", "--"]).arg(&guard.opencode);
             c

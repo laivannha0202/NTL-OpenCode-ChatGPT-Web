@@ -8,6 +8,7 @@ use crate::modes;
 use crate::patch::{self, Change, Planned, Root};
 use crate::policy;
 use crate::probe;
+use crate::relay;
 use crate::runner::{self, Outcome, TestRun};
 use crate::select::{self, Pick, Selection};
 use crate::skills;
@@ -141,6 +142,13 @@ pub struct Task {
     pub taken: BTreeMap<String, String>,
 }
 
+impl Task {
+    /// The mode of the chat that works on it, when ChatGPT does so itself.
+    fn web_mode(&self) -> Option<WebMode> {
+        (self.channel == Channel::WebMcp).then_some(self.requested_mode)
+    }
+}
+
 /// Written before the first byte of a patch lands, removed after the last. Its presence means "outcome unknown".
 #[derive(Debug, Serialize, Deserialize)]
 struct Journal {
@@ -231,9 +239,26 @@ impl Store<'_> {
         Ok((lock, task))
     }
 
-    /// Another task of the same session, or of the command line, that still occupies the slot.
-    fn rival<'t>(tasks: &'t [Task], session: Option<&str>, than: &str) -> Option<&'t Task> {
-        tasks.iter().find(|t| t.status.active() && t.oc_session.as_deref() == session && t.task_id != than)
+    /// Another task of the same session, or of the command line, that still occupies the slot. Auto and Think are two chats
+    /// of one session, so work ChatGPT does itself leaves the other mode's slot free.
+    fn rival<'t>(tasks: &'t [Task], session: Option<&str>, web: Option<WebMode>, than: &str) -> Option<&'t Task> {
+        let apart =
+            |t: &Task| session.is_some() && t.channel == Channel::WebMcp && web.is_some_and(|mode| t.requested_mode != mode);
+        tasks.iter().find(|t| t.status.active() && t.oc_session.as_deref() == session && t.task_id != than && !apart(t))
+    }
+
+    /// The task one mode of a session works on, if it has one.
+    pub fn of_mode(&self, session: Option<&str>, mode: WebMode) -> Option<String> {
+        let mine = |t: &Task| session.is_some() && t.oc_session.as_deref() == session && t.requested_mode == mode;
+        self.tasks().into_iter().find(mine).map(|t| t.task_id)
+    }
+
+    /// Work of this session in its other mode, so that nobody takes one patch for the other.
+    fn beside(&self, task: &Task) -> Vec<Value> {
+        let other =
+            |t: &Task| t.oc_session.is_some() && t.oc_session == task.oc_session && t.requested_mode != task.requested_mode;
+        let latest = self.tasks().into_iter().find(other);
+        latest.iter().map(|t| json!({"task_id": t.task_id, "mode": t.requested_mode, "status": t.status})).collect()
     }
 
     pub fn save(&self, task: &Task) -> Res<()> {
@@ -274,7 +299,12 @@ impl Store<'_> {
             return err("STATE", "dự án chưa có task nào. Chạy: ntl pack \"yêu cầu\"");
         }
         let mine = |t: &Task| t.oc_session.as_deref() == session;
-        let own = (tasks.iter().position(|t| mine(t) && t.status.active()))
+        let manual = |t: &Task| mine(t) && t.status.active() && t.channel == Channel::Manual;
+        // With Auto and Think in one session, "the task" is the one of the last request, not whichever is still open.
+        let last = session.and_then(|s| relay::last_task(self.paths, s));
+        let own = (tasks.iter().position(manual))
+            .or_else(|| tasks.iter().position(|t| mine(t) && Some(&t.task_id) == last.as_ref()))
+            .or_else(|| tasks.iter().position(|t| mine(t) && t.status.active()))
             .or_else(|| tasks.iter().position(mine).filter(|_| session.is_some()));
         let active: Vec<usize> = (0..tasks.len()).filter(|&i| tasks[i].status.active()).collect();
         let at = match (own, &active[..]) {
@@ -314,7 +344,14 @@ impl Store<'_> {
             }
             return err("ID_REUSE", "request_id đã dùng cho yêu cầu khác");
         }
-        if let Some(task) = Self::rival(&tasks, options.oc_session.as_deref(), "") {
+        // Sessions never inherit each other's choice; only the CLI, which has no session, reuses the last one.
+        let chosen = match options.oc_session.as_deref() {
+            Some(session) => modes::selected(self.paths, session),
+            None => self.project.last_mode,
+        };
+        let mode = options.mode.or(chosen).unwrap_or(WebMode::Think);
+        let web = (options.channel == Channel::WebMcp).then_some(mode);
+        if let Some(task) = Self::rival(&tasks, options.oc_session.as_deref(), web, "") {
             return err("BUSY", format!("task {} đang ở {:?}. Dùng ntl cancel hoặc hoàn tất trước", task.task_id, task.status));
         }
         let root = &self.project.root;
@@ -324,12 +361,6 @@ impl Store<'_> {
         let selection = Self::choose(root, request, &options.files, options.channel)?;
         let files: Vec<String> = selection.picks.iter().map(|p| p.path.clone()).collect();
         let skipped = left_out(&selection);
-        // Sessions never inherit each other's choice; only the CLI, which has no session, reuses the last one.
-        let chosen = match options.oc_session.as_deref() {
-            Some(session) => modes::selected(self.paths, session),
-            None => self.project.last_mode,
-        };
-        let mode = options.mode.or(chosen).unwrap_or(WebMode::Think);
         modes::check(self.paths, mode)?;
         if !options.confirmed && !self.project.share_acknowledged {
             let scope = match options.channel {
@@ -533,7 +564,7 @@ impl Store<'_> {
     ) -> Res<Value> {
         let request = check_request(request)?;
         let (_lock, mut task) = self.locked(task_id, session)?;
-        if let Some(other) = Self::rival(&self.tasks(), task.oc_session.as_deref(), &task.task_id) {
+        if let Some(other) = Self::rival(&self.tasks(), task.oc_session.as_deref(), task.web_mode(), &task.task_id) {
             return err("BUSY", format!("task {} đang hoạt động", other.task_id));
         }
         let ended = matches!(task.status, Status::Done | Status::Failed)
@@ -990,7 +1021,7 @@ impl Store<'_> {
     /// Never re-runs a write. It classifies an interrupted one by hash, then reopens the task.
     pub fn resume(&self, task_id: Option<&str>, rollback: bool, session: Option<&str>) -> Res<Value> {
         let (_lock, mut task) = self.locked(task_id, session)?;
-        if let Some(other) = Self::rival(&self.tasks(), task.oc_session.as_deref(), &task.task_id) {
+        if let Some(other) = Self::rival(&self.tasks(), task.oc_session.as_deref(), task.web_mode(), &task.task_id) {
             return err("BUSY", format!("task {} đang hoạt động", other.task_id));
         }
         let recovery = self.recover(&mut task, rollback)?;
@@ -1163,6 +1194,7 @@ impl Store<'_> {
         let merge = (conflicts.is_empty() && !applied)
             .then(|| format!("git -C {} apply {}", self.project.root.display(), path.display()));
         Ok(json!({
+            "beside": self.beside(&task), "worktree": task.worktree,
             "patch_in": if applied { "MAIN_TREE" } else { "WORKTREE" }, "merge_state": if conflicts.is_empty() { "CLEAN" } else { "CONFLICT" }, "conflicts": conflicts,
             "task_id": task.task_id, "status": task.status, "reason": task.reason, "channel": task.channel,
             "executor": "ntl (Rust), không phải tool native của OpenCode",
@@ -1177,6 +1209,54 @@ impl Store<'_> {
         }))
     }
 
+    /// The user's own tree as it is now: its commit, and every change to a tracked file.
+    fn main_tree(&self) -> Res<String> {
+        let root = &self.project.root;
+        let diff = git(root, &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"])?;
+        Ok(format!("{} {}", git_text(root, &["rev-parse", "HEAD"])?, sha256(&diff)))
+    }
+
+    /// The tests passed on the commit the task started from. When the user's tree is no longer that, they run once more on a
+    /// copy of it with the patch in place. Returns the tree they ran against.
+    fn tested_together(&self, task: &Task, files: &[&str]) -> Res<String> {
+        let now = self.main_tree()?;
+        if now == format!("{} {}", task.base_sha, sha256(b"")) {
+            return Ok(now);
+        }
+        let scratch = self.dir(&task.task_id).join("together");
+        let result = self.project.tests.iter().try_for_each(|spec| {
+            let _ = fs::remove_dir_all(&scratch);
+            private_dir(&scratch)?;
+            context::export(&self.project.root, &scratch)?;
+            let (from, to) = (Root::open(&task.worktree)?, Root::open(&scratch)?);
+            for path in files {
+                let (new, mode) = from.read(path)?;
+                let old = to.read(path).ok().map(|(bytes, _)| sha256(&bytes));
+                to.write(path, old.as_deref(), &new, mode)?;
+            }
+            let run = runner::run(self.paths, spec, &scratch, &now, Duration::MAX, &never)?;
+            self.log(
+                &task.task_id,
+                "tested_together",
+                json!({"id": run.test_id, "outcome": run.outcome, "ms": run.duration_ms}),
+            )?;
+            if run.outcome == Outcome::Passed {
+                return Ok(());
+            }
+            err(
+                "CONFLICT",
+                format!(
+                    "chưa ghi gì. Bản vá đạt test trên commit gốc, nhưng test {} không đạt khi ghép với cây chính hiện tại:\n{}\n\
+                     Vẫn muốn đưa vào: thêm --prefer",
+                    run.test_id,
+                    clip(&run.output, 2000)
+                ),
+            )
+        });
+        let _ = fs::remove_dir_all(&scratch);
+        result.map(|()| now)
+    }
+
     /// Puts a finished task's files into the user's own tree, on their word for exactly this diff. Every file there must
     /// still be what the task started from; one that is not stops all of them. Commits nothing.
     /// `prefer`: the user has seen that another task changed the same file, and wants this one.
@@ -1188,12 +1268,27 @@ impl Store<'_> {
         prefer: bool,
         dry_run: bool,
     ) -> Res<Value> {
+        // Before any lock, because tests take their time. Only for a diff the user has agreed to and that could go in.
+        let mut together = None;
+        if !dry_run && !prefer {
+            let task = self.pick(task_id, session)?;
+            self.same_session(&task, session)?;
+            let report = self.report(Some(&task.task_id), session)?;
+            if report["can_take"] == true && seen == report["diff_sha256"].as_str() {
+                let files =
+                    report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+                together = Some(self.tested_together(&task, &files)?);
+            }
+        }
         let _project = self.lock_project()?;
         let (_lock, mut task) = self.locked(task_id, session)?;
+        if together.is_some_and(|tree| self.main_tree().ok() != Some(tree)) {
+            return err("STALE", "cây chính vừa đổi trong lúc chạy test ghép. Chưa ghi gì, gõ lại lệnh");
+        }
         let report = self.report(Some(&task.task_id), session)?;
         let sha = report["diff_sha256"].as_str().unwrap_or("");
         let files: Vec<&str> = report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let answer = |taken: bool| json!({"task_id": task.task_id, "diff_sha256": sha, "files": files, "taken": taken, "dry_run": dry_run, "status": task.status, "diff": report["diff"]});
+        let answer = |taken: bool| json!({"task_id": task.task_id, "mode": task.requested_mode, "beside": report["beside"], "diff_sha256": sha, "files": files, "taken": taken, "dry_run": dry_run, "status": task.status, "diff": report["diff"]});
         if report["patch_in"] == "MAIN_TREE" {
             return Ok(answer(true));
         }
@@ -1314,7 +1409,9 @@ impl Store<'_> {
     /// still authenticates was only disconnected and may continue.
     fn mcp_gate(&self, task: &mut Task) -> Res<()> {
         self.writable(task, None, &[Status::WaitingUser, Status::Running, Status::NeedsApproval, Status::Paused])?;
-        if task.status == Status::Paused && Self::rival(&self.tasks(), task.oc_session.as_deref(), &task.task_id).is_some() {
+        if task.status == Status::Paused
+            && Self::rival(&self.tasks(), task.oc_session.as_deref(), task.web_mode(), &task.task_id).is_some()
+        {
             return err("BUSY", "một task khác của phiên này đang hoạt động");
         }
         if matches!(task.status, Status::Paused | Status::WaitingUser) {

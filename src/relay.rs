@@ -179,6 +179,16 @@ impl Turn {
         self.trail.first().map_or(0, |(_, at)| at / 1000)
     }
 
+    /// From the user's request to its present state. The same however often OpenCode comes back for the answer.
+    pub fn took(&self) -> u64 {
+        self.changed_at().saturating_sub(self.began_at())
+    }
+
+    /// How often the chat was seen to take its message.
+    pub fn times_sent(&self) -> usize {
+        self.trail.iter().filter(|(state, _)| *state == TurnState::Sent).count()
+    }
+
     fn enter(&mut self, state: TurnState) {
         self.state = state;
         self.ended = (state != state.plain()).then_some(state);
@@ -254,6 +264,26 @@ pub struct Link {
     recovery: Option<(String, u64)>,
     #[serde(default)]
     last_answer: Option<Kept>,
+    /// A card began this chat, so nobody looked at its mode when it was made.
+    #[serde(default)]
+    begun_by_card: bool,
+}
+
+/// What is known about the mode of a link's chat, each fact apart from the others. The site tells no app its mode.
+fn mode_facts(paths: &Paths, link: &Link) -> Value {
+    let proof = proof(paths, link.mode);
+    let valid = proof.why_not(link.mode, now()).is_none();
+    let confirmed = proof.confirmed.as_ref().filter(|_| valid);
+    let here = confirmed.is_some_and(|c| c.round.link_id == link.link_id);
+    let source = match confirmed {
+        Some(_) if here => "USER_CONFIRMED_THIS_CHAT",
+        Some(_) if !link.begun_by_card => "USER_CONFIRMED_PROFILE",
+        _ => "UNKNOWN",
+    };
+    json!({"requested_mode": link.mode, "route_mode": link.mode, "mode_source": source,
+        "observed_mode": confirmed.filter(|_| here).map(|c| c.seen),
+        "offered_at": link.turn.as_ref().map(Turn::began_at), "confirmed_at": confirmed.map(|c| c.at),
+        "expires_at": confirmed.map(|c| c.at + CONFIRMED_TTL_S), "begun_by_card": link.begun_by_card})
 }
 
 impl Link {
@@ -468,7 +498,7 @@ pub fn paired(paths: &Paths, workspace_id: &str, mode: WebMode) -> Vec<Link> {
 /// The paired link of this session that was heard last.
 pub fn latest(paths: &Paths, workspace_id: &str, session: &str) -> Option<Link> {
     let mine = |mode| paired(paths, workspace_id, mode).into_iter().find(|l| l.session == session);
-    [WebMode::Auto, WebMode::Think].into_iter().filter_map(mine).max_by_key(Link::seen_at)
+    WebMode::ALL.into_iter().filter_map(mine).max_by_key(Link::seen_at)
 }
 
 /// Whether any project has a request under way that somebody still waits for. One whose OpenCode was killed holds up
@@ -503,10 +533,23 @@ fn may_carry(link: &Link) -> bool {
     card && link.mode == WebMode::Auto && !busy(link) && !link.chat_may_be_busy()
 }
 
-/// Whether the chats of last time, opened again, would bring a card that can carry a request of this link.
-pub fn could_carry(paths: &Paths, link_id: &str) -> bool {
+/// Chats of last time whose card, once open again, could carry a request of this link. Last heard first.
+pub fn carriers(paths: &Paths, link_id: &str) -> Vec<Link> {
     let able = |l: &Link| l.link_id != link_id && l.mode == WebMode::Auto && l.card.as_ref().is_some_and(|c| c.begins_chats);
-    all(paths).iter().any(able)
+    let mut links = all(paths);
+    links.retain(able);
+    links.sort_by_key(|l| std::cmp::Reverse(l.seen_at()));
+    links
+}
+
+pub fn could_carry(paths: &Paths, link_id: &str) -> bool {
+    !carriers(paths, link_id).is_empty()
+}
+
+/// The task of the request this session made last, whichever mode it went to.
+pub fn last_task(paths: &Paths, session: &str) -> Option<String> {
+    let turns = all(paths).into_iter().filter(|l| l.session == session).filter_map(|l| l.turn);
+    turns.max_by_key(|t| t.trail.first().map(|(_, at)| *at)).map(|t| t.task_id)
 }
 
 /// Whether a request of this link could go into a new chat right now without the user.
@@ -653,6 +696,7 @@ pub fn link(paths: &Paths, workspace_id: &str, session: &str, mode: WebMode) -> 
         stopping: None,
         recovery: None,
         last_answer: None,
+        begun_by_card: false,
     };
     private_dir(&dir(paths, &link.link_id))?;
     save(paths, &link)?;
@@ -917,8 +961,8 @@ pub fn shown(paths: &Paths, link_id: &str, turn_id: &str) -> Res<()> {
     })
 }
 
-/// What became of the last request of a task, for a report: its state, and ChatGPT's last words if there are any. Two
-/// modes of one session share a task, so the later request counts.
+/// What became of the last request of a task, for a report: its state, and ChatGPT's last words if there are any. In a
+/// session from before 0.6.2 both modes may share a task, so the later request counts.
 pub fn told(paths: &Paths, task_id: &str) -> Value {
     let began = |l: &Link| l.turn.as_ref().filter(|t| t.task_id == task_id).map(|t| t.trail.first().map_or(0, |(_, at)| *at));
     let link = all(paths).into_iter().filter(|l| began(l).is_some()).max_by_key(began);
@@ -964,6 +1008,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         link.invite_window = false;
         link.next_card = None;
         link.spare_cards.clear();
+        link.begun_by_card = false;
         link.card = Some(Card {
             secret_sha256: sha256(secret.as_bytes()),
             mock: caller.mock,
@@ -1237,6 +1282,7 @@ pub fn reply(
         // The chat it was carried into is this link's chat from now on. Its card works once somebody opens that chat.
         let next = if turn.carried {
             link.spare_cards.clear();
+            link.begun_by_card = true;
             link.card = Some(Card {
                 secret_sha256: sha256(card.as_bytes()),
                 mock: caller.mock,
@@ -1377,7 +1423,7 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
         json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "card_hidden": l.hidden(), "recovery": l.recovery().map(|(how, _)| how), "waits_for": place(paths, &l.link_id), "chat_saved": resume::chat_saved(paths, l),
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
-            "answer_unseen": l.last_answer().is_some_and(|a| a.shown_at.is_none()),
+            "mode_facts": mode_facts(paths, l), "answer_unseen": l.last_answer().is_some_and(|a| a.shown_at.is_none()),
             "remote": (l.stopping.is_some() || l.turn.as_ref().is_some_and(|t| t.carried && t.state == TurnState::Cancelled)).then_some("REMOTE_CANCEL_UNKNOWN")})
     };
     links.iter().map(one).collect()

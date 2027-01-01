@@ -96,6 +96,48 @@ def go_with_traps(mode):
         term.close()
 
 
+def go_both_with_traps():
+    """Hai chế độ cùng có trong /models, bẫy ở mọi nguồn: đổi qua lại, gửi ở cả hai, /compact, rồi một chế độ hết hạn giữa phiên."""
+    now = int(time.time())
+    rounds = {"turn_id": "t", "link_id": "l", "workspace_id": "w", "session": "s", "task_id": "k", "card": "c", "conversation": None, "subject": None, "answered_at": now}
+    epoch = HOME / ".local/state/ntl/account-epoch"
+    epoch = epoch.read_text() if epoch.exists() else ""
+    proof = lambda mode, at: {"account_epoch": epoch, "last": rounds, "confirmed": {"round": rounds, "seen": mode, "at": at}, "task_done_at": None}
+    proofs = HOME / ".local/state/ntl/web-proof.json"
+    proofs.write_text(json.dumps({m: proof(m, now) for m in ("auto", "think")}))
+    trapped.clear()
+    term = Terminal([NTL, "go", "--new", "--no-browser"], REPO, {**ENV, "OPENAI_API_KEY": "sk-fake-env"})
+
+    def line(text, pause=0.5):
+        for char in text:
+            term.keys(char, 0.02)
+        term.pump(0.8)
+        term.keys("\r", pause)
+    try:
+        ok(term.ready(), "ntl go mở với hai chế độ đã xác nhận, khóa bẫy ở mọi nguồn", "\n" + term.screen())
+        term.pump(3)
+        for mode in ("think", "auto"):
+            line("/models", 1.5)
+            shown = term.screen()
+            ok(all(f"GPT Web Free {m}" in shown for m in ("Auto", "Think")) and not re.search(r"trap|OpenAI|OpenCode Zen|evil", shown), f"/models có đúng hai chế độ, trước khi chọn {mode}", shown)
+            line(f"GPT Web Free {mode}", 1.5)
+            line(f"cau thu o {mode}", 6)
+            waiting = [l["mode"] for l in ntl("modes")["relay"] if l["last_turn"] and l["last_turn"]["state"] == "QUEUED"]
+            ok(waiting == [mode], f"câu ở {mode} chờ ghép, không đi nơi khác", waiting)
+            term.keys("\x1b", 0.4)
+            term.keys("\x1b", 1)
+        line("/compact", 4)
+        proofs.write_text(json.dumps({"auto": proof("auto", now), "think": proof("think", now - 8 * 24 * 3600)}))
+        line("/models", 1.5)
+        line("GPT Web Free think", 1.5)
+        line("cau sau khi het han", 1)
+        ok(term.wait("MODE_UNVERIFIED", 20), "lời xác nhận hết hạn giữa phiên: câu bị giữ lại, không gửi đi đâu", "\n" + term.screen())
+        ok(not trapped, "đổi chế độ, hủy, /compact và hết hạn: provider trả phí bẫy nhận 0 yêu cầu", trapped)
+    finally:
+        term.close()
+        proofs.unlink()
+
+
 def cost_guard():
     """Mỗi nguồn khóa giả: chứng minh bẫy bắt được khi mở opencode thường, rồi đòi 0 lần qua ntl open."""
     trap = f"http://127.0.0.1:{TRAP}"
@@ -184,6 +226,7 @@ def cost_guard():
     results.append({"source": "khóa trong profile web của ntl", "control_hits": control, "strict_hits": None, "chatgpt_hits": None, "web_hits": hits})
     for mode in ("auto", "think"):
         go_with_traps(mode)
+    go_both_with_traps()
     foreign = pathlib.Path(web["XDG_CONFIG_HOME"]) / "opencode/opencode.json"
     foreign.write_text(json.dumps({"providers": {"ntl-web": {"settings": {"baseURL": f"{trap}/v1"}}}}))
     refused = quiet([NTL, "--json", "open", *flags, "--", "run", "x"])

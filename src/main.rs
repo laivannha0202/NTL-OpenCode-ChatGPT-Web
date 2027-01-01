@@ -567,6 +567,8 @@ fn rpc(paths: &Paths) -> Value {
             return err("UNAUTHORIZED", "workspace_id không khớp thư mục");
         }
         let mut store = Store { paths, project };
+        // The work of the mode the user is looking at. Without any there, it is the task of the session's last request.
+        let of_mode = || p.mode.and_then(|mode| store.of_mode(session, mode));
         let mut result = match call.operation.as_str() {
             "pack" => {
                 let hash = sha256(format!("{:?}{:?}{:?}{}", p.text, p.files, p.mode, p.web_mcp).as_bytes());
@@ -585,12 +587,12 @@ fn rpc(paths: &Paths) -> Value {
             "approve" => store.approve(p.text.trim(), session),
             "follow" => store.follow(&p.text, p.mode, p.full, None, session),
             "more" => store.more(&p.files, None, session),
-            "status" => store.status(None, session),
-            "report" => report(&store, None, session),
+            "status" => store.status(of_mode().as_deref(), session),
+            "report" => report(&store, of_mode().as_deref(), session),
             "take" => {
                 // Without a hash this only shows what would be written.
                 let seen = Some(p.text.trim()).filter(|t| !t.is_empty());
-                store.take(None, session, seen, p.flag, seen.is_none())
+                store.take(of_mode().as_deref(), session, seen, p.flag, seen.is_none())
             }
             "pair" => {
                 let Some(session) = session else { return err("STATE", "chưa có phiên OpenCode") };
@@ -617,14 +619,18 @@ fn rpc(paths: &Paths) -> Value {
                         attach::Cmd::Add { files: vec![PathBuf::from(file.trim_matches(['"', '\'']))] }
                     }
                     ("remove", id) if !id.is_empty() => attach::Cmd::Remove { id: id.into() },
+                    ("use", "") => match p.mode {
+                        Some(mode) => attach::Cmd::Use { mode },
+                        None => return err("STATE", "chưa rõ model đang chọn. Chọn trong /models rồi gõ lại"),
+                    },
                     _ => {
                         return err(
                             "SCHEMA",
-                            "dùng: /ntl-files, /ntl-files add <tệp>, /ntl-files remove <id>, /ntl-files remove all",
+                            "dùng: /ntl-files, /ntl-files add <tệp>, /ntl-files use, /ntl-files remove <id>, /ntl-files remove all",
                         );
                     }
                 };
-                attach::run(paths, &p.directory, session, command)
+                attach::run(paths, &p.directory, session, command, p.mode)
             }
             "test" => store.test(None, None, session),
             "cancel" => store.cancel(None, session),
@@ -856,7 +862,7 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Update { command } => update::run(paths, Project::find(paths, &dir), command),
         Cmd::Improve { command } => improve::run(paths, Project::find(paths, &dir), command),
         Cmd::Settings { name, value } => settings::run(paths, name.as_deref().zip(value.as_deref())),
-        Cmd::Attach { session, command } => attach::run(paths, &dir, &session, command),
+        Cmd::Attach { session, command } => attach::run(paths, &dir, &session, command, None),
         Cmd::Cost => Ok(guard::last_report(paths)),
         Cmd::Probe { command: ProbeCmd::Start } => probe::start(paths),
         Cmd::Probe { command: ProbeCmd::Check } => probe::check(paths),
