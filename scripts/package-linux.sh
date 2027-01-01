@@ -7,11 +7,8 @@ cd "$(dirname "$0")/.."
 sha=$(git rev-parse HEAD)
 version=$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
 export SOURCE_DATE_EPOCH; SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-# Không để đường dẫn cá nhân trong thông báo panic.
-export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/ntl --remap-path-prefix=$(rustc --print sysroot)=/rust"
-target=target/package
-cargo build --release --locked --target-dir "$target"
-bin=$target/release/ntl
+scripts/build-release.sh
+bin=target/release/ntl
 if strings -a "$bin" | grep -F "$HOME/" >/dev/null; then echo "binary chứa đường dẫn cá nhân" >&2; exit 1; fi
 glibc=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
 

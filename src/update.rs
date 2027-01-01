@@ -681,11 +681,30 @@ fn refuse_busy(paths: &Paths) -> Res<()> {
         if crate::tunnel::is_running(&profile) {
             return err("BUSY", format!("tunnel hồ sơ {id} đang dùng bộ hiện tại; dừng nó khi rảnh rồi đổi bản"));
         }
-        if crate::relay::any_busy(&profile) {
+        if crate::browser::pending(&profile) || writes_pending(&profile)? {
             return err("BUSY", format!("hồ sơ {id} đang có yêu cầu chạy dở. Chờ nó xong hoặc hủy trong OpenCode rồi đổi bản"));
         }
     }
     Ok(())
+}
+
+// Scan only transaction markers, not the contents of tasks, attachments or projects.
+// A corrupt or partial marker still needs reconciliation before changing writer versions.
+fn writes_pending(paths: &Paths) -> Res<bool> {
+    for (folder, marker) in [("relay", "handover.json"), ("tasks", "take-backup/intent.json")] {
+        let entries = match fs::read_dir(paths.state.join(folder)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io(folder)(e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(io(folder))?;
+            if entry.file_type().map_err(io(folder))?.is_dir() && entry.path().join(marker).try_exists().map_err(io(marker))? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn backup(paths: &Paths, versions: &Path) -> Res<PathBuf> {

@@ -25,7 +25,7 @@ work=$(mktemp -d "$feed/.publish.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/home"
 cp -- "$package" "$work/package"
-python3 - "$work" "$binary" "$days" <<'PY'
+/usr/bin/python3 -I - "$work" "$binary" "$days" <<'PY'
 import hashlib
 import json
 import os

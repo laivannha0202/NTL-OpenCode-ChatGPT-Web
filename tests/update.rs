@@ -258,6 +258,15 @@ fn activate_rollback_remove_keep_data_and_never_copy_keys() {
     refused(&env, &["activate", "9.0.0"], "NEEDS_CONFIRM");
     refused(&env, &["activate", "../9.0.0", "--yes"], "STATE");
     refused(&env, &["rollback", "--yes"], "STATE");
+    for marker in ["relay/aaaaaaaaaaaaaaaa/handover.json", "tasks/t/take-backup/intent.json"] {
+        let path = env.dir.join("state/ntl").join(marker);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{").unwrap();
+        refused(&env, &["activate", "9.0.0", "--yes"], "BUSY");
+        assert_eq!(fs::read_link(versions(&env).join("current")).unwrap(), Path::new("0.5.2"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        fs::remove_file(path).unwrap();
+    }
     let done = ok(&env, &["activate", "9.0.0", "--yes"]);
     assert_eq!(done["previous"], "0.5.2");
     assert_eq!(fs::read_link(versions(&env).join("current")).unwrap(), Path::new("9.0.0"));
