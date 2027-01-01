@@ -4,6 +4,7 @@
 //! ChatGPT hands its answer back by calling `submit_reply`. Two processes meet in one file: `ntl web-host` beside
 //! OpenCode and `ntl mcp serve --web` behind the tunnel. A card gets a request once. Only a request the chat refused is
 //! handed out again, and then only for the user's own click, so no crash, reload or second card can post it twice.
+use crate::browser;
 use crate::config::{Paths, WebMode};
 use crate::evidence;
 use crate::policy;
@@ -528,8 +529,9 @@ const CARRIED: &str = "pair:";
 
 /// An idle Auto chat whose host lets an app begin another one. Auto, so that whatever the site carries over from it is Auto
 /// as well: no app can turn Think on, or tell whether it is.
-fn may_carry(link: &Link) -> bool {
-    let card = link.card.as_ref().is_some_and(|c| c.begins_chats && now() < c.seen_at + CARRY_S);
+fn may_carry(link: &Link, browser: Option<u64>) -> bool {
+    let heard = |at: u64| now() < at + CARRY_S && browser.is_none_or(|since| at >= since);
+    let card = link.card.as_ref().is_some_and(|c| c.begins_chats && heard(c.seen_at));
     card && link.mode == WebMode::Auto && !busy(link) && !link.chat_may_be_busy()
 }
 
@@ -554,12 +556,14 @@ pub fn last_task(paths: &Paths, session: &str) -> Option<String> {
 
 /// Whether a request of this link could go into a new chat right now without the user.
 pub fn can_carry(paths: &Paths, link_id: &str) -> bool {
-    all(paths).iter().any(|l| l.link_id != link_id && may_carry(l))
+    let browser = browser::since(paths);
+    all(paths).iter().any(|l| l.link_id != link_id && may_carry(l, browser))
 }
 
 /// The same as `carry`, for cards heard at `since` or later: the others went with a browser that was closed.
 pub fn carry_since(paths: &Paths, link_id: &str, since: u64) -> Res<bool> {
-    let back = |l: &Link| l.link_id != link_id && may_carry(l) && l.seen_at().is_some_and(|at| at >= since);
+    let browser = browser::since(paths);
+    let back = |l: &Link| l.link_id != link_id && may_carry(l, browser) && l.seen_at().is_some_and(|at| at >= since);
     if all(paths).iter().any(back) { carry(paths, link_id) } else { Ok(false) }
 }
 

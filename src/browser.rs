@@ -206,6 +206,17 @@ pub fn is_running(paths: &Paths) -> bool {
     running(&profile(paths)).is_some()
 }
 
+/// When the running browser started, in seconds. A card heard before that went with the browser before this one.
+pub fn since(paths: &Paths) -> Option<u64> {
+    let pid = running(&profile(paths))?.as_raw_nonzero().get();
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name in brackets may hold anything; the numbers begin behind it, and the start is the twentieth of them.
+    let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    let boot = fs::read_to_string("/proc/stat").ok()?;
+    let boot: u64 = boot.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    Some(boot + ticks / rustix::param::clock_ticks_per_second())
+}
+
 /// It runs and has no window, for example because it was started while the screen was locked.
 pub fn is_blank(paths: &Paths) -> bool {
     running(&profile(paths)).and_then(|p| windows::of(p.as_raw_nonzero().get())).is_some_and(|all| all.is_empty())

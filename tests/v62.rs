@@ -193,6 +193,28 @@ fn an_answer_read_again_later_says_how_long_the_work_took_not_how_long_ago_it_wa
 }
 
 #[test]
+fn work_on_an_old_commit_is_said_to_be_that() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(
+        json!([ask("s1", 'a', text("sửa")), {"pause": "go", "session": "s1", "model": "auto", "trace": "b".repeat(32),
+        "messages": [{"role": "user", "content": text("hỏi")}]}]),
+        &[],
+    );
+    let card = web.pair(&mut mcp, "s1");
+    let (_, task, token) = receive(&mut mcp, &card);
+    work(&web, &mut mcp, &task, FIX);
+    reply(&mut mcp, &token, "đã sửa").unwrap();
+    assert!(!host.wait(0, "[DONE]").contains("COMMIT CŨ"));
+    fs::write(web.env.repo.join("moi.txt"), "mới").unwrap();
+    web.env.commit();
+    host.go("go");
+    let (_, _, token) = receive(&mut mcp, &card);
+    reply(&mut mcp, &token, "xong").unwrap();
+    assert!(host.wait(1, "xong").contains("COMMIT CŨ"));
+}
+
+#[test]
 fn what_makes_two_requests_one() {
     let web = Web::new();
     let mut mcp = Mcp::with(&web.env, MOCK, "it");

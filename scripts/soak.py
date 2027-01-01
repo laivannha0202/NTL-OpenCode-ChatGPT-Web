@@ -15,7 +15,7 @@ import http.client, json, os, sys
 ask = json.loads(sys.argv[1])
 s = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])["providers"]["ntl-web"]["settings"]
 c = http.client.HTTPConnection("127.0.0.1", int(s["baseURL"].split(":")[2].split("/")[0]), timeout=120)
-c.request("POST", "/v1/chat/completions", json.dumps({"model": "auto", "tools": [{}], "messages": [{"role": "user", "content": ask["text"]}]}),
+c.request("POST", "/v1/chat/completions", json.dumps({"model": ask["model"], "tools": [{}], "messages": [{"role": "user", "content": ask["text"]}]}),
           {"Authorization": "Bearer " + s["apiKey"], "x-opencode-session": ask["session"], "traceparent": "00-" + ask["trace"] + "-0123456789abcdef-01"})
 for line in c.getresponse():
     if line.startswith(b"data: {"):
@@ -81,13 +81,15 @@ class Server:
 class Session(threading.Thread):
     def __init__(self, soak, number, repo):
         super().__init__(daemon=True)
+        # Cứ hai luồng dùng chung một phiên OpenCode, một Auto một Think: lạc sang chế độ kia cũng là lạc phiên.
         self.soak, self.name, self.repo, self.card, self.got = soak, f"phien-{number}", repo, None, collections.Counter()
+        self.session, self.mode = f"chung-{number // 2}", ("auto", "think")[number % 2]
         self.hold = threading.Event()  # GPT chờ tới khi OpenCode đã bị giết
         self.hold.set()
         self.sent = threading.Event()
 
     def host(self, text, trace):
-        argv = ["bwrap", "--unshare-net", "--die-with-parent", "--dev-bind", "/", "/", "--", self.soak.ntl, "web-host", "--", sys.executable, "-c", OPENCODE, json.dumps({"session": self.name, "text": text, "trace": trace})]
+        argv = ["bwrap", "--unshare-net", "--die-with-parent", "--dev-bind", "/", "/", "--", self.soak.ntl, "web-host", "--", sys.executable, "-c", OPENCODE, json.dumps({"session": self.session, "model": self.mode, "text": text, "trace": trace})]
         return subprocess.Popen(argv, cwd=self.repo, env={**self.soak.env, "OPENCODE_CONFIG_CONTENT": CONFIG}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
     def gpt(self):
@@ -167,7 +169,7 @@ class Soak:
             file.write_text(json.dumps({**json.loads(file.read_text()), "share_acknowledged": True}))
             repos.append(repo)
         self.server = Server(self)
-        self.sessions = [Session(self, n, repos[n % projects]) for n in range(sessions)]
+        self.sessions = [Session(self, n, repos[n // 2 % projects]) for n in range(sessions)]
 
     def run(self, *args, cwd=None):
         out = subprocess.run([self.ntl, "--json", *args], cwd=cwd or self.work, env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -179,7 +181,7 @@ class Soak:
         host = session.host(f"Trả lời ma-{nonce}", secrets.token_hex(16))
         for _ in range(600):
             links = [json.loads(p.read_text()) for p in (self.work / "home/.local/state/ntl/relay").glob("*/link.json")]
-            if code := next((l["invite"] for l in links if l["session"] == session.name and l.get("invite")), None):
+            if code := next((l["invite"] for l in links if (l["session"], l["mode"]) == (session.session, session.mode) and l.get("invite")), None):
                 break
             time.sleep(0.05)
         opened = self.server.call("open_relay", code=code)

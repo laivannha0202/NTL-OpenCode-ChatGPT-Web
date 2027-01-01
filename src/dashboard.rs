@@ -980,6 +980,8 @@ fn relays(paths: &Paths) -> Vec<Value> {
         .map(|l| {
             let mut line = pick(l, &["mode", "workspace_id", "card", "card_seen_at", "chat_saved", "mock", "turn", "remote"]);
             line["session"] = json!(l["session"].as_str().map(short));
+            line["mode_source"] = l["mode_facts"]["mode_source"].clone();
+            line["waits_for"] = l["waits_for"].clone();
             line
         })
         .collect();

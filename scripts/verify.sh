@@ -20,6 +20,8 @@ for check in check_report check_report_v4 check_report_v51 check_report_v52 chec
   suite reports -- python3 "scripts/$check.py"
 done
 suite reports -- python3 scripts/report_v61.py check
+suite reports -- python3 scripts/report_v62.py check
+suite reports -- python3 scripts/candidate.py self-test
 suite reports -- python3 scripts/live_web_test.py target/release/ntl
 suite reports -- python3 scripts/check_docs.py target/release/ntl
 if [ "${SKIP_OPENCODE:-}" = 1 ]; then
@@ -41,10 +43,11 @@ tunnel scripts/tunnel_test.py target/release/ntl
 opencode scripts/opencode_test.py target/release/ntl
 browser scripts/browser_test.py target/debug/ntl
 dashboard scripts/dashboard_test.py target/debug/ntl
+terminals scripts/terminals_test.py target/release/ntl
 LIST
 wait
 failed=0
-for name in web_auto web_think tunnel opencode browser dashboard; do
+for name in web_auto web_think tunnel opencode browser dashboard terminals; do
   echo "== $name"; cat "$logs/$name"
   [ "$(cat "$logs/$name.code")" = 0 ] || { echo "FAIL nhóm $name"; failed=1; }
 done

@@ -126,6 +126,46 @@ esac
     ntl("browser", "close")
     lines = go(24)
     ok(len(lines) == 1 and "--restore-last-session" in lines[0] and chat not in lines[0], "thẻ đã sang đoạn chat khác: liên kết cũ không được dùng, chỉ mở lại cửa sổ với các thẻ lần trước", lines)
+
+    def waits(link, mode, session, chat=None, card=None):
+        """Một liên kết có yêu cầu đang chờ thẻ. OpenCode của nó đã tắt, nhưng việc mở cửa sổ không xét điều đó."""
+        folder, now = state / "relay" / link, int(time.time())
+        folder.mkdir(exist_ok=True)
+        turn = {"id": "t", "key": "k", "state": "QUEUED", "text": "x", "token_sha256": "", "task_id": "k", "deadline": now + 900, "trail": [["QUEUED", now * 1000]], "whole": True}
+        (folder / "link.json").write_text(json.dumps({"schema_version": 1, "link_id": link, "workspace_id": record["workspace_id"], "session": session, "mode": mode, "created_at": at,
+            "account_epoch": epoch, "code_sha256": "", "turn": turn, "card": card}))
+        if chat:
+            (folder / "chat.json").write_text(json.dumps({"url": f"https://chatgpt.com/c/{chat}", "conversation": "ba"}))
+    old = {"secret_sha256": "", "mock": False, "seen_at": int(time.time()) - 500, "conversation": "ba", "begins_chats": True}
+    # Mở bằng ntl go auto, rồi hỏi ở Think: đoạn chat Think là thứ cần mở, dù thẻ Auto cũng vắng.
+    card(500)
+    waits("b" * 16, "think", "ses_a", "68a1b2c3-bbbb", old)
+    ntl("browser", "close")
+    lines = go(5)
+    ok(len(lines) == 1 and lines[0].endswith("/c/68a1b2c3-bbbb"), "yêu cầu chờ ở Think: mở đúng đoạn chat Think, một cửa sổ", lines)
+    shutil.rmtree(state / "relay" / ("b" * 16))
+    # Repo mới ở Auto khi trình duyệt đã đóng: một đoạn chat Auto đã lưu là đủ để chở, không khôi phục mọi cửa sổ cũ.
+    card(500)
+    kept = json.loads((state / "relay" / link / "link.json").read_text())
+    kept["card"]["begins_chats"] = True
+    (state / "relay" / link / "link.json").write_text(json.dumps(kept))
+    waits("c" * 16, "auto", "ses_moi")
+    ntl("browser", "close")
+    lines = go(5)
+    ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}"), "phiên mới, trình duyệt đã đóng: chỉ mở một đoạn chat đã lưu", lines)
+    # Trình duyệt đang chạy nhưng không thẻ Auto nào sống, ví dụ vì chỉ đoạn chat Think được mở: vẫn phải mở đoạn chat Auto.
+    shutil.rmtree(state / "relay" / ("c" * 16))
+    card(500)
+    ntl("browser", "close")
+    # Thẻ vừa lên tiếng, nhưng ở lần chạy trước của trình duyệt.
+    kept["card"]["seen_at"] = int(time.time())
+    (state / "relay" / link / "link.json").write_text(json.dumps(kept))
+    time.sleep(2)
+    ntl("browser", "open")
+    waits("c" * 16, "auto", "ses_moi")
+    lines = go(5)
+    ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}"), "trình duyệt đang chạy mà thiếu thẻ Auto: mở đúng đoạn chat đã lưu", lines)
+    shutil.rmtree(state / "relay" / ("c" * 16))
     # Màn hình khóa nằm ở terminal khác: trình duyệt mở lúc đó sẽ treo, nên phải chờ người dùng quay lại.
     screen = WORK / "tty"
     screen.write_text("tty8\n")

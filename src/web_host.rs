@@ -427,6 +427,13 @@ impl Host {
             let files = attach::listed(&turn.files);
             reply.note(&format!("TỆP GỬI KÈM, đúng thứ tự ChatGPT được báo:\n{files}"));
         }
+        if let Some(base) = store.load(&turn.task_id).ok().and_then(|t| store.left_behind(&t)) {
+            reply.note(&format!(
+                "VIỆC NÀY LÀM TRÊN COMMIT CŨ {base}: cây chính đã có commit mới, còn bản vá trước của phiên chưa được đưa vào, nên ChatGPT không \
+                 thấy phần mới. Đưa bản vá vào: /ntl-take. Bắt đầu lại từ commit mới: thoát, rồi ntl go {} --new",
+                link.mode.name()
+            ));
+        }
         // Of the turn before, whose connection broke before the answer was on it.
         if let Some(unseen) = link.last_answer().filter(|a| a.shown_at.is_none() && a.turn_id != turn.id) {
             reply.note(&format!(

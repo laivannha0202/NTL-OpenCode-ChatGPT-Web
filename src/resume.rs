@@ -364,17 +364,24 @@ impl Recovery {
         }
     }
 
-    /// A new session needs the card of another chat, and all of them went with the browser.
+    /// A new session needs the card of another chat, and none of them is open.
     fn reopen(&self, paths: &Paths) {
         let helped = |l: &Link| !l.has_card() && l.mode == WebMode::Auto && relay::could_carry(paths, &l.link_id);
         let Some(waits) = relay::waiting(paths, &self.workspace_id).into_iter().find(helped) else { return };
-        if browser::is_running(paths) {
+        let running = browser::is_running(paths);
+        // However lately a card was heard, it went with its browser. One that runs may hold the chat of the other mode only.
+        if running && (waits.offered() || relay::can_carry(paths, &waits.link_id)) {
             return;
         }
         // One chat whose address is known is enough, and spares the user every other window of last time.
         let known = relay::carriers(paths, &waits.link_id).into_iter().find_map(|l| saved_chat(paths, &l).map(|url| (l, url)));
         let _ = match known {
-            Some((link, url)) => open_chat(paths, &link.link_id, &url, true),
+            // It may be the very chat this OpenCode was opened for, or another OpenCode may be at it.
+            Some((link, url)) => match relay::recovering(paths, &link.link_id, "chat") {
+                Ok(true) => open_chat(paths, &link.link_id, &url, true),
+                _ => Ok(()),
+            },
+            // Does nothing while the browser runs.
             None => browser::restore(paths, false).map(|_| ()),
         };
     }

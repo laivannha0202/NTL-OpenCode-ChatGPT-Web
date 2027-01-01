@@ -574,6 +574,8 @@ def both_modes(host):
 
     def go(mode, *args):
         term = Terminal([NTL, "go", mode, "--no-browser", *args], REPO, ENV)
+        if term.wait("[y/N]", 3):
+            term.keys("y\r", 1)  # chỉ hỏi khi chạy riêng phần này
         ok(term.wait(title(mode), 60), f"ntl go {mode} {' '.join(args)}: chọn sẵn {mode}", "\n" + term.screen())
         term.pump(3)
         return term

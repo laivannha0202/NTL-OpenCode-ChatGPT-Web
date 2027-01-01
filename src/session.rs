@@ -1178,6 +1178,12 @@ impl Store<'_> {
         head != task.base_sha && changed.is_ok_and(|changed| self.in_main_tree(task, &changed))
     }
 
+    /// The commit this task still works on, when the user's tree has moved past it and the task's patch is not in it yet.
+    pub fn left_behind(&self, task: &Task) -> Option<String> {
+        let head = git_text(&self.project.root, &["rev-parse", "HEAD"]).ok()?;
+        (head != task.base_sha && !self.behind(task)).then(|| task.base_sha.chars().take(8).collect())
+    }
+
     pub fn report(&self, task_id: Option<&str>, session: Option<&str>) -> Res<Value> {
         let task = self.pick(task_id, session)?;
         let diff = self.diff(&task)?;

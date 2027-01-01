@@ -245,9 +245,9 @@ const PAGES = {
 
   sessions: ["Phiên", "sessions", (d) => [
     card("Task", taskTable(d.tasks, "Chưa có task nào.")),
-    card("Đoạn chat đã ghép", table(["Chế độ", "Phiên", "Thẻ", "Lượt", "Thấy lần cuối", "Ghi chú"], d.relay.map((r) => [
-      r.mode, code(r.session), yes(r.card === "open", "đang mở", "đóng"), r.turn || "rảnh", when(r.card_seen_at),
-      [r.mock ? badge("MOCK", "warn") : null, r.remote ? badge("chưa rõ ChatGPT đã dừng chưa", "warn") : null, r.chat_saved ? "đã lưu liên kết" : null],
+    card("Đoạn chat đã ghép", table(["Chế độ", "Nguồn xác nhận chế độ", "Phiên", "Thẻ", "Lượt", "Thấy lần cuối", "Ghi chú"], d.relay.map((r) => [
+      r.mode, { USER_CONFIRMED_THIS_CHAT: "bạn đã thấy ở đoạn chat này", USER_CONFIRMED_PROFILE: "bạn đã thấy ở đoạn chat khác", UNKNOWN: "chưa biết" }[r.mode_source], code(r.session), yes(r.card === "open", "đang mở", "đóng"), r.turn || "rảnh", when(r.card_seen_at),
+      [typeof r.waits_for === "number" ? badge(`xếp hàng sau ${r.waits_for}`, "warn") : null, r.mock ? badge("MOCK", "warn") : null, r.remote ? badge("chưa rõ ChatGPT đã dừng chưa", "warn") : null, r.chat_saved ? "đã lưu liên kết" : null],
     ]), "Chưa đoạn chat nào được ghép.")),
   ]],
 
