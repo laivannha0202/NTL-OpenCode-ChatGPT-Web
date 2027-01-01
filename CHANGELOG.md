@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4 (V6.2.2, chưa phát hành)
+
+- Cài độc lập, giữ launcher theo bản active, không cần gói cũ khi cài mới.
+- Kiểm riêng Auto và Think, từ chối Think trước khi chiếm khay nếu không có bằng chứng theo tin.
+- Đọc trạng thái OpenCode không mở server, tạo lại báo cáo từ dữ liệu trong Git.
+
 ## 0.6.3 (V6.2.1, chưa phát hành)
 
 - `ntl go` kiểm OpenCode trên loopback trước khi mở. Dùng `ntl opencode-check` để chẩn đoán riêng và `ntl update status` để kiểm nguồn bộ NTL.

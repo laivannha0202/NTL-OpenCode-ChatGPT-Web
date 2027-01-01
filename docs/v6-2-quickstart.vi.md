@@ -1,4 +1,4 @@
-# Dùng V6.2.1 hằng ngày
+# Dùng V6.2.2 trên Linux
 
 Chỉ dùng `ntl go` hoặc `ntl-oc` sau khi [cài bộ đã kiểm](update.vi.md). Không dùng `opencode` thường để thử NTL: server dùng chung không có rào mạng. Không cần OMP.
 
@@ -15,7 +15,7 @@ cd dự-án
 ntl go            # chế độ dùng gần nhất ở repo này. Chọn sẵn: ntl go auto, ntl go think
 ```
 
-Cả **GPT Web Free Auto** và **GPT Web Free Think** đều có trong `/models`. Đổi qua lại ngay trong cửa sổ đang mở.
+`/models` phân biệt **GPT Web Free Auto** và **GPT Web Free Think**. Bản release từ chối Think trước khi lấy khay hay ghép thẻ vì host chưa chứng minh lựa chọn cho tin đó. Không gửi lại bằng Auto. Nếu muốn đổi, chọn Auto, xem lại nội dung và tệp trước khi chủ động gửi.
 
 - Mỗi chế độ là một đoạn chat, một việc, một worktree và một bản vá riêng. Think không biết bạn đã nói gì với Auto. Muốn chuyển tiếp thì tự viết lại phần cần thiết.
 - Đổi chế độ khi một yêu cầu đang chạy: yêu cầu đó vẫn đi hết ở chế độ cũ. Lựa chọn mới có tác dụng từ câu sau.

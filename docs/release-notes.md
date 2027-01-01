@@ -1,4 +1,4 @@
-# ntl 0.6.3 (V6.2.1), bản xem trước cho Linux x86_64
+# ntl 0.6.4 (V6.2.2), Linux x86_64
 
 Dùng `ntl go auto` để mở OpenCode trong môi trường cách ly. `opencode` thường không có rào này. Think vẫn có trong `/models` nhưng không gửi khi không xác minh được chế độ cho tin đích. Cách dùng: `docs/v6-2-quickstart.vi.md`.
 
@@ -6,7 +6,7 @@ Cần glibc ghi trong `BUILD.json`, git, bubblewrap, OpenCode 2.x và một tài
 
 ```sh
 sha256sum -c SHA256SUMS
-tar -xzf ntl-0.6.3-linux-x86_64.tar.gz && cd ntl-0.6.3-linux-x86_64
+tar -xzf ntl-0.6.4-linux-x86_64.tar.gz && cd ntl-0.6.4-linux-x86_64
 scripts/demo.sh ./ntl
 ./ntl --version
 ```

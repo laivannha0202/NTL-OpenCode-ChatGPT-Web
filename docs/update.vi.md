@@ -5,16 +5,17 @@
 `ntl update status` cho biết bản đang chạy, bản active, nguồn, lần kiểm và lần áp dụng. `NO_TRUSTED_FEED` nghĩa là không tự cài. Không có nguồn Internet mặc định. Chỉ dùng `--unsigned` cho bản đầu tự build, đã đối chiếu SHA và nghiệm thu tại máy, không dùng cho tệp tải về.
 
 ```sh
-ntl update check ntl-0.6.3-linux-x86_64.tar.gz
-ntl update stage ntl-0.6.3-linux-x86_64.tar.gz --unsigned
-ntl update activate 0.6.3 --yes
+# Từ thư mục đã giải nén và xác minh. Với bản ký, bỏ --local-sha256 và giá trị đi kèm.
+scripts/install-bundle.py ../ntl-0.6.4-linux-x86_64.tar.gz --local-sha256 "$SHA256_DA_KIEM"
+# Sau nghiệm thu, khi không còn phiên, task hoặc tunnel hoạt động:
+scripts/install-bundle.py ../ntl-0.6.4-linux-x86_64.tar.gz --local-sha256 "$SHA256_DA_KIEM" --activate
 ntl update list
 ntl update rollback --yes
 ```
 
 - `stage` giải nén cạnh bản cũ, chạy thử, thử chuyển cấu hình trên một bản sao không có khóa. Chưa đổi gì của bạn.
 - `activate` chỉ đổi liên kết `~/.local/share/ntl-versions/current`, và từ chối khi còn yêu cầu đang chạy. Nó in ra lệnh để chạy bản đó. `~/.local/bin/ntl`, PATH và plugin của OpenCode thường không bị đụng tới.
-- `rollback` quay về bản trước, dữ liệu còn nguyên.
+- Lần đầu không có `previous`. `rollback` chỉ quay về bản đã kích hoạt trước đó. Nếu có lệnh cũ nằm ngoài cây quản lý, giữ nó, chuẩn bị đường lui rồi mới chuyển. Không dùng trình cài V6.2.1 trong thư mục lịch sử.
 - `SHA256SUMS` nằm cùng chỗ với gói chỉ cho biết gói không hỏng, không cho biết ai làm ra nó. Có khóa của người ký thì `ntl update trust khóa.pub` rồi bỏ `--unsigned`.
 
 Từ thư mục gói đã kích hoạt, dùng `scripts/user-install.py install` để tạo `ntl`, `ntl-oc` và **OpenCode NTL** trong menu XFCE. Lối này không chiếm tên `opencode`. Gỡ launcher và hoàn tác riêng khóa update nếu còn thuộc NTL: `~/.local/share/ntl-versions/user-install.py remove`. Bản sao cấu hình nằm trong `${XDG_STATE_HOME:-~/.local/state}/ntl-launcher`.

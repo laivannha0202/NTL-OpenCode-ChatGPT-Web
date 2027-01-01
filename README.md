@@ -2,7 +2,9 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## V6.2.1 preview
+## V6.2.2 (0.6.4)
+
+For a verified Linux bundle, use `scripts/install-bundle.py` from the extracted directory. Staging is the default; `--activate` installs a stable launcher without requiring another archive. An existing tunnel or pending transaction blocks activation. [Installation and rollback](docs/update.vi.md) · [Acceptance evidence](docs/v6-2-2.md).
 
 Type one request in OpenCode. Your own ChatGPT Web Free reads the repository, plans, edits in a separate worktree and runs the tests in a sandbox; the answer and the evidence appear right there. Quick start (Vietnamese): [docs/v6-2-quickstart.vi.md](docs/v6-2-quickstart.vi.md).
 
@@ -138,7 +140,7 @@ ntl uninstall            # keeps files you edited. --purge also deletes state, s
 ntl browser forget       # the only command that deletes the ChatGPT sign-in
 ```
 
-To return to version 0.4.0, run `ntl tunnel stop`, check out `1c7e0b2` and run `target/release/ntl install` from that build. It reads tasks written by this version.
+Use `ntl update list` to check the previous version. Only use `ntl update rollback --yes` after the current session has finished and the previous bundle has been verified.
 
 ## Documentation
 

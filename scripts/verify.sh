@@ -17,6 +17,8 @@ scripts/build-release.sh
 cargo build --locked
 suite reports -- python3 scripts/cases.py self-test
 suite reports -- python3 scripts/user_install_test.py
+suite reports -- python3 scripts/daily_test.py
+suite reports -- python3 scripts/live_v622_test.py
 suite reports -- python3 scripts/pdf_grade_test.py
 suite reports -- python3 scripts/ui_fixture_test.py
 for check in check_report check_report_v4 check_report_v51 check_report_v52 check_report_v6 check_secrets live_test_test; do

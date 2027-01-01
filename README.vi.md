@@ -2,7 +2,9 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## V6.2.1, bản xem trước
+## V6.2.2 (0.6.4)
+
+[Cài gói và quay lui](docs/update.vi.md) · [Ma trận và lệnh nghiệm thu](docs/v6-2-2.md). Chạy `ntl go auto` trong repo đã cấp quyền. `ntl opencode-status` chỉ đọc; `ntl opencode-check` kiểm bằng profile mồi. Think chưa thể gửi nếu không có xác nhận theo tin.
 
 Gõ một yêu cầu trong OpenCode. ChatGPT Web Free của bạn đọc repo, lập kế hoạch, sửa trong một worktree riêng, chạy test trong sandbox, và câu trả lời kèm bằng chứng hiện ngay tại đó. Bắt đầu nhanh: [docs/v6-2-quickstart.vi.md](docs/v6-2-quickstart.vi.md).
 
@@ -58,7 +60,7 @@ ntl doctor
 
 `install` không mở hay sửa `opencode.json(c)`. `ntl open` tự mang plugin theo, nên không cần `install` cho riêng nó.
 
-Có gói dựng sẵn từ `scripts/package-linux.sh` thì giải nén rồi chạy `./ntl install`. Bản này cần glibc ghi trong `BUILD.json`. Chưa có bản nào được phát hành trên GitHub.
+Với gói đã xác minh, dùng `scripts/install-bundle.py` từ thư mục giải nén để cài có quản lý phiên bản. Cần glibc ghi trong `BUILD.json`. Gói có trong một cây Git không đồng nghĩa với nguồn cập nhật đã ký.
 
 ## Dùng không cần tunnel: dán tay
 

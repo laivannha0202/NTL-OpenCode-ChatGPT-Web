@@ -20,9 +20,13 @@ mkdir -p "$root/scripts" "$root/fixtures"
 install -m 755 "$bin" "$root/ntl"
 install -m 755 scripts/demo.sh scripts/fixture.sh scripts/nhap-khoa.sh "$root/scripts/"
 install -m 755 scripts/ntl-update-timer.sh scripts/ntl-release-feed.sh scripts/user-install.py "$root/scripts/"
+install -m 755 scripts/install-bundle.py scripts/report_v622.py scripts/pdf_fixtures.py "$root/scripts/"
+mkdir -p "$root/tests/fixtures/pdf-v621" "$root/ban-giao-v6-2-1"
+install -m 644 tests/fixtures/pdf-v621/locked.pdf "$root/tests/fixtures/pdf-v621/"
+install -m 644 ban-giao-v6-2-1/pdf-plan.json "$root/ban-giao-v6-2-1/"
 # Mọi công cụ thử thật, trừ bài tự kiểm của chúng (cần mã nguồn). Skills đã nhúng trong binary.
 for tool in scripts/live*.py; do
-  case $tool in scripts/live_test_test.py | scripts/live_web_test.py) ;; *) install -m 755 "$tool" "$root/scripts/" ;; esac
+  case $tool in scripts/live*_test.py) ;; *) install -m 755 "$tool" "$root/scripts/" ;; esac
 done
 install -m 755 scripts/candidate.py scripts/soak.py scripts/device_watch.py scripts/pdf_grade.py "$root/scripts/"
 install -m 644 scripts/terminal.py scripts/gui_terminal.py scripts/page.py scripts/cases.py "$root/scripts/"
@@ -35,7 +39,7 @@ python3 - "$root/BUILD.json" "$version" "$sha" "$glibc" "$(rustc --version)" <<'
 import json, os, sys
 path, version, sha, glibc, rustc = sys.argv[1:]
 json.dump({"name": "ntl", "version": version, "commit": sha, "commit_time": int(os.environ["SOURCE_DATE_EPOCH"]), "rustc": rustc,
-           "target": "x86_64-unknown-linux-gnu", "linking": "dynamic", "requires_glibc": glibc, "runtime_needs": ["git", "bubblewrap"],
+           "target": "x86_64-unknown-linux-gnu", "linking": "dynamic", "requires_glibc": glibc, "runtime_needs": ["git", "bubblewrap", "python3 >= 3.11", "tar"],
            "optional": ["xclip", "OpenCode 2.x", "tunnel-client"], "plugin": "nhúng trong binary, cài bằng ntl install hoặc ntl open"},
           open(path, "w"), ensure_ascii=False, indent=2)
 PY

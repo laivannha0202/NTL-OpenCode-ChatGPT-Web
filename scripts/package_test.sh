@@ -2,6 +2,7 @@
 # Thử gói trong dist/ như người dùng mới: HOME tạm có dấu cách, không có mã nguồn, không sudo.
 # OLD_NTL=/đường/dẫn/ntl-cũ để thử thêm nâng cấp và quay lại, với dữ liệu mẫu do bản cũ tạo.
 set -euo pipefail
+umask 022
 cases="$(cd "$(dirname "$0")" && pwd)/cases.py"
 pass() { python3 "$cases" add "$1"; }
 cd "$(dirname "$0")/.."
@@ -100,6 +101,10 @@ fi
 scripts/user-install.py install
 scripts/user-install.py install
 [ "$("$bin" --version)" = "$want" ]
+if [ -n "$old" ]; then
+  refused "$OLD_NTL" install
+  grep -q 'current/ntl' "$bin"
+fi
 "$HOME/.local/bin/ntl-oc" --help | grep -q -- --desktop
 desktop-file-validate "$HOME/.local/share/applications/ntl-opencode.desktop"
 pass "launcher trỏ đúng current, cài lặp, desktop entry hợp lệ"
@@ -108,7 +113,6 @@ echo '# sửa tay' >> "$HOME/.local/bin/ntl-oc"
 [ ! -e "$bin" ] && grep -q 'sửa tay' "$HOME/.local/bin/ntl-oc"
 pass "gỡ riêng launcher, giữ bản người dùng sửa"
 rm "$HOME/.local/bin/ntl-oc"
-rm -r "$HOME/.local/state/ntl-launcher"
 if [ -n "$old" ]; then
   ./ntl update rollback --yes >/dev/null
   [ "$("$versions/current/ntl" --version)" = "ntl $old" ]; pass "update rollback về $old"
@@ -116,5 +120,32 @@ fi
 ./ntl uninstall --purge >/dev/null
 [ -x "$versions/$new/ntl" ]; pass "gỡ sạch giữ các bản trong ntl-versions"
 rm -rf "$versions"
+# The shared lock is intentionally stable across uninstalls. Dispose of it with this test home.
+rm "$HOME/.local/state/ntl-launcher/lock"
 find "$HOME" -depth -type d -empty -delete
 [ "$before" = "$(cd "$HOME" && find . -type f -exec sha256sum {} + | sort)" ]; pass "gỡ sạch, cấu hình có sẵn còn nguyên"
+
+# One release, no checkout, old package, previous pointer or managed launcher.
+export HOME="$tmp/nhà độc lập"
+mkdir -m700 "$HOME"
+solo="$HOME/bộ duy nhất.tar.gz"
+cp "$dist"/ntl-*-linux-x86_64.tar.gz "$solo"
+hash=$(sha256sum "$solo" | cut -d' ' -f1)
+refused scripts/install-bundle.py "$solo" --local-sha256 bad --activate
+[ ! -e "$HOME/.local/bin/ntl" ]; pass "FIX-02 sai hash không kích hoạt"
+mkdir -p "$HOME/.config/opencode/plugins/ntl-web"
+mine="$HOME/.config/opencode/plugins/ntl-web/tui.tsx"
+echo '// tự viết' > "$mine"
+refused scripts/install-bundle.py "$solo" --local-sha256 "$hash" --activate
+grep -q CONFLICT "$tmp/refused.txt"
+[ ! -L "$HOME/.local/share/ntl-versions/current" ] && [ ! -e "$HOME/.local/bin/ntl" ] && grep -q 'tự viết' "$mine"
+pass "FIX-02 xung đột khi cài lần đầu phục hồi current rỗng"
+rm "$mine"
+scripts/install-bundle.py "$solo" --local-sha256 "$hash" --activate
+scripts/install-bundle.py "$solo" --local-sha256 "$hash" --activate
+[ "$("$HOME/.local/bin/ntl" --version)" = "$want" ]
+[ ! -e "$HOME/.local/share/ntl-versions/previous" ]
+pass "FIX-02 cài lần đầu và cài lại không cần gói cũ"
+"$HOME/.local/bin/ntl" uninstall >/dev/null
+[ ! -e "$HOME/.local/bin/ntl" ]
+pass "FIX-02 gỡ trong HOME độc lập"
