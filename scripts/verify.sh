@@ -30,7 +30,7 @@ if [ "${SKIP_OPENCODE:-}" = 1 ]; then
 fi
 suite plugin -- scripts/typecheck-plugin.sh
 logs=$(mktemp -d); trap 'rm -rf "$logs"' EXIT
-gui() { local name=$1 code=0; shift; suite "$name" -- python3 "$@" > "$logs/$name" 2>&1 || code=$?; echo "$code" > "$logs/$name.code"; }
+gui() { local name=$1 code=0; shift; suite "$name" -- python3 "$@" > "$logs/$name" 2>&1 < /dev/null || code=$?; echo "$code" > "$logs/$name.code"; }
 running=0
 while read -r name args; do
   if [ "$running" -ge "${NTL_JOBS:-3}" ]; then wait -n; running=$((running - 1)); fi
