@@ -70,6 +70,7 @@ fn plain(id: &str) -> bool {
         && id.len() <= 128
         && !id.starts_with('-')
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && !crate::policy::has_secret(id)
 }
 
 pub fn parse(bytes: &[u8]) -> Res<Vec<Connection>> {
@@ -79,6 +80,9 @@ pub fn parse(bytes: &[u8]) -> Res<Vec<Connection>> {
     };
     let mut found = vec![];
     for integration in list {
+        if !plain(&integration.id) {
+            return err(UNVERIFIED, "OpenCode báo mã đăng nhập có ký tự ntl không nhận ra");
+        }
         for raw in integration.connections {
             let (id, kind) = match raw {
                 Raw::Credential { id, method } => {
@@ -92,7 +96,7 @@ pub fn parse(bytes: &[u8]) -> Res<Vec<Connection>> {
                 }
                 Raw::Env { name } => (name, Kind::Env),
             };
-            if !plain(&integration.id) || !plain(&id) {
+            if !plain(&id) {
                 return err(UNVERIFIED, "OpenCode báo mã đăng nhập có ký tự ntl không nhận ra");
             }
             found.push(Connection { integration: integration.id.clone(), id, kind });
@@ -159,6 +163,8 @@ mod tests {
             r#"[{"id":"openai","connections":null}]"#.into(),
             r#"[{"id":"openai","connections":{}}]"#.into(),
             r#"[{"connections":[]}]"#.into(),
+            list("--server", ""),
+            list("openai", &oauth.replace("cred_1", "sk-PLANTED0KEY0123456789abcdef")),
             list("openai", r#"{"type":"credential","id":"c"}"#),
             list("openai", r#"{"type":"credential","id":"c","method":null}"#),
             list("openai", r#"{"type":"credential","id":"c","method":"OAuth"}"#),

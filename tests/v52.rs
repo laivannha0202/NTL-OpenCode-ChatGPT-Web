@@ -4,7 +4,7 @@ mod common;
 use common::{Env, Mcp, Out, parse, sha};
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,6 +45,23 @@ esac
         let path = go.env.dir.join("opencode");
         fs::write(&path, script.replace("DIR", go.env.dir.to_str().unwrap())).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // Routing fixtures simulate a session of a previously checked OpenCode, not the compatibility probe.
+        let metadata = fs::metadata(&path).unwrap();
+        let contract = sha(concat!(
+            include_str!("../src/guard/opencode_compat.rs"),
+            include_str!("../src/guard.rs"),
+            include_str!("../src/web_host.rs"),
+            include_str!("../plugin/ntl-web/server.ts"),
+            include_str!("../plugin/ntl-web/tui.tsx")
+        )
+        .as_bytes());
+        let cache = go.env.dir.join("state/ntl/opencode-compat");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("candidate.json"), json!({
+            "status": "READY", "contract": contract, "probe": {"version": "2.7.0", "server_build": "2.7.0"},
+            "binary": {"canonical_path": path.canonicalize().unwrap(), "dev": metadata.dev(), "ino": metadata.ino(), "size": metadata.len(),
+                "mtime": [metadata.mtime(), metadata.mtime_nsec()], "ctime": [metadata.ctime(), metadata.ctime_nsec()]},
+        }).to_string()).unwrap();
         for repo in [&go.env.repo, &go.other] {
             let file = go.env.dir.join(format!("config/ntl/projects/{}.json", workspace(repo)));
             let mut project: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -153,17 +170,36 @@ fn the_mode_go_begins_with_takes_the_other_one_from_nobody() {
         "think": {"session": "ses_nha", "account_epoch": "", "at": now()}}});
     fs::write(go.env.dir.join("state/ntl/go.json"), used.to_string()).unwrap();
     assert_eq!(offered(&[]), want("think"), "the last choice here");
-    // Only one is confirmed: the other is not in the list, and a trial adds the one it names and no other.
+    // Visibility does not grant permission to dispatch a turn.
     let proofs = go.env.dir.join("state/ntl/web-proof.json");
     let mut all: Value = serde_json::from_slice(&fs::read(&proofs).unwrap()).unwrap();
     all["think"]["confirmed"] = Value::Null;
     fs::write(&proofs, all.to_string()).unwrap();
-    assert_eq!(offered(&["auto"]), ("auto".into(), "ntl-web/auto".into(), "auto ses_nha:auto".into()));
-    assert_eq!(go.code(&repo, &["think"]), "MODE_UNVERIFIED");
+    assert_eq!(offered(&["auto"]), ("auto think".into(), "ntl-web/auto".into(), "auto ses_nha:auto".into()));
+    assert_eq!(offered(&["think"]), ("auto think".into(), "ntl-web/think".into(), "auto ses_nha:think".into()));
     assert_eq!(offered(&["think", "--trial"]), ("auto think".into(), "ntl-web/think".into(), "auto ses_nha:think".into()));
     fs::write(&proofs, "{}").unwrap();
     fs::remove_file(go.env.dir.join("state/ntl/go.json")).unwrap();
-    assert_eq!(offered(&["auto"]), ("auto".into(), "ntl-web/auto".into(), "ses_nha:auto".into()), "a trial opens nothing else");
+    assert_eq!(offered(&["auto"]), ("auto think".into(), "ntl-web/auto".into(), "ses_nha:auto".into()));
+}
+
+#[test]
+fn pairing_without_a_heartbeat_keeps_its_route_but_has_no_last_seen_label() {
+    let go = Go::new();
+    let repo = &go.env.repo;
+    go.sessions(&[("ses_old", repo)]);
+    for (mode, carried) in [("auto", true), ("think", false)] {
+        for timestamp in [Value::Null, json!(0), json!(-1), json!(u64::MAX), json!(now() * 1000)] {
+            let mut card = json!({"secret_sha256": sha(b"card"), "mock": false});
+            if !timestamp.is_null() {
+                card["seen_at"] = timestamp;
+            }
+            go.link('a', repo, "ses_old", mode, 0, json!({"card": card, "begun_by_card": carried}));
+            let (code, list) = go.go(repo, &[mode, "--pick"]).unwrap_err();
+            assert_eq!(code, "NEEDS_CONFIRM");
+            assert!(list.contains("ses_old") && list.contains("(không thấy thẻ)"), "{list}");
+        }
+    }
 }
 
 #[test]
@@ -205,8 +241,8 @@ fn an_old_confirmation_is_not_a_lost_card_and_lost_trust_ends_everything() {
     assert_eq!(go.env.ntl(&["modes"]).json["relay"][0]["card"], "closed");
     assert_eq!(go.go(&repo, &["think"]).unwrap(), "--session ses_nha --standalone");
     fs::write(go.env.dir.join("clock"), AGES.to_string()).unwrap();
-    let (code, why) = go.go(&repo, &["think"]).unwrap_err();
-    assert!(code == "MODE_UNVERIFIED" && why.contains("7 ngày") && why.contains("không phải ghép lại"), "{why}");
+    assert_eq!(go.go(&repo, &["think"]).unwrap(), "--session ses_nha --standalone");
+    assert!(!fs::read_to_string(go.env.dir.join("modes")).unwrap().contains("auto,think"));
     assert_eq!(
         go.go(&repo, &["think", "--trial"]).unwrap(),
         "--session ses_nha --standalone",
@@ -226,12 +262,13 @@ fn a_code_opens_one_card_once_and_not_for_long() {
         let dir = env.dir.join("state/ntl/relay").join("a".repeat(16));
         fs::create_dir_all(&dir).unwrap();
         let link = json!({"schema_version": 1, "link_id": "a".repeat(16), "workspace_id": workspace(&env.repo), "session": "s", "mode": "auto",
-            "created_at": now(), "account_epoch": "", "code_sha256": sha(b"code"), "code_at": code_at, "card": null, "turn": null});
+            "created_at": now(), "account_epoch": "", "code_sha256": sha(b"code"), "code_at": code_at, "card": null,
+            "turn":{"id":"t","key":"k","state":"QUEUED","text":"x","task_id":"task","deadline":now()+600,"token_sha256":sha(b"turn")}});
         fs::write(dir.join("link.json"), link.to_string()).unwrap();
     };
     let mut mcp = Mcp::with(&env, &["mcp", "serve", "--web", "--mock"], "it");
     let mut open = || mcp.call("open_relay", json!({"code": format!("{}.code", "a".repeat(16))}));
-    go(json!(now() - 25 * 60 - 1));
+    go(json!(now() - 180));
     assert_eq!(open(), Err("UNAUTHORIZED".into()), "too old");
     go(json!(now()));
     assert!(open().is_ok());

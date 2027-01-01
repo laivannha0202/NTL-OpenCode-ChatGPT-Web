@@ -28,7 +28,7 @@ impl Link {
         let turn = json!({"id": format!("turn-{id}"), "key": "k", "state": "QUEUED", "text": "xin chào", "token_sha256": sha(b"turn"),
             "task_id": task, "deadline": now() + 600, "answer": null, "answer_sha256": null, "trail": [["QUEUED", now() * 1000 - age]]});
         let link = json!({"schema_version": 1, "link_id": id, "workspace_id": workspace(env), "session": format!("ses_{id}"), "mode": "auto",
-            "created_at": now(), "account_epoch": "", "code_sha256": sha(b"code"), "card": null, "turn": turn});
+            "created_at": now(), "code_at": now(), "account_epoch": "", "code_sha256": sha(b"code"), "card": null, "turn": turn});
         fs::write(dir.join("link.json"), link.to_string()).unwrap();
         Self(dir.join("link.json"))
     }

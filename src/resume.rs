@@ -133,21 +133,21 @@ pub struct Options {
     pub dry_run: bool,
 }
 
-fn ago(at: u64) -> String {
-    match now().saturating_sub(at) {
-        s if s < 120 => "vừa xong".into(),
-        s if s < 7200 => format!("{} phút trước", s / 60),
-        s if s < 172_800 => format!("{} giờ trước", s / 3600),
-        s => format!("{} ngày trước", s / 86_400),
-    }
+fn card_status(seen: Option<u64>, clock: u64) -> String {
+    let Some(elapsed) = seen.filter(|&at| at != 0).and_then(|at| clock.checked_sub(at)) else {
+        return "không thấy thẻ".into();
+    };
+    let ago = match elapsed {
+        0..120 => "vừa xong".into(),
+        120..7200 => format!("{} phút trước", elapsed / 60),
+        7200..172_800 => format!("{} giờ trước", elapsed / 3600),
+        _ => format!("{} ngày trước", elapsed / 86_400),
+    };
+    format!("không thấy thẻ, lần cuối thấy thẻ {ago}")
 }
 
 fn line(link: &Link, title: &str) -> String {
-    let card = if link.card_alive() {
-        "thẻ đang mở".to_string()
-    } else {
-        format!("không thấy thẻ, lần cuối {}", ago(link.seen_at().unwrap_or(0)))
-    };
+    let card = if link.card_alive() { "thẻ đang mở".to_string() } else { card_status(link.seen_at(), now()) };
     let title: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
     format!("{}  {title} ({card})", link.session)
 }
@@ -178,6 +178,32 @@ fn choose(mut found: Vec<(Link, String)>, options: &Options, last: Option<&Used>
     }
 }
 
+/// Desktop entries have no trustworthy working directory. Never feed typed paths to onboarding here.
+pub fn desktop_project(paths: &Paths) -> Res<std::path::PathBuf> {
+    let candidates: Vec<Project> = crate::dashboard::projects(paths)
+        .into_iter()
+        .filter(|p| p.share_acknowledged && !paths.home.starts_with(&p.root))
+        .filter(|p| crate::config::repo_root(&p.root).is_ok_and(|root| root == p.root))
+        .collect();
+    if candidates.is_empty() {
+        return err("NOT_TRUSTED", "chưa có dự án đã chia sẻ. Chạy ntl go trong dự án trước");
+    }
+    for (i, p) in candidates.iter().enumerate() {
+        let name: String = p.root.to_string_lossy().chars().filter(|c| !c.is_control()).collect();
+        eprintln!("  {}. {name}", i + 1);
+    }
+    eprint!("OpenCode NTL — chọn số dự án, Enter để thoát: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(io("stdin"))?;
+    let selected = line.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| candidates.get(i));
+    let Some(chosen) = selected else { return err("NEEDS_CONFIRM", "chưa chọn dự án") };
+    let current = Project::find(paths, &chosen.root)?;
+    if !current.share_acknowledged || current.workspace_id != chosen.workspace_id {
+        return err("UNAUTHORIZED", "quyền dự án đã đổi");
+    }
+    Ok(current.root)
+}
+
 /// Returns OpenCode's exit code.
 pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl Fn(&str) -> Res<bool>) -> Res<u8> {
     let project = match Project::find(paths, dir) {
@@ -197,9 +223,7 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
     };
     // Nothing was used here: any confirmed mode will do, because the other one is a choice in `/models` away.
     let any = || WebMode::ALL.into_iter().find(|m| relay::missing(paths, *m).is_none());
-    let Some(mode) = options.mode.or_else(recent).or_else(only).or_else(any) else {
-        return err("NEEDS_CONFIRM", "hồ sơ này chưa có chế độ nào đã xác nhận. Chạy: ntl go auto, hoặc ntl go think");
-    };
+    let mode = options.mode.or_else(recent).or_else(only).or_else(any).unwrap_or(WebMode::Auto);
     let name = mode.name();
     let missing = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat && !options.dry_run);
     // The very first turn of a mode is always a trial; saying so once is enough.
@@ -210,13 +234,10 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
         );
     }
     if let Some(why) = missing.filter(|_| !first) {
-        return err(
-            "MODE_UNVERIFIED",
-            format!(
-                "{name}: {why}. Đoạn chat đã ghép vẫn dùng được, không phải ghép lại. Chạy: ntl go {name} --trial, gửi một yêu cầu, \
-                 xem đoạn chat chạy chế độ nào, rồi: ntl modes --trial {name} --saw {name}"
-            ),
-        );
+        eprintln!("MODE_UNVERIFIED: {name}: {why}. Không đổi chế độ. Chọn lại trong /models trước khi gửi.");
+    }
+    if mode == WebMode::Think {
+        eprintln!("WAITING_FOR_THINK: cần xác minh Think cho từng tin. Ghép thẻ không bật Think.");
     }
     let links = if options.new { vec![] } else { paired(mode) };
     let mut found = vec![];
@@ -264,46 +285,26 @@ fn window_path(paths: &Paths, link_id: &str) -> std::path::PathBuf {
 /// The window ntl opened for this chat, while it is still there.
 fn window(paths: &Paths, link_id: &str) -> Option<(ChatWindow, bool)> {
     let window: ChatWindow = serde_json::from_slice(&fs::read(window_path(paths, link_id)).ok()?).ok()?;
-    Some((window, window.hidden(paths)?))
+    let hidden = window.hidden(paths)?;
+    Some((window, hidden))
 }
 
-/// Opens an address in a window for this link. One that ntl opened for the same chat before is closed, so they do not
-/// pile up.
+/// Reuse a window that is still identifiable rather than opening another over a delayed card.
 fn open_chat(paths: &Paths, link_id: &str, url: &str, alone: bool) -> Res<()> {
-    let old = window(paths, link_id);
+    if let Some((known, hidden)) = window(paths, link_id) {
+        if hidden {
+            known.wake(paths);
+        }
+        return Ok(());
+    }
     if let Some(new) = browser::chat(paths, url, alone)? {
         atomic_write(&window_path(paths, link_id), &serde_json::to_vec(&new).expect("serializable"), 0o600)?;
-    }
-    // After the new one: a browser whose last window closes quits. Not while the page in it may be posting a request, which
-    // happens when a card that was given up for lost wakes at this very moment.
-    if let Some((old, _)) = old.filter(|_| !relay::load(paths, link_id).is_some_and(|l| l.handed_out())) {
-        old.close(paths);
     }
     Ok(())
 }
 
-/// Closes the windows ntl opened for this project's chats, for users who asked for that. A chat that still works, or
-/// whose address nobody saved, keeps its window: it could not be found again.
-pub fn close_windows(paths: &Paths, workspace_id: &str) {
-    for mode in WebMode::ALL {
-        for link in relay::paired(paths, workspace_id, mode) {
-            let idle = !relay::busy(&link) && !link.chat_may_be_busy() && saved_chat(paths, &link).is_some();
-            if let Some((window, _)) = window(paths, &link.link_id).filter(|_| idle) {
-                window.close(paths);
-            }
-        }
-    }
-}
-
-/// A new chat whose input box already holds the pairing line. The site fills it in and leaves sending to the user.
-fn invitation(code: &str) -> String {
-    let line = relay::pairing_line(code);
-    let encoded: String = line
-        .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect();
-    format!("https://chatgpt.com/?prompt={encoded}")
-}
+// Never put a one-use pairing secret in browser history, process arguments or a referrer.
+const NEW_CHAT: &str = "https://chatgpt.com/";
 
 /// Brings a lost card back while OpenCode is open, and opens the chat for a session that has none. Each step once per
 /// loss. Runs outside the namespace, beside the tunnel's watch.
@@ -313,8 +314,6 @@ pub struct Recovery {
     first: Option<String>,
     /// By link: a chat that does not come back must not keep the others of this project from being brought back.
     lost: BTreeMap<String, Lost>,
-    /// Since when the browser has run without a window.
-    blank: Option<u64>,
 }
 
 struct Lost {
@@ -347,7 +346,7 @@ fn open_carrier(paths: &Paths, (link, url): (Link, String)) -> Res<()> {
 
 impl Recovery {
     pub fn new(workspace_id: String, first: Option<String>) -> Self {
-        Self { workspace_id, first, lost: BTreeMap::new(), blank: None }
+        Self { workspace_id, first, lost: BTreeMap::new() }
     }
 
     /// Chats to bring back: those a request waits for, and the one this OpenCode was opened for.
@@ -369,9 +368,8 @@ impl Recovery {
 
     fn invite(&self, paths: &Paths) {
         for link in relay::waiting(paths, &self.workspace_id) {
-            let Ok(Some(code)) = relay::take_invitation(paths, &link.link_id) else { continue };
-            // With an address bar, because the user is to copy the chat's address from it.
-            let how = match open_chat(paths, &link.link_id, &invitation(&code), false) {
+            let Ok(Some(_)) = relay::take_invitation(paths, &link.link_id) else { continue };
+            let how = match open_chat(paths, &link.link_id, NEW_CHAT, false) {
                 Ok(()) => "invite".into(),
                 Err(e) => format!("{FAILED}{}", e.message),
             };
@@ -395,30 +393,16 @@ impl Recovery {
         };
     }
 
-    /// A browser without a window has no card either, and would swallow every address it is asked to open.
-    fn clear_blank(&mut self, paths: &Paths) {
-        if !browser::is_blank(paths) {
-            self.blank = None;
-        } else if now() >= *self.blank.get_or_insert(now()) + BLANK_S {
-            browser::end_blank(paths);
-            self.blank = None;
-        }
-    }
-
     pub fn tick(&mut self, paths: &Paths) {
         if windows::locked() {
             // Every step waits for the user to come back, and is then taken from the start.
             self.lost.clear();
-            self.blank = None;
             for link in relay::waiting(paths, &self.workspace_id) {
                 if !link.card_alive() && link.recovery().is_none_or(|(how, _)| how != LOCKED) {
                     let _ = relay::recovering(paths, &link.link_id, LOCKED);
                 }
             }
             return;
-        }
-        if settings::load(paths).recover_windows && !relay::waiting(paths, &self.workspace_id).is_empty() {
-            self.clear_blank(paths);
         }
         self.invite(paths);
         if settings::load(paths).recover_windows {
@@ -481,9 +465,6 @@ impl Recovery {
 
 /// What `Link::recovery` says while the screen is locked.
 pub const LOCKED: &str = "locked";
-/// A browser that starts shows its window within a second or two.
-const BLANK_S: u64 = 10;
-
 /// Starts what `Link::recovery` says when a step could not be done, followed by the reason.
 pub const FAILED: &str = "failed: ";
 
@@ -492,12 +473,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_invitation_is_one_plain_line_for_the_official_site() {
-        let url = invitation("0123456789abcdef.00ff");
-        assert_eq!(
-            url,
-            "https://chatgpt.com/?prompt=%40ntl%20G%E1%BB%8Di%20open_relay%20v%E1%BB%9Bi%20code%200123456789abcdef.00ff"
-        );
+    fn unknown_card_time_is_not_the_epoch_or_a_fresh_heartbeat() {
+        let clock = 1_798_761_600;
+        for seen in [None, Some(0), Some(clock + 1), Some(clock * 1000), Some(u64::MAX)] {
+            assert_eq!(card_status(seen, clock), "không thấy thẻ");
+        }
+        for (age, text) in [
+            (119, "vừa xong"),
+            (120, "2 phút trước"),
+            (86_400, "24 giờ trước"),
+            (172_799, "47 giờ trước"),
+            (172_800, "2 ngày trước"),
+        ] {
+            assert!(card_status(Some(clock - age), clock).ends_with(text));
+        }
     }
 
     #[test]

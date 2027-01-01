@@ -748,6 +748,39 @@ fn ran(run: &TestRun) -> Option<usize> {
     (!found.is_empty()).then(|| found.iter().sum())
 }
 
+/// Grade only the locally executed test records. No claim about who repaired the patch, or about Web mode.
+fn repair_evidence(runs: &[TestRun], final_tree: &str, green: bool) -> Value {
+    let empty = sha256(b"");
+    let first_patch = runs.iter().find(|r| r.tree != empty).map(|r| r.tree.as_str());
+    let failed = |tree: &str| runs.iter().any(|r| r.tree == tree && r.outcome == Outcome::Failed);
+    let first_red = first_patch.is_some_and(failed);
+    let phase = match (green, first_patch) {
+        (true, Some(tree)) if tree == final_tree && !first_red => "FIRST_PASS",
+        (true, Some(tree)) if tree != final_tree && first_red => "REPAIRED_AFTER_FAILED_PATCH",
+        (true, _) => "GREEN_AFTER_OTHER_RUN",
+        (false, _) => "NOT_GREEN",
+    };
+    let regressed: BTreeSet<&str> = runs
+        .iter()
+        .filter(|r| r.tree == empty && r.outcome == Outcome::Passed)
+        .filter(|r| {
+            runs.iter()
+                .rev()
+                .find(|f| f.tree == final_tree && f.test_id == r.test_id)
+                .is_some_and(|f| f.outcome == Outcome::Failed)
+        })
+        .map(|r| r.test_id.as_str())
+        .collect();
+    json!({
+        "phase": phase,
+        "baseline_failed": failed(&empty),
+        "first_patch_failed": first_red,
+        "regressed_tests": regressed,
+        "test_runs": runs.len(),
+        "test_duration_ms": runs.iter().map(|r| r.duration_ms).sum::<u64>(),
+    })
+}
+
 fn check(paths: &Paths, mut project: Project, task_id: &str) -> Res<Value> {
     let marker: Marker = read_json(&marker_file(paths, &project.workspace_id)).ok_or_else(|| NtlError {
         code: "STATE",
@@ -851,6 +884,7 @@ fn check(paths: &Paths, mut project: Project, task_id: &str) -> Res<Value> {
     Ok(json!({
         "task_id": task.task_id, "verdict": verdict, "reasons": reasons, "warnings": warnings,
         "protected_touched": touched, "tests_before": before.tests, "tests_after": after.tests,
+        "repair_evidence": repair_evidence(&task.runs, &tree, green),
         "asserts_before": before.asserts, "asserts_after": after.asserts, "red_before": red_before, "green_after": green,
         "files": changed.len(), "lines_added": added, "lines_removed": removed, "patch": patch, "installed": false,
         "note": "chưa cài gì cả. Đọc bản vá rồi tự đưa vào repo nguồn nếu bạn đồng ý (git apply)",

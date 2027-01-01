@@ -193,6 +193,34 @@ impl Project {
         paths.config.join("projects").join(format!("{id}.json"))
     }
 
+    pub fn revoke(&self, paths: &Paths) -> Res<serde_json::Value> {
+        use crate::relay;
+        use crate::session::{Channel, Store};
+        let store = Store { paths, project: self.clone() };
+        let _lock = store.lock_project()?;
+        let mut project = Self::load_id(paths, &self.workspace_id)?;
+        project.share_acknowledged = false;
+        project.save(paths)?;
+        for link in relay::all(paths).into_iter().filter(|l| l.workspace_id == self.workspace_id && relay::busy(l)) {
+            if let Some(turn) = link.turn {
+                relay::cancel(paths, &link.link_id, &turn.id)?;
+            }
+        }
+        let mut cancelled = 0;
+        let mut requested = 0;
+        for task in
+            store.tasks().into_iter().filter(|t| t.channel == Channel::WebMcp && (t.status.active() || t.token_sha256.is_some()))
+        {
+            let result = store.cancel(Some(&task.task_id), task.oc_session.as_deref())?;
+            match result["cancel"].as_str() {
+                Some("done") => cancelled += 1,
+                Some("requested") => requested += 1,
+                _ => {}
+            }
+        }
+        Ok(serde_json::json!({"revoked":true, "cancelled":cancelled, "requested":requested, "remote":"UNKNOWN"}))
+    }
+
     pub fn save(&self, paths: &Paths) -> Res<()> {
         let json = serde_json::to_vec_pretty(self).expect("serializable");
         atomic_write(&Self::file(paths, &self.workspace_id), &json, 0o600)

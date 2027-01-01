@@ -1,7 +1,7 @@
 //! Account profiles and where their tunnel keys rest. Every outside program is a stand-in: a tunnel-client that serves
 //! the health socket, a browser that only holds its lock, and a secret-tool that keeps its items in a directory.
 mod common;
-use common::{Env, sha};
+use common::{Env, Mcp, sha};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
@@ -76,8 +76,9 @@ fn queued(env: &Env) -> Value {
     let dir = env.dir.join("state/ntl/relay").join(LINK);
     fs::create_dir_all(&dir).unwrap();
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let epoch = fs::read_to_string(env.dir.join("state/ntl/account-epoch")).unwrap_or_default();
     let link = json!({"schema_version": 1, "link_id": LINK, "workspace_id": state["workspace_id"], "session": "ses_a",
-        "mode": "auto", "created_at": at, "account_epoch": "", "code_sha256": sha(b"code"), "card": null,
+        "mode": "auto", "created_at": at, "code_at": at, "account_epoch": epoch, "code_sha256": sha(b"code"), "card": null,
         "turn": {"id": "t1", "key": "k", "state": "QUEUED", "text": "xin chào", "token_sha256": sha(b"turn"),
             "task_id": task["task_id"], "deadline": at + 600, "answer": null, "answer_sha256": null}});
     fs::write(dir.join("link.json"), link.to_string()).unwrap();
@@ -158,13 +159,14 @@ fn tunnel_setup(env: &Env, client: &Path, digit: &str, extra: &[&str]) -> Value 
 #[test]
 fn two_accounts_do_not_see_each_others_projects_sessions_proofs_or_key() {
     let env = Env::ready(&[]);
+    let client = fake_client(&env);
+    assert_eq!(tunnel_setup(&env, &client, "a", &[])["saved"], true);
     queued(&env);
     let round = json!({"turn_id": "t0", "link_id": LINK, "workspace_id": "w", "session": "ses_a", "task_id": "k",
         "card": "c", "conversation": null, "subject": null, "answered_at": 1000});
-    let proof = json!({"auto": {"account_epoch": "", "last": round, "confirmed": null, "task_done_at": null}});
+    let epoch = fs::read_to_string(env.dir.join("state/ntl/account-epoch")).unwrap_or_default();
+    let proof = json!({"auto": {"account_epoch": epoch, "last": round, "confirmed": null, "task_done_at": null}});
     fs::write(env.dir.join("state/ntl/web-proof.json"), proof.to_string()).unwrap();
-    let client = fake_client(&env);
-    assert_eq!(tunnel_setup(&env, &client, "a", &[])["saved"], true);
     assert_eq!(run(&env, &["modes"])["modes"][0]["real_answer_at"], 1000);
 
     let other = add(&env, "Công việc");
@@ -185,7 +187,7 @@ fn two_accounts_do_not_see_each_others_projects_sessions_proofs_or_key() {
     assert_eq!((&modes["modes"][0]["real_answer_at"], &modes["relay"]), (&Value::Null, &json!([])));
     let list = run(&env, &["profile", "list"]);
     let (first, second) = (profile(&list, "default"), profile(&list, &other));
-    assert_eq!((&first["projects"], &first["sessions"], &first["tunnel_configured"]), (&json!(1), &json!(1), &json!(true)));
+    assert_eq!((&first["projects"], &first["sessions"], &first["tunnel_configured"]), (&json!(1), &json!(0), &json!(true)));
     assert_eq!((&second["projects"], &second["sessions"], &second["tunnel_configured"]), (&json!(0), &json!(0), &json!(false)));
     assert_eq!((&second["active"], &first["active"], &second["login"]), (&json!(true), &json!(false), &json!("UNKNOWN")));
 
@@ -199,6 +201,7 @@ fn two_accounts_do_not_see_each_others_projects_sessions_proofs_or_key() {
     assert_eq!(run(&env, &["profile", "use", "Nhà"])["active"], "default");
     let list = run(&env, &["profile", "list"]);
     assert_eq!((&profile(&list, "default")["projects"], &profile(&list, "default")["label"]), (&json!(1), &json!("Nhà")));
+    assert_eq!(run(&env, &["modes"])["modes"][0]["real_answer_at"], Value::Null, "proof must be re-established after returning");
     assert!(env.dir.join("config/ntl/tunnel.key").exists());
 }
 
@@ -229,6 +232,26 @@ fn leaving_a_busy_profile_takes_an_explicit_cancel_and_a_disabled_one_is_refused
 }
 
 #[test]
+fn a_late_callback_is_refused_after_switch_even_when_the_original_profile_returns() {
+    let env = Env::ready(&[]);
+    let task = queued(&env);
+    let mut host = Mcp::with(&env, &["mcp", "serve", "--web", "--mock"], "it");
+    let open = host.request("tools/call", json!({"name": "open_relay", "arguments": {"code": format!("{LINK}.code")}}));
+    let card = open["result"]["_meta"]["ntl/card"].as_str().unwrap();
+    let next = host.call("relay_next", json!({"card": card})).unwrap();
+    assert_eq!(next["text"], "xin chào");
+
+    let other = add(&env, "B");
+    assert_eq!(run(&env, &["profile", "use", "B", "--cancel-running"])["active"], other.as_str());
+    let reply = json!({"turn_token": format!("{LINK}.turn"), "text": "MUỘN_A"});
+    assert_eq!(host.call("submit_reply", reply.clone()), Err("UNAUTHORIZED".into()));
+    assert_eq!(run(&env, &["profile", "use", "default"])["active"], "default");
+    assert_eq!(host.call("submit_reply", reply), Err("UNAUTHORIZED".into()));
+    assert_eq!(run(&env, &["status", "--task", task["task_id"].as_str().unwrap()])["status"], "PAUSED");
+    host.close();
+}
+
+#[test]
 fn removing_a_profile_is_guarded_and_takes_only_that_profile() {
     let env = Env::ready(&[]);
     let other = add(&env, "B");
@@ -244,7 +267,7 @@ fn removing_a_profile_is_guarded_and_takes_only_that_profile() {
 for a in "$@"; do
   case "$a" in --version) echo "Fake 1.0"; exit;; --user-data-dir=*) dir="${a#*=}";; esac
 done
-ln -s "host-$$" "$dir/SingletonLock"
+ln -s "$(hostname)-$$" "$dir/SingletonLock"
 trap 'rm -f "$dir/SingletonLock"; exit 0' TERM
 while :; do sleep 0.05; done
 "#,

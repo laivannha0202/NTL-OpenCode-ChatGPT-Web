@@ -25,7 +25,7 @@ fn queued(env: &Env, mode: &str) -> Value {
     write(
         env,
         &json!({"schema_version": 1, "link_id": LINK, "workspace_id": state["workspace_id"], "session": "ses_a", "mode": mode,
-            "created_at": at, "account_epoch": "", "code_sha256": sha(b"code"), "card": null,
+            "created_at": at, "code_at": at, "account_epoch": "", "code_sha256": sha(b"code"), "card": null,
             "turn": {"id": "t1", "key": "k", "state": "QUEUED", "text": "xin chào", "token_sha256": sha(b"turn"),
                 "task_id": task["task_id"], "deadline": at + 600, "answer": null, "answer_sha256": null}}),
     );
@@ -59,6 +59,7 @@ fn a_request_leaves_once_even_when_the_card_is_opened_again() {
     let first = open(&mut mcp);
     let mut link = read(&env);
     link["code_sha256"] = json!(sha(b"code"));
+    link["code_at"] = link["created_at"].clone();
     write(&env, &link);
     let second = open(&mut mcp);
     assert_eq!(mcp.call("relay_next", json!({"card": first})), Err("CLOSED".into()), "the older card stops working");
@@ -125,7 +126,7 @@ fn a_mock_turn_proves_nothing_and_a_wrong_mode_is_not_verified() {
     let modes = |env: &Env| env.ntl(&["modes"]).json["modes"].clone();
     for (flags, real) in [(vec!["mcp", "serve", "--web", "--mock"], false), (vec!["mcp", "serve", "--web"], true)] {
         env.ntl(&["cancel"]);
-        queued(&env, "think");
+        queued(&env, "auto");
         let mut mcp = Mcp::with(&env, &flags, "it");
         let card = open(&mut mcp);
         if real {
@@ -136,17 +137,33 @@ fn a_mock_turn_proves_nothing_and_a_wrong_mode_is_not_verified() {
         mcp.call("relay_next", json!({"card": card})).unwrap();
         reply(&mut mcp, "x").unwrap();
         mcp.close();
-        assert_eq!(modes(&env)[1]["real_answer_at"].is_u64(), real);
-        assert_eq!(modes(&env)[1]["in_models"], false, "an answer alone does not show the mode");
+        assert_eq!(modes(&env)[0]["real_answer_at"].is_u64(), real);
+        assert_eq!(modes(&env)[0]["in_models"], false, "an answer alone does not show the mode");
     }
-    let saw = |mode: &str| env.ntl(&["modes", "--trial", "think", "--saw", mode]).json["modes"][1]["in_models"].clone();
-    assert_eq!(saw("auto"), false, "it ran in another mode");
-    assert_eq!(saw("think"), true);
-    assert_eq!(modes(&env)[0]["in_models"], false, "Think says nothing about Auto");
-    assert_eq!(env.ntl(&["modes", "--trial", "auto", "--saw", "auto"]).json["error"], "STATE");
-    // Another account starts from nothing.
-    fs::write(env.dir.join("state/ntl/account-epoch"), "khác").unwrap();
+    let saw = |mode: &str| env.ntl(&["modes", "--trial", "auto", "--saw", mode]).json["modes"][0]["in_models"].clone();
+    assert_eq!(saw("think"), false);
+    assert_eq!(saw("auto"), true);
     assert_eq!(modes(&env)[1]["in_models"], false);
+    assert_eq!(env.ntl(&["modes", "--trial", "think", "--saw", "think"]).json["error"], "STATE");
+    fs::write(env.dir.join("state/ntl/account-epoch"), "khác").unwrap();
+    assert_eq!(modes(&env)[0]["in_models"], false);
+}
+
+#[test]
+fn two_real_transport_think_requests_without_per_message_proof_stay_local() {
+    for _ in 0..2 {
+        let env = Env::ready(&[]);
+        queued(&env, "think");
+        let mut mcp = Mcp::with(&env, &["mcp", "serve", "--web"], "it");
+        let card = open(&mut mcp);
+        fs::write(env.dir.join("clock"), "26").unwrap();
+        let answer = mcp.call("relay_next", json!({"card":card})).unwrap();
+        assert_eq!(answer["mode_status"], "WAITING_FOR_THINK");
+        assert!(answer["text"].is_null() && answer["turn_id"].is_null());
+        assert_eq!(reply(&mut mcp, "sai"), Err("STATE".into()));
+        assert_eq!(read(&env)["turn"]["text"], "xin chào");
+        mcp.close();
+    }
 }
 
 #[test]
@@ -185,7 +202,7 @@ if [ -L "$dir/SingletonLock" ]; then
   kill -0 "$(readlink "$dir/SingletonLock" | sed 's/.*-//')" 2>/dev/null && exit 0
   rm "$dir/SingletonLock"
 fi
-ln -s "host-$$" "$dir/SingletonLock"
+ln -s "$(hostname)-$$" "$dir/SingletonLock"
 trap 'rm -f "$dir/SingletonLock"; exit 0' TERM
 while :; do sleep 0.05; done
 "#;

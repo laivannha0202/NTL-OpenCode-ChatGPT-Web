@@ -217,7 +217,7 @@ impl Store<'_> {
     }
 
     /// Held while tasks of the project are made or cleaned up, never during a test or while anyone waits for a model.
-    fn lock_project(&self) -> Res<File> {
+    pub(crate) fn lock_project(&self) -> Res<File> {
         let path = self.paths.state.join("locks").join(&self.project.workspace_id);
         lock_file(&path, PROJECT_WAIT, "một thao tác khác đang chạy trên dự án này")
     }
@@ -327,13 +327,33 @@ impl Store<'_> {
     }
 
     pub fn log(&self, task_id: &str, event: &str, detail: Value) -> Res<()> {
+        self.append_event(task_id, event, detail).map(|_| ())
+    }
+
+    fn append_event(&self, task_id: &str, event: &str, detail: Value) -> Res<File> {
         let path = self.dir(task_id).join("events.jsonl");
         let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(&path).map_err(io(path.display()))?;
-        writeln!(file, "{}", json!({"at": now(), "event": event, "detail": detail})).map_err(io(path.display()))
+        let mut record = serde_json::to_vec(&json!({"at": now(), "event": event, "detail": detail})).expect("serializable");
+        record.push(b'\n');
+        file.write_all(&record).map_err(io(path.display()))?;
+        Ok(file)
+    }
+
+    /// Recheck under the task lock after rendering; a late result must not outlive its authorization.
+    pub(crate) fn attachment_returned(&self, token: &str, turn_id: Option<&str>, receipt: Value) -> Res<()> {
+        let id = token.split_once('.').map_or("", |(id, _)| id);
+        let (_lock, task) = self.locked(Some(id), None)?;
+        self.check_mcp_token(&task, token)?;
+        self.append_event(id, "attachment_returned", json!({"turn_id": turn_id, "receipt": receipt}))?
+            .sync_data()
+            .map_err(io("biên nhận tệp đính kèm"))
     }
 
     pub fn start(&mut self, options: StartOptions) -> Res<Value> {
         let project_lock = self.lock_project()?;
+        if self.project.share_acknowledged && !Project::load_id(self.paths, &self.project.workspace_id)?.share_acknowledged {
+            return err("UNAUTHORIZED", "quyền chia sẻ vừa bị thu hồi");
+        }
         let request = check_request(&options.request)?;
         let tasks = self.tasks();
         if let Some((id, hash)) = &options.rpc_request
@@ -1143,18 +1163,40 @@ impl Store<'_> {
             let both = changed.iter().filter(|p| touched.contains(**p));
             found.extend(both.map(|p| json!({"path": p, "with": format!("task {}", other.task_id), "task_id": other.task_id})));
         }
-        let read = |dir: &Path, path: &str| match Root::open(dir)?.read(path) {
-            Ok((bytes, _)) => Ok(Some(bytes)),
+        if changed.is_empty() {
+            return Ok(found);
+        }
+        let main = &self.project.root;
+        let mut git_changes =
+            git(main, &["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "--cached", "HEAD", "--"])?;
+        git_changes
+            .extend(git(main, &["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", &task.base_sha, "HEAD", "--"])?);
+        let changed_in_git: BTreeSet<&[u8]> = git_changes.split(|b| *b == 0).collect();
+        let read = |root: &Root, path: &str| match root.read(path) {
+            Ok((bytes, mode)) => Ok(Some((bytes, mode & 0o100))),
             Err(e) if e.code == "NOT_FOUND" => Ok(None),
             Err(e) => Err(e),
         };
+        let (main_root, worktree) = (Root::open(main)?, Root::open(&task.worktree)?);
         for path in changed {
-            let base = git(&self.project.root, &["cat-file", "blob", &format!("{}:{path}", task.base_sha)]).ok();
-            let mine = read(&task.worktree, path)?;
-            // Unreadable, for example replaced by a symlink, is as good as changed.
-            let theirs = read(&self.project.root, path);
-            let ours = |t: &Option<Vec<u8>>| t.as_deref().map(sha256).is_some_and(|t| task.taken.get(*path) == Some(&t));
-            if !theirs.is_ok_and(|t| t == base || t == mine || ours(&t)) {
+            let entry = git(main, &["--literal-pathspecs", "ls-tree", "-z", &task.base_sha, "--", path])?;
+            let base = if entry.starts_with(b"100644 blob ") || entry.starts_with(b"100755 blob ") {
+                let mode = if entry.starts_with(b"100755") { 0o100 } else { 0 };
+                Some((git(main, &["cat-file", "blob", &format!("{}:{path}", task.base_sha)])?, mode))
+            } else {
+                None
+            };
+            let mine = read(&worktree, path)?;
+            let ours = |t: &Option<(Vec<u8>, u32)>| {
+                t.as_ref().is_some_and(|(bytes, mode)| {
+                    task.taken.get(*path) == Some(&sha256(bytes)) && mine.as_ref().is_some_and(|(_, wanted)| wanted == mode)
+                })
+            };
+            // A symlink, staged edit, rename, or change in HEAD also conflicts even when working bytes match.
+            if changed_in_git.contains(path.as_bytes())
+                || (base.is_none() && !entry.is_empty())
+                || !read(&main_root, path).is_ok_and(|t| t == base || (base.is_some() && t == mine) || ours(&t))
+            {
                 found.push(json!({"path": path, "with": MAIN_CHANGED}));
             }
         }
@@ -1215,18 +1257,23 @@ impl Store<'_> {
         }))
     }
 
-    /// The user's own tree as it is now: its commit, and every change to a tracked file.
-    fn main_tree(&self) -> Res<String> {
+    /// HEAD, index and working tree separately: staged changes can cancel unstaged changes in a diff against HEAD.
+    fn main_tree(&self, base: &str) -> Res<(String, bool)> {
         let root = &self.project.root;
-        let diff = git(root, &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"])?;
-        Ok(format!("{} {}", git_text(root, &["rev-parse", "HEAD"])?, sha256(&diff)))
+        let head = git_text(root, &["rev-parse", "HEAD"])?;
+        let edit = ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+        let working = git(root, &[&edit[..], &["--"]].concat())?;
+        let staged = git(root, &[&edit[..], &["--cached", &head, "--"]].concat())?;
+        let untracked = git(root, &["ls-files", "-z", "--others", "--exclude-standard", "--"])?;
+        let clean = head == base && working.is_empty() && staged.is_empty() && untracked.is_empty();
+        Ok((format!("{head} {} {} {}", sha256(&working), sha256(&staged), sha256(&untracked)), clean))
     }
 
     /// The tests passed on the commit the task started from. When the user's tree is no longer that, they run once more on a
     /// copy of it with the patch in place. Returns the tree they ran against.
     fn tested_together(&self, task: &Task, files: &[&str]) -> Res<String> {
-        let now = self.main_tree()?;
-        if now == format!("{} {}", task.base_sha, sha256(b"")) {
+        let (now, clean) = self.main_tree(&task.base_sha)?;
+        if clean {
             return Ok(now);
         }
         let scratch = self.dir(&task.task_id).join("together");
@@ -1288,21 +1335,28 @@ impl Store<'_> {
         }
         let _project = self.lock_project()?;
         let (_lock, mut task) = self.locked(task_id, session)?;
-        if together.is_some_and(|tree| self.main_tree().ok() != Some(tree)) {
-            return err("STALE", "cây chính vừa đổi trong lúc chạy test ghép. Chưa ghi gì, gõ lại lệnh");
+        let main_before = if dry_run { None } else { Some(self.main_tree(&task.base_sha)?.0) };
+        if together.as_ref().is_some_and(|tree| Some(tree) != main_before.as_ref()) {
+            return err("CONFLICT", "cây chính vừa đổi trong lúc chạy test ghép. Chưa ghi gì, gõ lại lệnh");
+        }
+        let take_dir = self.dir(&task.task_id).join("take-backup");
+        if patch::promotion_pending(&take_dir) {
+            if dry_run {
+                return err("RECOVERY", "lần đưa bản vá trước bị gián đoạn; chạy lại ntl take không có --dry-run để khôi phục");
+            }
+            patch::rollback_promotion(&Root::open(&self.project.root)?, &take_dir)?;
+            return err("RECOVERY", "đã khôi phục cây chính trước lần đưa bản vá bị gián đoạn; xem lại ntl report rồi duyệt lại");
         }
         let report = self.report(Some(&task.task_id), session)?;
         let sha = report["diff_sha256"].as_str().unwrap_or("");
         let files: Vec<&str> = report["changed_files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let answer = |taken: bool| json!({"task_id": task.task_id, "mode": task.requested_mode, "beside": report["beside"], "diff_sha256": sha, "files": files, "taken": taken, "dry_run": dry_run, "status": task.status, "diff": report["diff"]});
-        if report["patch_in"] == "MAIN_TREE" {
-            return Ok(answer(true));
-        }
         if files.is_empty() {
             return err("STATE", "task này không đổi tệp nào");
         }
         let rows = || report["conflicts"].as_array().into_iter().flatten();
-        let blocking: Vec<&Value> = rows().filter(|c| !prefer || c["with"] == MAIN_CHANGED).collect();
+        let already_in_main = report["patch_in"] == "MAIN_TREE";
+        let blocking: Vec<&Value> = rows().filter(|c| c["with"] == MAIN_CHANGED || (!prefer && !already_in_main)).collect();
         if !blocking.is_empty() {
             let text = |v: &Value| v.as_str().unwrap_or("").to_string();
             let what: Vec<String> = blocking.iter().map(|c| format!("{} ({})", text(&c["path"]), text(&c["with"]))).collect();
@@ -1315,6 +1369,9 @@ impl Store<'_> {
                 "CONFLICT",
                 format!("chưa ghi gì, các bản còn nguyên: {}. Xem diff bằng ntl report{choose}", what.join(", ")),
             );
+        }
+        if already_in_main {
+            return Ok(answer(true));
         }
         if report["tested"] != true || task.status.active() {
             return err(
@@ -1338,29 +1395,32 @@ impl Store<'_> {
             Err(e) if e.code == "NOT_FOUND" => Ok(None),
             Err(e) => Err(e),
         };
-        let mut plan = vec![];
+        let excluded = context::ignored(&task.worktree, &[])?;
+        let mut plan = Vec::with_capacity(files.len());
         for path in &files {
             policy::check_path(path)?;
+            if let Some(why) = policy::write_protection(path, &self.project) {
+                return err("PROTECTED", format!("{path}: {why}"));
+            }
+            if excluded.contains(*path) {
+                return err("PROTECTED", format!("{path}: tệp bị Git bỏ qua"));
+            }
             let Some((new, mode)) = read(&from, path)? else {
                 return err("PATCH", format!("{path}: ntl không tự xóa tệp"));
             };
-            plan.push((*path, read(&to, path)?, new, mode));
+            let old = read(&to, path)?;
+            let mode = old.as_ref().map_or(mode, |(_, mode)| *mode);
+            plan.push(patch::Promotion { path, old, new, mode });
         }
-        let hash = |old: &Option<(Vec<u8>, u32)>| old.as_ref().map(|(bytes, _)| sha256(bytes));
-        for (i, (path, old, new, mode)) in plan.iter().enumerate() {
-            let Err(e) = to.write(path, hash(old).as_deref(), new, *mode) else { continue };
-            for (path, old, new, _) in &plan[..i] {
-                match old {
-                    Some((bytes, mode)) => to.write(path, Some(&sha256(new)), bytes, *mode)?,
-                    None => to.remove(path, &sha256(new))?,
-                }
-            }
-            return Err(e);
-        }
-        self.log(&task.task_id, "taken", json!({"diff_sha256": sha, "files": files.len()}))?;
         let done = answer(true);
-        task.taken.extend(plan.iter().map(|(path, _, new, _)| (path.to_string(), sha256(new))));
-        self.save(&task)?;
+        if self.tree(&task)? != sha || main_before != Some(self.main_tree(&task.base_sha)?.0) {
+            return err("CONFLICT", "bản vá hoặc cây chính vừa đổi trong lúc duyệt; xem lại ntl report");
+        }
+        patch::promote(&to, &take_dir, &plan, || {
+            self.log(&task.task_id, "taken", json!({"diff_sha256": sha, "files": files.len()}))?;
+            task.taken.extend(plan.iter().map(|file| (file.path.to_string(), sha256(&file.new))));
+            self.save(&task)
+        })?;
         Ok(done)
     }
 
@@ -1386,18 +1446,24 @@ impl Store<'_> {
         Ok(json!({"task_id": task.task_id, "approved": hash}))
     }
 
+    fn check_mcp_token(&self, task: &Task, token: &str) -> Res<()> {
+        let end = task.token_deadline.map_or(task.deadline, |t| t.min(task.deadline));
+        if token.split_once('.').is_none_or(|(id, secret)| {
+            id != task.task_id || task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str())
+        }) || now() > end
+            || self.cancel_flag(task).exists()
+        {
+            return err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
+        }
+        Ok(())
+    }
+
     /// Resolve an MCP caller and charge one call. The token is the only link between a ChatGPT conversation and a task.
     pub fn authorize(&self, token: &str) -> Res<Task> {
         let denied = || err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
-        let Some((id, secret)) = token.split_once('.') else { return denied() };
+        let Some((id, _)) = token.split_once('.') else { return denied() };
         let Ok(task) = self.load(id) else { return denied() };
-        let end = task.token_deadline.map_or(task.deadline, |t| t.min(task.deadline));
-        if task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str()) || now() > end {
-            return denied();
-        }
-        if self.cancel_flag(&task).exists() {
-            return denied();
-        }
+        self.check_mcp_token(&task, token)?;
         // One appended byte per call: atomic without the project lock, which a running test may hold.
         let path = self.calls_path(id);
         let mut calls = OpenOptions::new().create(true).append(true).mode(0o600).open(&path).map_err(io(path.display()))?;
@@ -1441,10 +1507,7 @@ impl Store<'_> {
     fn authorize_locked(&self, token: &str) -> Res<(File, Task)> {
         let id = self.authorize(token)?.task_id;
         let (lock, task) = self.locked(Some(&id), None)?;
-        let secret = token.split_once('.').map_or("", |(_, secret)| secret);
-        if task.token_sha256.as_deref() != Some(sha256(secret.as_bytes()).as_str()) {
-            return err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
-        }
+        self.check_mcp_token(&task, token)?;
         Ok((lock, task))
     }
 
@@ -1569,12 +1632,6 @@ fn lock_file(path: &Path, wait: Duration, busy: &str) -> Res<File> {
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-}
-
-/// Earlier requests of a task, shortened, for the deterministic summary in a follow-up packet.
-pub fn earlier(requests: &[String]) -> String {
-    let past = &requests[..requests.len().saturating_sub(1)];
-    past.iter().enumerate().map(|(i, r)| format!("- Yêu cầu {}: {}\n", i + 1, clip(r, 600).replace('\n', " "))).collect()
 }
 
 fn left_out(selection: &Selection) -> Vec<Value> {

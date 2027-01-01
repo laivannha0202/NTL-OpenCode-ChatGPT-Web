@@ -18,7 +18,6 @@ use crate::evidence;
 use crate::install;
 use crate::relay;
 use crate::resume::Recovery;
-use crate::settings;
 use crate::tunnel;
 use crate::util::{Res, atomic_write, err, io, now, now_ms, private_dir, random_hex};
 use crate::web_host;
@@ -32,6 +31,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+mod opencode_compat;
+use opencode_compat::Checked;
+pub use opencode_compat::{opencode_check, opencode_compat_child, opencode_status};
 
 /// Everything else in the user's environment is dropped: provider keys, OPENCODE_* overrides, proxies.
 pub const KEEP_ENV: &[&str] = &[
@@ -128,8 +131,17 @@ fn preflight_limit() -> Duration {
 }
 
 /// Output of a short command. Killing bubblewrap takes everything below it along.
-fn capture(mut command: Command) -> Result<Vec<u8>, &'static str> {
-    let end = Instant::now() + preflight_limit();
+fn capture(command: Command) -> Result<Vec<u8>, &'static str> {
+    capture_for(command, preflight_limit())
+}
+
+fn capture_for(command: Command, limit: Duration) -> Result<Vec<u8>, &'static str> {
+    let (success, bytes) = capture_status(command, limit)?;
+    if success { Ok(bytes) } else { Err("báo lỗi") }
+}
+
+fn capture_status(mut command: Command, limit: Duration) -> Result<(bool, Vec<u8>), &'static str> {
+    let end = Instant::now() + limit;
     let spawned = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = spawned.map_err(|_| "không chạy được")?;
     let stdout = child.stdout.take().expect("piped");
@@ -147,14 +159,64 @@ fn capture(mut command: Command) -> Result<Vec<u8>, &'static str> {
     };
     while answer.is_ok() && Instant::now() < end {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return answer,
-            Ok(Some(_)) | Err(_) => return Err("báo lỗi"),
+            Ok(Some(status)) => return answer.map(|b| (status.success(), b)),
+            Err(_) => return Err("không đọc được trạng thái"),
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
         }
     }
     let _ = child.kill();
     let _ = child.wait();
     answer.and(Err("không kết thúc trong thời hạn"))
+}
+
+fn parse_version(text: &str) -> Res<String> {
+    let version = text.trim().strip_prefix("opencode ").unwrap_or(text.trim()).trim_start_matches('v');
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    let numbers: Vec<_> = core.split('.').collect();
+    if version.len() <= 32 && numbers.len() == 3 && numbers[0] == "2" && numbers.iter().all(|n| n.parse::<u32>().is_ok()) {
+        return Ok(version.to_owned());
+    }
+    err(UNVERIFIED, "không xác định được phiên bản OpenCode, hoặc không phải 2.x")
+}
+
+fn offline_flags(c: &mut Command, config: String, network: bool) {
+    c.env("OPENCODE_CONFIG_CONTENT", config)
+        .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1")
+        .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("OPENCODE_DISABLE_FREE_MODELS", "1")
+        .env("OPENCODE_DISABLE_MODELS_FETCH", "1");
+    if !network {
+        c.env("OPENCODE_DISABLE_TELEMETRY", "1");
+    }
+}
+
+fn policies(profile: Profile, purpose: Purpose) -> Vec<Value> {
+    let mut rules = vec![];
+    if purpose != Purpose::Inspect {
+        for action in
+            ["provider.use", "integration.use", "integration.connect", "websearch.use", "mcp.use", "experimental.server.pair"]
+        {
+            rules.push(json!({"action": action, "resource": "*", "effect": "deny"}));
+        }
+    }
+    let mut allow = |action: &str, resource: &str| {
+        rules.push(json!({"action": action, "resource": resource, "effect": "allow"}));
+    };
+    match purpose {
+        Purpose::SignIn => allow("integration.connect", OPENAI),
+        Purpose::Session if profile == Profile::Chatgpt => {
+            allow("provider.use", OPENAI);
+            allow("integration.use", OPENAI);
+            allow("integration.use", "openai#*");
+        }
+        Purpose::Session if profile == Profile::Web => {
+            allow("provider.use", web_host::PROVIDER);
+            allow("integration.use", web_host::PROVIDER);
+        }
+        _ => {}
+    }
+    rules
 }
 
 struct Guard<'a> {
@@ -166,12 +228,19 @@ struct Guard<'a> {
     web: Vec<(WebMode, bool)>,
     /// Which of them a new session begins with.
     first: Option<WebMode>,
+    checked: Option<Checked>,
 }
 
 impl<'a> Guard<'a> {
     fn new(paths: &'a Paths, dir: &'a Path, profile: Profile) -> Res<Self> {
         match find_program(paths, "opencode") {
-            Some(opencode) => Ok(Self { paths, opencode, dir, profile, web: vec![], first: None }),
+            Some(binary) => {
+                let opencode = fs::canonicalize(binary).map_err(io("opencode"))?;
+                if opencode.starts_with(dir) && dir != paths.state {
+                    return err(UNVERIFIED, "không dùng opencode nằm trong thư mục dự án");
+                }
+                Ok(Self { paths, opencode, dir, profile, web: vec![], first: None, checked: None })
+            }
             None => err("BLOCKED", "không tìm thấy opencode"),
         }
     }
@@ -188,32 +257,7 @@ impl<'a> Guard<'a> {
     }
 
     fn config(&self, purpose: Purpose) -> String {
-        let mut policies = vec![];
-        if purpose != Purpose::Inspect {
-            for action in
-                ["provider.use", "integration.use", "integration.connect", "websearch.use", "mcp.use", "experimental.server.pair"]
-            {
-                policies.push(json!({"action": action, "resource": "*", "effect": "deny"}));
-            }
-        }
-        let mut allow = |action: &str, resource: &str| {
-            policies.push(json!({"action": action, "resource": resource, "effect": "allow"}));
-        };
-        match purpose {
-            Purpose::SignIn => allow("integration.connect", OPENAI),
-            // Connecting stays denied, so no API key can be added after the check.
-            Purpose::Session if self.profile == Profile::Chatgpt => {
-                allow("provider.use", OPENAI);
-                allow("integration.use", OPENAI);
-                allow("integration.use", "openai#*");
-            }
-            Purpose::Session if self.profile == Profile::Web => {
-                allow("provider.use", web_host::PROVIDER);
-                allow("integration.use", web_host::PROVIDER);
-            }
-            _ => {}
-        }
-        let mut config = json!({"policies": policies, "share": "disabled", "update": "disable"});
+        let mut config = json!({"policies": policies(self.profile, purpose), "share": "disabled", "update": "disable"});
         if self.profile == Profile::Web {
             config["providers"] = web_host::provider(&self.web);
             config["compaction"] = json!({"auto": false});
@@ -245,14 +289,7 @@ impl<'a> Guard<'a> {
         }
         // The plugin starts `ntl rpc` from inside this profile; it still has to find the user's own ntl state.
         c.envs(self.paths.inherited());
-        c.env("OPENCODE_CONFIG_CONTENT", self.config(purpose))
-            .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1")
-            .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-            .env("OPENCODE_DISABLE_FREE_MODELS", "1");
-        if !network {
-            c.env("OPENCODE_DISABLE_MODELS_FETCH", "1");
-        }
+        offline_flags(&mut c, self.config(purpose), network);
         c
     }
 
@@ -268,11 +305,7 @@ impl<'a> Guard<'a> {
         let mut c = self.command(&self.opencode, Purpose::Inspect, false);
         c.arg("--version");
         let text = capture(c).map(|b| String::from_utf8_lossy(&b).trim().to_string()).unwrap_or_default();
-        let version = text.split_whitespace().last().unwrap_or("").trim_start_matches('v');
-        if version.starts_with("2.") && version.len() <= 32 {
-            return Ok(version.to_string());
-        }
-        err(UNVERIFIED, "không xác định được phiên bản OpenCode, hoặc không phải 2.x")
+        parse_version(&text)
     }
 
     fn isolated(&self) -> Res<()> {
@@ -305,9 +338,19 @@ impl<'a> Guard<'a> {
     }
 
     /// Everything that has to hold before the user's own words reach OpenCode.
-    fn verify(&self, attempt: &mut Attempt) -> Res<()> {
+    fn verify(&mut self, attempt: &mut Attempt) -> Res<()> {
         self.isolated()?;
-        attempt.set("opencode_version", json!(self.version()?));
+        if self.profile == Profile::Web {
+            let checked = Checked::confirm(self.paths, &self.opencode, &self.home(), true)?;
+            self.opencode = checked.program().to_owned();
+            attempt.set("fallback", json!(checked.is_fallback()));
+            self.checked = Some(checked);
+        }
+        let version = match &self.checked {
+            Some(checked) => checked.version().clone(),
+            None => json!(self.version()?),
+        };
+        attempt.set("opencode_version", version);
         if self.profile != Profile::Free {
             self.no_foreign_config()?;
         }
@@ -421,8 +464,8 @@ impl Attempt {
 
 /// `--server` would attach to someone else's OpenCode, with its own providers. Other subcommands manage shared services.
 fn check_args(dir: &Path, args: &[String]) -> Res<()> {
-    if let Some(bad) = args.iter().find(|a| *a == "--server" || a.starts_with("--server=")) {
-        return err(UNVERIFIED, format!("{bad} nối tới OpenCode khác, nằm ngoài phạm vi ntl kiểm soát"));
+    if let Some(bad) = args.iter().find(|a| *a == "--" || *a == "--server" || a.starts_with("--server=")) {
+        return err(UNVERIFIED, format!("không chuyển {bad} vì có thể vô hiệu hóa --standalone hoặc nối tới OpenCode khác"));
     }
     let Some(first) = args.first().filter(|a| !a.starts_with('-')) else { return Ok(()) };
     if first == "auth" {
@@ -460,6 +503,7 @@ fn web_ready(
     paths: &Paths,
     dir: &Path,
     trial: Option<WebMode>,
+    go: bool,
     agree: impl FnOnce(&str) -> Res<bool>,
 ) -> Res<Vec<(WebMode, bool)>> {
     let mut project = Project::find(paths, dir)?;
@@ -472,7 +516,7 @@ fn web_ready(
     let modes: Vec<(WebMode, bool)> = WebMode::ALL
         .into_iter()
         .map(|mode| (mode, relay::missing(paths, mode).is_none()))
-        .filter(|(mode, verified)| *verified || trial == Some(*mode))
+        .filter(|(mode, verified)| go || *verified || trial == Some(*mode))
         .collect();
     if modes.is_empty() {
         return err(
@@ -505,8 +549,11 @@ fn web_ready(
 /// The sessions OpenCode itself still has for this project, with their titles. Asked without a network. OpenCode counts
 /// every clone of a repository as one project, so the directory decides.
 pub fn sessions(paths: &Paths, project: &Project) -> Res<BTreeMap<String, String>> {
-    let guard = Guard::new(paths, &project.root, Profile::Web)?;
+    let mut guard = Guard::new(paths, &project.root, Profile::Web)?;
+    let checked = Checked::confirm(paths, &guard.opencode, &guard.home(), true)?;
+    guard.opencode = checked.program().to_owned();
     guard.prepare()?;
+    let _lease = checked.about_to_launch(paths, &guard.home())?;
     guard.no_foreign_config()?;
     let listed = guard.ask(Purpose::Session, &["session", "list", "--format", "json", "--max-count", "1000", "--standalone"])?;
     let Ok(listed) = serde_json::from_slice::<Vec<Value>>(&listed) else {
@@ -540,37 +587,31 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         }
         let mut guard = Guard::new(paths, dir, profile)?;
         if let Access::Web { trial, go, .. } = &access {
-            guard.web = web_ready(paths, dir, *trial, agree)?;
+            guard.web = web_ready(paths, dir, *trial, go.is_some(), agree)?;
             let only = guard.web.first().filter(|_| guard.web.len() == 1).map(|(mode, _)| *mode);
             guard.first = go.as_ref().map(|g| g.mode).or(only);
-            for mode in WebMode::ALL.into_iter().filter(|_| go.is_some()) {
-                if let Some(why) = relay::missing(paths, mode).filter(|_| *trial != Some(mode)) {
-                    let name = mode.name();
-                    eprintln!(
-                        "/models chưa có {name}: {why}. Muốn có: ntl go {name} --trial, gửi một câu, rồi ntl modes --trial {name} --saw {name}"
-                    );
-                }
-            }
         }
         guard.prepare()?;
         guard.verify(&mut attempt)?;
-        if let Access::Web { browser, go, .. } = &access {
-            // Without a tunnel of ntl's own, the user may run tunnel-client by hand.
-            if tunnel::configured(paths) {
-                tunnel::start(paths, false)?;
+        let lease = if let Access::Web { browser, go, .. } = &access {
+            let lease = browser::Lease::acquire(paths)?;
+            if go.is_none() {
+                if tunnel::configured(paths) {
+                    lease.session().start_tunnel(paths)?;
+                }
+                if *browser {
+                    browser::open(paths, false)?;
+                }
             }
-            match go {
-                _ if !browser => {}
-                // Before the first pairing the user may still have to sign in there.
-                None => browser::open(paths, false).map(|_| ())?,
-                // `Recovery` opens the chat of a new session once it has a request, and a lost one when it is missed.
-                Some(_) => {}
-            }
-        }
-        Ok(guard)
+            Some(lease)
+        } else {
+            None
+        };
+        Ok((guard, lease))
     })();
     let windows = matches!(access, Access::Web { browser: true, .. });
-    let started = ready.and_then(|guard| {
+    let started = ready.and_then(|(guard, lease)| {
+        let binary_lease = guard.checked.as_ref().map(|checked| checked.about_to_launch(paths, &guard.home())).transpose()?;
         if chatgpt {
             eprintln!(
                 "Lưu ý [AUTH_PLAN_UNSUPPORTED với Free]: OpenCode ghi luồng này cần Plus/Pro, người dùng Free báo lỗi 400.\n\
@@ -584,7 +625,7 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
                 c.env(web_host::WINDOWS, "1");
             }
             let confirmed: Vec<&str> = guard.web.iter().filter(|(_, sure)| *sure).map(|(mode, _)| mode.name()).collect();
-            c.env(web_host::CONFIRMED, confirmed.join(","));
+            c.env("NTL_CONFIRMED", confirmed.join(","));
             if let Access::Web { go: Some(Go { mode, session: Some(session), .. }), .. } = &access {
                 c.env(web_host::BEGIN, format!("{session}:{}", mode.name()));
             }
@@ -593,10 +634,14 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         } else {
             guard.command(&guard.opencode, Purpose::Session, chatgpt)
         };
-        command.args(args).arg("--standalone").spawn().map_err(io("opencode"))
+        let child = command.args(args).arg("--standalone").spawn().map_err(io("opencode"))?;
+        if let Some(lease) = &lease {
+            let _ = lease.bind(child.id());
+        }
+        Ok((child, lease, binary_lease))
     });
-    let mut child = match started {
-        Ok(child) => child,
+    let (mut child, lease, _binary_lease) = match started {
+        Ok(handles) => handles,
         Err(e) => {
             attempt.set("reason", json!({"code": e.code, "message": crate::policy::redact(&e.message)}));
             attempt.stage("rejected")?;
@@ -607,15 +652,24 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
     let _ = attempt.launched(profile);
     // Outside the namespace, so this is the one process of the session that can look after the tunnel.
     // Never joined: bringing a tunnel back can take a while, and leaving OpenCode must not wait for that.
-    if let (Access::Web { browser, go, .. }, Ok(own), Ok(project)) = (access, Paths::load(), Project::find(paths, dir)) {
-        let mut recovery = browser.then(|| Recovery::new(project.workspace_id, go.and_then(|g| g.link)));
+    if let (Access::Web { browser, go, .. }, Some(lease), Ok(own), Ok(project)) =
+        (access, lease.as_ref(), Paths::load(), Project::find(paths, dir))
+    {
+        let ticket = lease.session();
+        let workspace = project.workspace_id;
+        let mut tunnel_used = go.is_none() && tunnel::configured(&own);
+        let mut recovery = browser.then(|| Recovery::new(workspace.clone(), go.and_then(|g| g.link)));
         std::thread::spawn(move || {
             let mut checked = Instant::now();
             let (mut wall, mut ran) = (now(), Instant::now());
-            loop {
+            while ticket.active(&own) {
+                if !tunnel_used && tunnel::configured(&own) && !relay::waiting(&own, &workspace).is_empty() {
+                    tunnel_used = ticket.start_tunnel(&own).is_ok();
+                    checked = Instant::now();
+                }
                 // `Instant` stands still while the machine sleeps.
-                if now().saturating_sub(wall) > ran.elapsed().as_secs() + SLEPT_S {
-                    let _ = tunnel::woke(&own);
+                if tunnel_used && now().saturating_sub(wall) > ran.elapsed().as_secs() + SLEPT_S {
+                    let _ = ticket.woke_tunnel(&own);
                     checked = Instant::now();
                 }
                 (wall, ran) = (now(), Instant::now());
@@ -623,9 +677,8 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
                     recovery.tick(&own);
                 }
                 std::thread::sleep(CARD_CHECK);
-                // OpenCode owns the terminal. A failure shows in `ntl tunnel status`, and the next round tries again.
-                if checked.elapsed() >= TUNNEL_CHECK {
-                    let _ = tunnel::revive(&own);
+                if tunnel_used && checked.elapsed() >= TUNNEL_CHECK {
+                    let _ = ticket.revive_tunnel(&own);
                     checked = Instant::now();
                 }
             }
@@ -633,12 +686,7 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
     }
     let status = child.wait().map_err(io("opencode"))?;
     let code = status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1);
-    if profile == Profile::Web
-        && settings::load(paths).close_windows
-        && let Ok(project) = Project::find(paths, dir)
-    {
-        crate::resume::close_windows(paths, &project.workspace_id);
-    }
+    drop(lease);
     attempt.set("exit_code", json!(code));
     let _ = attempt.stage("exited");
     Ok(code as u8)

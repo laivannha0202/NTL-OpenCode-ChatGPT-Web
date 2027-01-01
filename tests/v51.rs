@@ -46,7 +46,7 @@ impl Relay {
         let state: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
         let epoch = fs::read_to_string(env.dir.join("state/ntl/account-epoch")).unwrap_or_default();
         relay.write(&json!({"schema_version": 1, "link_id": relay.id, "workspace_id": state["workspace_id"], "session": session,
-            "mode": mode, "created_at": now(), "account_epoch": epoch, "code_sha256": sha(b"code"), "card": null, "turn": relay.turn("turn")}));
+            "mode": mode, "created_at": now(), "code_at": now(), "account_epoch": epoch, "code_sha256": sha(b"code"), "card": null, "turn": relay.turn("turn")}));
         relay
     }
 
@@ -101,10 +101,13 @@ fn mode(env: &Env, index: usize) -> Value {
 fn round(env: &Env, id: char, mode: &str, meta: Value) {
     let relay = Relay::new(env, id, &format!("ses_{id}"), mode);
     let mut mcp = Mcp::with(env, WEB, "it");
-    let card = relay.open(&mut mcp, meta.clone()).unwrap();
-    // The first request waits until ChatGPT has finished writing about the card.
     let clock = env.dir.join("clock");
     let ahead = fs::read_to_string(&clock).map_or(0, |s| s.trim().parse::<i64>().unwrap());
+    let mut link = relay.read();
+    link["code_at"] = json!(now().saturating_add_signed(ahead));
+    relay.write(&link);
+    let card = relay.open(&mut mcp, meta.clone()).unwrap();
+    // The first request waits until ChatGPT has finished writing about the card.
     fs::write(clock, (ahead + 26).to_string()).unwrap();
     next(&mut mcp, &card);
     relay.reply(&mut mcp, "turn", "x", meta).unwrap();
@@ -143,15 +146,15 @@ fn another_account_starts_from_nothing_however_ntl_learns_of_it() {
     confirm("auto");
     assert_eq!(mode(&env, 0)["in_models"], true);
     // The site names another user, though nobody told ntl.
-    round(&env, 'b', "think", who("hai"));
+    round(&env, 'b', "auto", who("hai"));
     assert_eq!(mode(&env, 0)["in_models"], false);
-    confirm("think");
-    assert_eq!(mode(&env, 1)["in_models"], true);
+    confirm("auto");
+    assert_eq!(mode(&env, 0)["in_models"], true);
     let kept = fs::read_to_string(env.dir.join("state/ntl/web-proof.json")).unwrap();
     assert!(!kept.contains("hai"), "ids are kept as hashes only: {kept}");
     // Deleting the browser's sign-in ends it as well.
     assert_eq!(env.ntl(&["browser", "forget", "--yes"]).json["removed"], false);
-    assert_eq!(mode(&env, 1)["in_models"], false);
+    assert_eq!(mode(&env, 0)["in_models"], false);
 }
 
 #[test]
@@ -179,14 +182,15 @@ fn what_the_chat_did_with_a_request_is_never_guessed() {
     // Refused: nothing was posted. A card loaded again offers the button, and only a click hands the request on.
     assert!(report(&mut mcp, &card, "id-turn", "refused"));
     let again = next(&mut mcp, &card);
-    assert_eq!((&again["text"], &again["click"]), (&json!("xin chào"), &json!(true)));
+    assert_eq!((&again["text"], &again["click"]), (&Value::Null, &json!(true)));
     assert!(report(&mut mcp, &card, "id-turn", "clicked"));
     assert!(!report(&mut mcp, &card, "id-turn", "clicked"), "a second button for the same turn posts nothing");
-    assert!(report(&mut mcp, &card, "id-turn", "unknown"));
+    assert!(!report(&mut mcp, &card, "id-turn", "unknown"));
+    assert!(report(&mut mcp, &card, "id-turn/2", "unknown"));
     assert_eq!((relay.state(), relay.read()["turn"]["text"].clone()), (json!("DELIVERY_UNKNOWN"), Value::Null));
     assert_eq!(next(&mut mcp, &card), json!({"turn_id": null, "busy": true}));
     // Taking a message is not yet working on it.
-    assert!(report(&mut mcp, &card, "id-turn", "accepted"));
+    assert!(report(&mut mcp, &card, "id-turn/2", "accepted"));
     assert_eq!(relay.state(), "SENT");
     mcp.call("project_summary", json!({"task_token": common::token(&relay.pack)})).unwrap();
     assert_eq!(relay.state(), "STARTED");

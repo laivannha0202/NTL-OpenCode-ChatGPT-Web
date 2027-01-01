@@ -29,8 +29,6 @@ use std::time::{Duration, Instant};
 pub const PROVIDER: &str = "ntl-web";
 /// Set when the `ntl` outside the namespace may open chat windows, so OpenCode can say that one is coming.
 pub const WINDOWS: &str = "NTL_WINDOWS";
-/// The modes this OpenCode was opened with because the user had confirmed them. That word can run out while it is open.
-pub const CONFIRMED: &str = "NTL_CONFIRMED";
 /// For the plugin: `<session>:<mode>` that `ntl go` was asked for. OpenCode itself opens a session in its last mode.
 pub const BEGIN: &str = "NTL_BEGIN";
 const MAX_HEAD: usize = 32 * 1024;
@@ -65,10 +63,11 @@ struct Host {
 pub fn provider(modes: &[(WebMode, bool)]) -> Value {
     let models: serde_json::Map<String, Value> = modes
         .iter()
-        .map(|(mode, verified)| {
-            let name = if *mode == WebMode::Auto { "GPT Web Free Auto" } else { "GPT Web Free Think" };
-            // ntl cannot see the site's mode, so the best this name can say is who vouched for it.
-            let name = format!("{name} [{}]", if *verified { "MODE_USER_CONFIRMED" } else { "THỬ, MODE_UNVERIFIED" });
+        .map(|(mode, _)| {
+            let name = match mode {
+                WebMode::Auto => "GPT Web Free Auto [AUTO_DEFAULT_REQUESTED]",
+                WebMode::Think => "GPT Web Free Think [WAITING_FOR_THINK]",
+            };
             // Only the newest message is sent; ChatGPT keeps the chat. A large limit stops OpenCode from compacting.
             // Without `variants` OpenCode offers low, medium and high, which would look like a switch for Think.
             (mode.name().into(), json!({"name": name, "variants": [], "capabilities": {"tools": true, "input": ["text", "image", "pdf"], "output": ["text"]}, "limit": {"context": 1_000_000, "output": 64_000}}))
@@ -143,7 +142,33 @@ struct Request {
     model: String,
     /// The same for every try OpenCode makes at one request, and another one when the user sends again.
     trace: String,
+    message_id: Option<String>,
     body: Value,
+}
+
+struct RequestKey {
+    id: String,
+    payload: String,
+    legacy: String,
+}
+
+impl Request {
+    fn key(&self, messages: &[Value]) -> RequestKey {
+        // Include only user input, not partial/generated assistant replies that may differ after a reconnect.
+        let said: Vec<&Value> = messages.iter().filter(|m| m["role"] == "user").collect();
+        let payload = sha256(serde_json::to_vec(&said).expect("serializable").as_slice());
+        let identity = if let Some(id) = &self.message_id {
+            ("message", id.as_str())
+        } else if !self.trace.is_empty() {
+            ("trace", self.trace.as_str())
+        } else {
+            // Compatibility fallback when the client doesn't expose a message ID or a request trace.
+            ("history", payload.as_str())
+        };
+        let id = sha256(serde_json::to_vec(&identity).expect("serializable").as_slice());
+        let legacy = sha256(json!([self.model, self.trace, said]).to_string().as_bytes());
+        RequestKey { id, payload, legacy }
+    }
 }
 
 struct Refusal {
@@ -274,7 +299,19 @@ impl Host {
         }
         let session = header("x-opencode-session").unwrap_or("").to_string();
         let trace = header("traceparent").and_then(|t| t.split('-').nth(1)).unwrap_or("").to_string();
-        Ok(Request { session, model: body["model"].as_str().unwrap_or("").into(), trace, body })
+        let message_id = if let Some(id) = header("x-ntl-client-message-id") {
+            if id.len() > 96
+                || !id
+                    .strip_prefix("msg_")
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            {
+                return Err(refuse("400 Bad Request", "ID tin nhắn của OpenCode không hợp lệ"));
+            }
+            Some(id.to_string())
+        } else {
+            None
+        };
+        Ok(Request { session, model: body["model"].as_str().unwrap_or("").into(), trace, message_id, body })
     }
 
     fn serve(&self, mut stream: TcpStream) {
@@ -310,54 +347,86 @@ impl Host {
         let Some(last) = messages.last().filter(|m| m["role"] == "user") else {
             return Err(refuse("400 Bad Request", "không có yêu cầu mới của người dùng"));
         };
-        let (text, files) = parts_of(&last["content"])?;
-        if is_summary(&text) {
-            return Err(refuse("400 Bad Request", "ntl không tóm tắt phiên: đoạn chat ChatGPT giữ toàn bộ nội dung trước đó"));
-        }
-        check_attachments(&text)?;
         let project = Project::find(&self.paths, &self.root)?;
-        let link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
-        if self.batch && !link.card_alive() && !(mode == WebMode::Auto && relay::can_carry(&self.paths, &link.link_id)) {
-            return Err(refuse(
-                "400 Bad Request",
-                "phiên này chưa có thẻ NTL đang mở. Mở nó trong TUI trước: ntl open --web, rồi dùng run với --session của phiên đó",
-            ));
+        if !project.share_acknowledged {
+            return err("NOT_TRUSTED", "dự án chưa được phép chia sẻ").map_err(Refusal::from);
         }
-        // What the user said and attached so far, in order. Not what was answered: a try that broke off leaves half an
-        // answer behind, and the next try has to be known as the same request.
-        let said: Vec<&Value> = messages.iter().filter(|m| m["role"] == "user").collect();
-        let key = sha256(json!([request.model, request.trace, said]).to_string().as_bytes());
-        let mut hold = relay::hold(&self.paths, &link.link_id)?;
-        let turn = match relay::existing(&link, &key) {
-            Some(turn) => turn,
-            None => {
-                let end = Instant::now() + HOLD_WAIT;
-                while hold.is_none() && Instant::now() < end {
-                    std::thread::sleep(TICK);
-                    hold = relay::hold(&self.paths, &link.link_id)?;
-                }
-                // Two terminals in one session: the other one is at it, and nothing of its may be touched.
-                if hold.is_none() {
-                    return Err(refuse(
-                        "400 Bad Request",
-                        "phiên này còn một lượt đang chờ ChatGPT, có thể ở terminal khác. Hủy lượt đó trước. Yêu cầu này chưa được gửi, khay tệp còn nguyên",
-                    ));
-                }
-                // As it is now that nobody else can change it.
-                let link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
-                // The other one may have been an earlier try at this very request.
-                if let Some(turn) = relay::existing(&link, &key) {
-                    turn
-                } else {
-                    still_confirmed(&self.paths, mode)?;
-                    if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
-                        // Its OpenCode died without saying so.
-                        self.stop(&link, old, project.clone());
-                    }
-                    self.start(&link, &key, project.clone(), &text, files)?
-                }
+        let key = request.key(messages);
+        let mut link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
+        let end = Instant::now() + HOLD_WAIT;
+        let session_lock = loop {
+            if let Some(lock) = relay::request_lock(&self.paths, &link)? {
+                break lock;
             }
+            if Instant::now() >= end {
+                return Err(refuse("400 Bad Request", "phiên này đang lưu một yêu cầu khác. Khay tệp còn nguyên."));
+            }
+            std::thread::sleep(TICK);
         };
+        let known = relay::existing(&self.paths, &link, &key.id, &key.payload, &key.legacy)?;
+        if let Some(turn) = &known
+            && let Some(answer) = &turn.answer
+        {
+            drop(session_lock);
+            let mut reply = Reply::start(stream, &request.model);
+            reply.text(answer);
+            if reply.intact {
+                let _ = relay::shown(&self.paths, &link.link_id, &turn.id);
+            }
+            reply.finish();
+            return Ok(());
+        }
+        let hold = loop {
+            if let Some(hold) = relay::hold(&self.paths, &link.link_id)? {
+                break hold;
+            }
+            if Instant::now() >= end {
+                return Err(refuse(
+                    "400 Bad Request",
+                    "phiên này còn một lượt đang chờ ChatGPT, có thể ở terminal khác. Không gửi lại, khay tệp còn nguyên.",
+                ));
+            }
+            std::thread::sleep(TICK);
+        };
+        link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
+        let turn = if let Some(turn) = relay::existing(&self.paths, &link, &key.id, &key.payload, &key.legacy)? {
+            turn
+        } else {
+            if self.batch && !link.card_alive() && !relay::can_carry(&self.paths, &link.link_id) {
+                return Err(refuse(
+                    "400 Bad Request",
+                    "phiên này chưa có thẻ NTL đang mở. Mở nó trong TUI trước: ntl open --web, rồi dùng run với --session của phiên đó",
+                ));
+            }
+            crate::modes::check(&self.paths, mode)?;
+            if std::env::var("NTL_CONFIRMED").is_ok_and(|list| list.split(',').any(|m| m == mode.name()))
+                && let Some(reason) = relay::missing(&self.paths, mode)
+            {
+                return err("MODE_UNVERIFIED", format!("{reason}. CHƯA được gửi. Chọn lại trong /models."))
+                    .map_err(Refusal::from);
+            }
+            let (text, files) = parts_of(&last["content"])?;
+            if is_summary(&text) {
+                return Err(refuse(
+                    "400 Bad Request",
+                    "ntl không tóm tắt phiên: đoạn chat ChatGPT giữ toàn bộ nội dung trước đó",
+                ));
+            }
+            check_attachments(&text)?;
+            if let Some(old) = link.turn.as_ref().filter(|_| relay::busy(&link)) {
+                // Its OpenCode died without saying so.
+                leave_turn(&self.paths, &link, old, project.clone());
+            }
+            let started = self.start(&link, &key, project.clone(), &text, files)?;
+            // Queueing invalidates the previous pairing. Never wait on the old invitation.
+            link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
+            started
+        };
+        drop(session_lock);
+        if matches!(turn.state, TurnState::Cancelled | TurnState::Expired | TurnState::ReplyMissing) && !turn.left_there() {
+            return err("STALE", "lượt này đã kết thúc mà không có câu trả lời để phát lại. Không gửi lại.")
+                .map_err(Refusal::from);
+        }
         self.waiting.lock().expect("no panic while held").push((link.clone(), turn.clone(), project.clone()));
         let done = if turn.left_there() {
             self.wait_late(stream, request, &link, &turn)
@@ -412,11 +481,11 @@ impl Host {
         turn: &Turn,
         project: Project,
     ) -> Result<(), Refusal> {
-        // A session without a chat of its own: the card of another chat may post the request into a new one. However lately
-        // such a card was heard, it went with the browser.
+        // Any carrier receives only a pairing line, not the pending user message.
         let closed = windows() && !browser::is_running(&self.paths);
-        let mut carrying = !link.has_card() && !closed && relay::carry(&self.paths, &link.link_id)?;
+        let mut carrying = link.offered() || !link.has_card() && !closed && relay::carry(&self.paths, &link.link_id)?;
         let mut coded = false;
+        let mut warned_pair = false;
         let mut reopening = !link.has_card()
             && !carrying
             && link.mode == WebMode::Auto
@@ -434,15 +503,18 @@ impl Host {
         work.skill = None;
         let mut lost = Lost { asked: now(), told: link.has_card() && !link.card_alive(), ..Lost::default() };
         let mut reply = Reply::start(stream, &request.model);
+        if link.mode == WebMode::Think {
+            reply.note(
+                "WAITING_FOR_THINK: cầu nối hiện không xác minh được Think cho đúng tin. Ghép thẻ không bật Think. \
+                Yêu cầu và tệp vẫn nằm trên máy; không tự gửi bằng Auto. Bạn có thể hủy rồi chủ động chọn Auto trong /models.",
+            );
+        } else {
+            reply.note("AUTO_DEFAULT_REQUESTED: dùng chế độ mặc định của web; chế độ thực UNKNOWN.");
+        }
         if carrying {
-            reply.note(
-                "ĐANG MỞ ĐOẠN CHAT MỚI: một thẻ NTL đang mở gửi yêu cầu này vào một đoạn chat riêng, chế độ mặc định của tài khoản. \
-                 Bạn không cần làm gì.",
-            );
+            reply.note("ĐANG GHÉP: thẻ điều phối chỉ gửi mã ghép vào đoạn chat riêng. Yêu cầu vẫn nằm trên máy.");
         } else if reopening {
-            reply.note(
-                "ĐANG MỞ LẠI cửa sổ ChatGPT của NTL để có thẻ gửi yêu cầu này vào một đoạn chat mới. Bạn không cần làm gì.",
-            );
+            reply.note("ĐANG MỞ LẠI cửa sổ ChatGPT của NTL để tìm thẻ có thể ghép một đoạn chat riêng.");
         } else if let Some(code) = code {
             let others = relay::paired(&self.paths, &link.workspace_id, link.mode).len();
             reply.note(&starter(&link, &code, others, windows()));
@@ -556,8 +628,11 @@ impl Host {
                          đã có ở đó thì cứ chờ. Nếu không, bấm Esc rồi gõ lại."
                     });
                 }
-                Some((TurnState::Queued, _)) => {
+                Some((TurnState::Queued | TurnState::WaitingForThink, _)) => {
                     let mut nobody = std::mem::replace(&mut carrying, link.offered()) && !carrying && !link.has_card();
+                    if link.pairing_uncertain() && !std::mem::replace(&mut warned_pair, true) {
+                        reply.note("DELIVERY_UNKNOWN: chưa rõ tin ghép có tới không. Không gửi lại; yêu cầu vẫn ở máy.");
+                    }
                     if reopening {
                         carrying = relay::carry_since(&self.paths, &link.link_id, lost.asked + 1)?;
                         reopening = !carrying && now() < lost.asked + REOPEN_S;
@@ -571,7 +646,7 @@ impl Host {
                     if nobody && !std::mem::replace(&mut coded, true) {
                         let code = relay::new_code(&self.paths, &link.link_id, windows())?;
                         reply.note(
-                            "Không thẻ nào gửi được yêu cầu vào đoạn chat mới. Chưa có gì được gửi, bạn không phải gõ lại.",
+                            "Chưa xác nhận ghép tự động. Chưa có gì được gửi ngoài mã ghép; bạn không phải gõ lại yêu cầu.",
                         );
                         reply.note(&starter(&link, &code, 0, windows()));
                     }
@@ -629,6 +704,9 @@ impl Host {
                         {
                             store.end_web_turn(&turn.task_id)?;
                             reply.note(MISSING);
+                            if let Some(note) = relay::attachment_diagnostic(&store, turn) {
+                                reply.note(note);
+                            }
                             reply.note(&result);
                             break;
                         }
@@ -674,7 +752,7 @@ impl Host {
     }
 
     /// Gives the request to the session's task and puts the message for ChatGPT in the relay.
-    fn start(&self, link: &Link, key: &str, project: Project, text: &str, files: Vec<attach::Input>) -> Res<Turn> {
+    fn start(&self, link: &Link, key: &RequestKey, project: Project, text: &str, files: Vec<attach::Input>) -> Res<Turn> {
         // First, because a file that cannot go must not leave half a task behind.
         let mut media = attach::prepare(files)?;
         let mut store = Store { paths: &self.paths, project };
@@ -729,7 +807,7 @@ impl Host {
     fn make(
         &self,
         link: &Link,
-        key: &str,
+        key: &RequestKey,
         store: &mut Store,
         text: &str,
         media: &[attach::Media],
@@ -774,7 +852,7 @@ impl Host {
         // ChatGPT's own words of the last request it finished here. One that was called off has none to offer.
         let before = link.last_answer().filter(|a| a.task_id == task_id).map(|a| a.text.as_str());
         let packet = format!("{packet}{}{}", context::answered(before, whole), context::attachments(&sent));
-        let new = relay::NewTurn { id: turn_id.into(), key, task_id, files: sent, whole };
+        let new = relay::NewTurn { id: turn_id.into(), key: &key.id, message_sha256: &key.payload, task_id, files: sent };
         relay::queue(&self.paths, &link.link_id, new, |token| context::web_message(&packet, token))
     }
 
@@ -795,25 +873,8 @@ fn windows() -> bool {
     std::env::var_os(WINDOWS).is_some()
 }
 
-/// OpenCode cannot drop a model from its list while it runs, so a confirmation that ran out is noticed here.
-fn still_confirmed(paths: &Paths, mode: WebMode) -> Res<()> {
-    let name = mode.name();
-    let opened_as = std::env::var(CONFIRMED).is_ok_and(|all| all.split(',').any(|m| m == name));
-    match relay::missing(paths, mode).filter(|_| opened_as) {
-        None => Ok(()),
-        Some(why) => err(
-            "MODE_UNVERIFIED",
-            format!(
-                "{name}: {why}. Yêu cầu này CHƯA được gửi, khay tệp còn nguyên. Chế độ kia trong /models không bị ảnh hưởng. Muốn dùng lại {name}: \
-                 thoát, chạy ntl go {name} --trial, gửi một câu, rồi ntl modes --trial {name} --saw {name}"
-            ),
-        ),
-    }
-}
-
 /// `others` are paired sessions of the same project and mode. Going on there is another command, never done silently.
 fn starter(link: &Link, code: &str, others: usize, opens: bool) -> String {
-    let mode = if link.mode == WebMode::Think { "bật Think" } else { "để chế độ mặc định, không bật Think" };
     let intro = match (link.has_card(), others) {
         (true, _) => "CẦN GHÉP LẠI: không nối lại được đoạn chat cũ. Mở lại nó thì vẫn chạy tiếp. Nếu nó không còn, ".into(),
         (_, 0) => "Phiên này chưa ghép với đoạn chat nào. ".into(),
@@ -823,24 +884,14 @@ fn starter(link: &Link, code: &str, others: usize, opens: bool) -> String {
             link.mode.name()
         ),
     };
-    if opens {
-        // After a click on Think the button keeps the keyboard, and Enter would turn it off again.
-        let act = if link.mode == WebMode::Think {
-            "bấm Think cho nó sáng lên, rồi bấm nút mũi tên để gửi"
-        } else {
-            "bấm Enter ở đó"
-        };
-        return format!(
-            "{intro}ntl đang mở một cửa sổ ChatGPT mới với dòng ghép đã điền sẵn. Việc của bạn, một lần: {act}.\n\n\
-             Ô nhập phải có đúng dòng dưới đây. ChatGPT hiện bản nháp cũ hoặc để trống thì xóa nó đi, {mode}, dán rồi gửi:\n\n\
-             `@ntl Gọi open_relay với code {code}`\n\n\
-             Mã dùng một lần, trong 25 phút. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
-        );
-    }
+    let where_to = if opens {
+        "ntl đang mở ChatGPT. Trong một đoạn chat mới với ô soạn trống, tự nhập dòng ghép sau rồi gửi một lần"
+    } else {
+        "Trong cửa sổ ChatGPT của NTL, mở đoạn chat mới với ô soạn trống, tự nhập dòng ghép sau rồi gửi một lần"
+    };
     format!(
-        "{intro}Trong cửa sổ ChatGPT của NTL, mở đoạn chat mới, {mode}, rồi gửi một lần:\n\n\
-         `@ntl Gọi open_relay với code {code}`\n\n\
-         Mã dùng một lần, trong 25 phút. Yêu cầu của bạn đang chờ và sẽ tự gửi khi thẻ NTL hiện ra."
+        "{intro}{where_to}:\n\n`{}`\n\nMã dùng một lần trong 3 phút. Đây chỉ là tin ghép; không nhập lại yêu cầu hoặc bật Think cho tin ghép.",
+        relay::pairing_line(code)
     )
 }
 

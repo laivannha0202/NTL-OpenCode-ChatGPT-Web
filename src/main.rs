@@ -56,6 +56,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Kiểm tương thích OpenCode trong hồ sơ tạm, không gửi lên web
+    OpencodeCheck,
+    #[command(hide = true)]
+    OpencodeCompatChild {
+        #[arg(last = true)]
+        binary: PathBuf,
+    },
+    #[command(hide = true)]
+    ResourceWorker,
     /// Kiểm tra môi trường. Mã 0 khi không có FAIL
     Doctor {
         /// Không dùng mạng (mặc định)
@@ -71,6 +80,8 @@ enum Cmd {
         #[arg(long, value_name = "RUN.EVIDENCE", num_args = 0..=1, default_missing_value = "", requires = "live", conflicts_with = "run")]
         attest_free: Option<String>,
     },
+    /// Thu hồi quyền chia sẻ dự án, hủy các lượt Web và giữ nguyên bản vá
+    Revoke,
     /// Tin cậy dự án này và khai báo test được phép chạy
     Init {
         /// id=lệnh, không qua shell. Dùng mảng JSON nếu tham số có dấu cách. Lặp được
@@ -244,6 +255,9 @@ enum Cmd {
     },
     /// Tiếp tục phiên đã ghép với ChatGPT của repo này, gõ được ngay. Không ghi chế độ thì dùng lại chế độ lần trước
     Go {
+        /// Cho lối mở XFCE: chỉ chọn từ các dự án đã cho phép chia sẻ
+        #[arg(long)]
+        desktop: bool,
         /// auto hoặc think. Đây là đoạn chat sẽ nhận yêu cầu, ntl không đổi được chế độ trên web
         mode: Option<WebMode>,
         /// Phiên sạch và đoạn chat mới, không nối gì với phiên cũ
@@ -723,6 +737,9 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
     };
     let store = || Ok(Store { paths, project: Project::find(paths, &dir)? });
     match cli.command {
+        Cmd::OpencodeCheck => guard::opencode_check(paths),
+        Cmd::OpencodeCompatChild { binary } => guard::opencode_compat_child(&binary),
+        Cmd::ResourceWorker => browser::resource_worker(paths),
         Cmd::Doctor { live, run, attest_free, .. } => {
             let project = Project::find(paths, &dir);
             let run = match (attest_free, &project) {
@@ -730,9 +747,13 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
                 (Some(proof), Ok(p)) => Some(evidence::attest(paths, &p.workspace_id, &proof)?),
                 (Some(_), Err(e)) => return Err(e.clone()),
             };
-            capability::doctor(paths, project, live, run.as_deref())
+            let mut report = capability::doctor(paths, project, live, run.as_deref())?;
+            report["opencode"] = guard::opencode_status(paths);
+            report["update"] = update::status(paths).unwrap_or_else(|e| json!({"error":e.code}));
+            Ok(report)
         }
         cmd @ Cmd::Init { .. } => init(paths, &dir, cmd),
+        Cmd::Revoke => Project::find(paths, &dir)?.revoke(paths),
         Cmd::Pack { request, files, mode, channel, yes, dry_run, copy } => {
             let request = request_text(request)?;
             if dry_run {
@@ -804,7 +825,10 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Cancel { task } => store()?.cancel(task.as_deref(), None),
         Cmd::Take { task, sha, prefer, yes, dry_run } => {
             let store = store()?;
-            let plan = store.take(task.as_deref(), None, None, prefer, true)?;
+            let plan = match store.take(task.as_deref(), None, None, prefer, true) {
+                Err(e) if !dry_run && e.code == "RECOVERY" => return store.take(task.as_deref(), None, None, prefer, false),
+                result => result?,
+            };
             if dry_run || plan["taken"] == true {
                 return Ok(plan);
             }
@@ -819,6 +843,8 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
         Cmd::Report { task } => report(&store()?, task.as_deref(), None),
         // OpenCode owned the terminal; its exit code is the whole answer.
         Cmd::Open { web, trial, yes, no_browser, chatgpt, credits_off, args } => {
+            update::trigger_on_launch(paths);
+            let _lease = update::session_lease(paths)?;
             let access = match (web, chatgpt) {
                 (true, _) => Access::Web { trial, browser: !no_browser, go: None },
                 (_, true) => Access::Plan { credits_off },
@@ -827,7 +853,14 @@ fn run(paths: &Paths, cli: Cli) -> Res<Value> {
             let agree = |what: &str| Ok(yes || (std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?));
             std::process::exit(guard::open(paths, &dir, access, &args, agree)?.into())
         }
-        Cmd::Go { mode, new, pick, session, trial, save_chat, no_browser, dry_run } => {
+        Cmd::Go { mode, desktop, new, pick, session, trial, save_chat, no_browser, dry_run } => {
+            let dir = if desktop { resume::desktop_project(paths)? } else { dir };
+            let _lease = if dry_run || save_chat {
+                None
+            } else {
+                update::trigger_on_launch(paths);
+                Some(update::session_lease(paths)?)
+            };
             let agree = |what: &str| Ok(std::io::stdin().is_terminal() && !cli.json && agreed(&format!("{what}?"))?);
             let options = resume::Options { mode, new, pick, session, trial, save_chat, browser: !no_browser, dry_run };
             std::process::exit(resume::go(paths, &dir, &options, cli.json, agree)?.into())
@@ -915,6 +948,9 @@ fn render(command: &str, value: &Value) -> String {
             ));
         }
         out.push_str(&format!("Chế độ cao nhất hiện có: {}\n", value["highest_mode"].as_str().unwrap_or("")));
+        out.push_str("NATIVE_UNPROTECTED: dùng ntl go để cách ly mạng. Think cần xác minh riêng từng tin.\n");
+        human(&value["opencode"], 0, &mut out);
+        human(&value["update"], 0, &mut out);
         return out;
     }
     for t in ["before", "after", "baseline", "tests"]
@@ -962,14 +998,29 @@ fn main() -> ExitCode {
         return attach::worker(kind);
     }
     let result = Paths::load().and_then(|paths| {
+        if matches!(
+            cli.command,
+            Cmd::Go { .. }
+                | Cmd::Open { .. }
+                | Cmd::WebHost { .. }
+                | Cmd::Rpc
+                | Cmd::Mcp { .. }
+                | Cmd::Pack { .. }
+                | Cmd::Tunnel { command: TunnelCmd::Start { .. } }
+                | Cmd::Browser { command: BrowserCmd::Open { .. } }
+        ) {
+            profile::require_enabled(&paths)?;
+        }
         paths.ensure()?;
         match &cli.command {
             Cmd::Mcp { command: McpCmd::Serve { web, mock } } => {
+                let _lease = update::session_lease(&paths)?;
                 let dir = cli.root.clone().map_or_else(std::env::current_dir, Ok).map_err(io("cwd"))?;
                 let project = if *web { None } else { Some(Project::find(&paths, &dir)?) };
                 mcp::serve(paths, project, *mock).map(|()| None)
             }
             Cmd::WebHost { command } => {
+                let _lease = update::session_lease(&paths)?;
                 let dir = cli.root.clone().map_or_else(std::env::current_dir, Ok).map_err(io("cwd"))?;
                 std::process::exit(web_host::run(paths, &dir, command)?.into())
             }

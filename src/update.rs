@@ -1,10 +1,11 @@
-//! Updates from a package the user already has. There is no release service, so nothing here uses the network and no
-//! signature is trusted unless the user named the key. Versions live side by side and `current` points at one of them,
-//! so the version in use keeps working whatever happens to a new one.
+//! Local package installation and a separately configured, signed stable release feed.
+#[path = "update/feed.rs"]
+mod stable;
 use crate::config::{DEFAULT_PROFILE, Paths, Project, valid_profile};
-use crate::util::{NtlError, Res, atomic_write, err, io, now, private_dir, random_hex, sha256};
-use serde::Deserialize;
+use crate::util::{NtlError, Res, atomic_write, err, fault, io, now, private_dir, random_hex, sha256, sync_dir};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) use stable::{status, trigger_on_launch};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -21,8 +22,25 @@ pub enum Cmd {
         #[arg(long)]
         yes: bool,
     },
-    /// Xem một gói .tar.gz: phiên bản, checksum, chữ ký. Không đổi gì
-    Check { file: PathBuf },
+    /// Kiểm nguồn stable hoặc xem một gói .tar.gz riêng
+    Check { file: Option<PathBuf> },
+    /// Xem trạng thái cập nhật NTL (không truy cập nguồn)
+    Status,
+    /// Đăng ký thư mục phát hành stable đã ký
+    Feed { directory: PathBuf },
+    /// Cài ứng viên từ nguồn stable nếu đủ điều kiện và đang rảnh
+    Apply,
+    /// Bật/tắt kiểm và cài nền
+    Auto { action: stable::Auto },
+    /// Ghim bản đang dùng; `--clear` bỏ ghim
+    Pin {
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Kiểm và cài theo lịch, không dùng trong lượt suy luận
+    Tick,
+    /// Đọc dấu vết hợp đồng của bộ đang chạy, không cần tài khoản
+    Contract,
     /// Kiểm chứng, chạy thử rồi đặt bản mới cạnh bản đang dùng
     Stage {
         file: PathBuf,
@@ -63,13 +81,50 @@ fn signers_file(paths: &Paths) -> PathBuf {
 }
 
 /// Held by everything that changes the trusted key or the versions.
-fn lock(paths: &Paths) -> Res<File> {
+fn lock_file(paths: &Paths, name: &str) -> Res<File> {
     let dir = paths.shared().state.join("locks");
     private_dir(&dir)?;
-    let path = dir.join("update.lock");
-    let lock = File::options().create(true).truncate(false).write(true).open(&path).map_err(io(path.display()))?;
-    lock.lock().map_err(io(path.display()))?;
+    let path = dir.join(name);
+    File::options().create(true).truncate(false).write(true).open(&path).map_err(io(path.display()))
+}
+
+fn lock(paths: &Paths) -> Res<File> {
+    let lock = lock_file(paths, "update.lock")?;
+    lock.lock().map_err(io("update.lock"))?;
     Ok(lock)
+}
+
+fn exclusive_activation(paths: &Paths) -> Res<File> {
+    let lock = lock_file(paths, "update-activation.lock")?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => err("BUSY", "còn phiên NTL mở hoặc đang đổi bản"),
+        Err(std::fs::TryLockError::Error(e)) => Err(io("update-activation.lock")(e)),
+    }
+}
+
+/// Held for the entire OpenCode session, including startup and shutdown.
+pub(crate) fn session_lease(paths: &Paths) -> Res<File> {
+    let versions = versions_dir(paths);
+    loop {
+        let lease = lock_file(paths, "update-activation.lock")?;
+        lease.lock_shared().map_err(io("update-activation.lock"))?;
+        if !stable::pending(&versions)? {
+            let exe = std::env::current_exe().map_err(io("current_exe"))?;
+            if let Ok(relative) = exe.strip_prefix(&versions)
+                && let Some(parent) = relative.parent().and_then(Path::to_str)
+                && version_key(parent).is_some()
+                && current(&versions)?.as_deref() != Some(parent)
+            {
+                return err("RESTART_PENDING", "bản active vừa đổi; chạy lại lệnh qua ntl-versions/current/ntl");
+            }
+            return Ok(lease);
+        }
+        drop(lease);
+        let _lock = lock(paths)?;
+        let _exclusive = exclusive_activation(paths)?;
+        stable::recover(paths, &versions)?;
+    }
 }
 
 /// Runs a system tool with `input` on stdin, so the bytes that were verified are the bytes that get unpacked.
@@ -77,15 +132,35 @@ fn feed(command: &mut Command, input: &[u8]) -> Res<Output> {
     let name = command.get_program().to_string_lossy().into_owned();
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(io(&name))?;
     let mut stdin = child.stdin.take().expect("piped");
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
     std::thread::scope(|scope| {
         // A tool that stops early closes the pipe; its exit status says what happened.
         scope.spawn(move || stdin.write_all(input));
-        child.wait_with_output().map_err(io(&name))
+        let out = scope.spawn(move || limited_pipe(&mut stdout, 8 << 20));
+        let errors = scope.spawn(move || limited_pipe(&mut stderr, 8 << 10));
+        let status = child.wait().map_err(io(&name))?;
+        let (stdout, overflow) = out.join().expect("stdout reader").map_err(io(&name))?;
+        let (stderr, _) = errors.join().expect("stderr reader").map_err(io(&name))?;
+        if overflow {
+            return err("LIMIT", "nội dung giải nén vượt giới hạn đọc");
+        }
+        Ok(Output { status, stdout, stderr })
     })
 }
 
+fn limited_pipe(pipe: &mut impl Read, cap: u64) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    pipe.take(cap).read_to_end(&mut bytes)?;
+    let overflow = std::io::copy(pipe, &mut std::io::sink())? > 0;
+    Ok((bytes, overflow))
+}
+
 fn tar(package: &[u8], args: &[&str]) -> Res<Vec<u8>> {
-    let out = feed(Command::new("/usr/bin/tar").env_remove("TAR_OPTIONS").env("LC_ALL", "C").args(args), package)?;
+    let out = feed(
+        Command::new("/usr/bin/timeout").args(["--kill-after=2", "30", "/usr/bin/tar"]).env_clear().env("LC_ALL", "C").args(args),
+        package,
+    )?;
     if !out.status.success() {
         let first = String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").to_string();
         return err("SCHEMA", format!("gói hỏng, tar không đọc được: {first}. Hãy chép lại tệp gói"));
@@ -128,7 +203,7 @@ fn inspect(package: &[u8]) -> Res<(String, Vec<String>)> {
     let listing = tar(package, &["--numeric-owner", "--absolute-names", "--quoting-style=escape", "-tvzf", "-"])?;
     let listing = String::from_utf8_lossy(&listing);
     let unsafe_member = |why: &str, name: &str| err("PATH", format!("gói bị từ chối, {why}: {name}"));
-    let (mut top, mut names, mut total) = (None::<String>, vec![], 0u64);
+    let (mut top, mut names, mut total) = (None::<String>, std::collections::BTreeSet::new(), 0u64);
     for line in listing.lines() {
         // mode owner size date time name
         let mut rest = line;
@@ -144,7 +219,7 @@ fn inspect(package: &[u8]) -> Res<(String, Vec<String>)> {
             _ => return unsafe_member("chỉ nhận tệp thường và thư mục, không nhận liên kết hay thiết bị", name),
         };
         let path = if directory { name.strip_suffix('/').unwrap_or(name) } else { name };
-        if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        if path.contains('\\') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
             return unsafe_member("đường dẫn tuyệt đối hoặc có ..", name);
         }
         let (first, inside) = path.split_once('/').map_or((path, false), |(first, _)| (first, true));
@@ -153,13 +228,15 @@ fn inspect(package: &[u8]) -> Res<(String, Vec<String>)> {
         }
         top.get_or_insert_with(|| first.to_string());
         total = total.saturating_add(fields[2].parse().unwrap_or(u64::MAX));
-        names.push(path.to_string());
+        if fields[0].contains(['s', 'S', 't', 'T']) || !names.insert(path.to_string()) {
+            return unsafe_member("mục trùng tên hoặc có quyền đặc biệt", name);
+        }
         if total > MAX_UNPACKED || names.len() > MAX_ENTRIES {
             return err("LIMIT", "gói bung ra quá lớn, bị từ chối");
         }
     }
     let Some(top) = top else { return err("SCHEMA", "gói rỗng") };
-    Ok((top, names))
+    Ok((top, names.into_iter().collect()))
 }
 
 fn open_package(file: &Path) -> Res<Package> {
@@ -167,7 +244,16 @@ fn open_package(file: &Path) -> Res<Package> {
     if !meta.is_file() || meta.len() > MAX_PACKAGE {
         return err("LIMIT", format!("{} không phải tệp gói hoặc lớn quá 256 MB", file.display()));
     }
-    let bytes = fs::read(file).map_err(io(file.display()))?;
+    let mut bytes = Vec::new();
+    File::open(file).and_then(|f| f.take(MAX_PACKAGE + 1).read_to_end(&mut bytes)).map_err(io(file.display()))?;
+    if bytes.len() as u64 > MAX_PACKAGE {
+        return err("LIMIT", "gói lớn quá 256 MB");
+    }
+    let hash = sha256(&bytes);
+    parse_package(bytes, hash)
+}
+
+fn parse_package(bytes: Vec<u8>, hash: String) -> Res<Package> {
     let (top, names) = inspect(&bytes)?;
     let member = |name: &str| -> Res<Option<Vec<u8>>> {
         let path = format!("{top}/{name}");
@@ -193,7 +279,7 @@ fn open_package(file: &Path) -> Res<Package> {
         let end = section[3..].find("\n## ").map_or(section.len(), |at| at + 3);
         Some(crate::util::clip(section[..end].trim_end(), 2000))
     });
-    Ok(Package { sha256: sha256(&bytes), bytes, top, build, changelog })
+    Ok(Package { sha256: hash, bytes, top, build, changelog })
 }
 
 /// `MATCH`, `MISMATCH`, `NOT_LISTED` or `MISSING` against the `SHA256SUMS` beside the package.
@@ -212,7 +298,7 @@ fn checksum(file: &Path, sha: &str) -> &'static str {
 }
 
 fn ssh_keygen(args: &[&std::ffi::OsStr], input: &[u8]) -> Res<Output> {
-    feed(Command::new("ssh-keygen").args(args), input)
+    feed(Command::new("/usr/bin/timeout").args(["--kill-after=2", "10", "/usr/bin/ssh-keygen"]).env_clear().args(args), input)
         .or_else(|e| err("BLOCKED", format!("không chạy được ssh-keygen ({}). Cài gói openssh-client rồi thử lại", e.message)))
 }
 
@@ -243,13 +329,17 @@ fn signature(paths: &Paths, file: &Path, bytes: &[u8]) -> Res<&'static str> {
     if !signers.exists() {
         return Ok("NO_TRUSTED_KEY");
     }
+    Ok(if verify_signature(&signers, Path::new(&sig), bytes)? { "VALID" } else { "INVALID" })
+}
+
+fn verify_signature(signers: &Path, sig: &Path, bytes: &[u8]) -> Res<bool> {
     let args = ["-Y", "verify", "-I", SIGNER, "-n", SIGNER, "-f"].map(std::ffi::OsStr::new);
-    let args: Vec<_> = args.into_iter().chain([signers.as_os_str(), "-s".as_ref(), &sig]).collect();
-    Ok(if ssh_keygen(&args, bytes)?.status.success() { "VALID" } else { "INVALID" })
+    let args: Vec<_> = args.into_iter().chain([signers.as_os_str(), "-s".as_ref(), sig.as_os_str()]).collect();
+    Ok(ssh_keygen(&args, bytes)?.status.success())
 }
 
 fn glibc_present() -> Option<String> {
-    let out = Command::new("getconf").arg("GNU_LIBC_VERSION").output().ok().filter(|o| o.status.success())?;
+    let out = Command::new("/usr/bin/getconf").arg("GNU_LIBC_VERSION").output().ok().filter(|o| o.status.success())?;
     String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1).map(str::to_string)
 }
 
@@ -313,7 +403,6 @@ fn check(paths: &Paths, file: &Path) -> Res<Value> {
 /// Runs a binary under test with its own empty HOME, so it sees none of the user's data. It is not a sandbox: only
 /// packages the user accepted get this far.
 fn probe(binary: &Path, home: &Path, args: &[&str]) -> Res<String> {
-    let output = home.join("output");
     let mut command = Command::new(binary);
     command.args(args).env_clear().env("HOME", home).current_dir(home);
     for (name, dir) in
@@ -324,6 +413,11 @@ fn probe(binary: &Path, home: &Path, args: &[&str]) -> Res<String> {
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
+    probe_output(command, home, args)
+}
+
+fn probe_output(mut command: Command, home: &Path, args: &[&str]) -> Res<String> {
+    let output = home.join("output");
     let file = File::create(&output).map_err(io(output.display()))?;
     command.stdin(Stdio::null()).stdout(file).stderr(Stdio::null());
     let what = args.join(" ");
@@ -402,8 +496,8 @@ fn sweep(versions: &Path) {
 }
 
 fn stage(paths: &Paths, file: &Path, unsigned: bool) -> Res<Value> {
+    let _lock = lock(paths)?;
     let package = open_package(file)?;
-    let build = &package.build;
     let signature = signature(paths, file, &package.bytes)?;
     if signature == "INVALID" {
         return err("UNAUTHORIZED", "chữ ký không khớp với khóa đang tin. Đừng dùng gói này");
@@ -416,6 +510,12 @@ fn stage(paths: &Paths, file: &Path, unsigned: bool) -> Res<Value> {
             if signature == "MISSING" { "gói không có chữ ký .sig" } else { "chưa tin khóa nào (ntl update trust)" };
         return err("NEEDS_CONFIRM", format!("{why}. Nếu bạn biết chắc nguồn gói, chạy lại với --unsigned"));
     }
+    let (_, report) = stage_package(paths, package, signature, None)?;
+    Ok(report)
+}
+
+fn stage_package(paths: &Paths, package: Package, signature: &str, stable: Option<&stable::Contract>) -> Res<(PathBuf, Value)> {
+    let build = &package.build;
     if !arch_ok(build) {
         return err("BLOCKED", format!("gói cho {}, máy này là {} linux", build.target, std::env::consts::ARCH));
     }
@@ -425,7 +525,6 @@ fn stage(paths: &Paths, file: &Path, unsigned: bool) -> Res<Value> {
         return err("BLOCKED", format!("gói cần {}, máy này có glibc {have}", build.requires_glibc));
     }
 
-    let _lock = lock(paths)?;
     let versions = versions_dir(paths);
     private_dir(&versions)?;
     sweep(&versions);
@@ -438,7 +537,10 @@ fn stage(paths: &Paths, file: &Path, unsigned: bool) -> Res<Value> {
     let exists = target.symlink_metadata().is_ok();
     if exists && let Some(record) = staged(&target) {
         if record.package_sha256 == package.sha256 && file_sha256(&target.join("ntl"))? == record.binary_sha256 {
-            return Ok(report("UNCHANGED", None, &record));
+            if let Some(contract) = stable {
+                stable::verify_staged(&target, contract)?;
+            }
+            return Ok((target.clone(), report("UNCHANGED", None, &record)));
         }
         return other_bytes(&build.version);
     }
@@ -456,27 +558,36 @@ fn stage(paths: &Paths, file: &Path, unsigned: bool) -> Res<Value> {
         let binary_sha256 = file_sha256(&binary)?;
         // A version copied in by hand has no record: it is the same only if its binary is.
         if exists {
-            if file_sha256(&target.join("ntl")).ok().as_ref() != Some(&binary_sha256) {
+            if stable.is_some() || file_sha256(&target.join("ntl")).ok().as_ref() != Some(&binary_sha256) {
                 return other_bytes(&build.version);
             }
             let record = Staged { binary_sha256, ..Staged::default() };
-            return Ok(report("UNCHANGED", None, &record));
+            return Ok((target.clone(), report("UNCHANGED", None, &record)));
         }
 
         let home = work.join("smoke");
         private_dir(&home)?;
-        let said = probe(&binary, &home, &["--version"])?;
+        let run = |home: &Path, args: &[&str]| match stable {
+            Some(_) => stable::probe(&binary, home, args),
+            None => probe(&binary, home, args),
+        };
+        let said = run(&home, &["--version"])?;
         if said != format!("ntl {}", build.version) {
             return err("SCHEMA", format!("binary tự nhận là {said:?}, BUILD.json ghi {}. Chưa stage gì", build.version));
         }
-        probe(&binary, &home, &["doctor"])?;
+        run(&home, &["doctor"])?;
+        if let Some(contract) = stable {
+            stable::record_bundle(&root, &home, contract)?;
+        }
         // Versions before 0.6 have neither command to try.
         let migration = if version_key(&build.version).is_some_and(|(v, _)| v >= vec![0, 6, 0]) {
             let copy = work.join("migration");
             private_dir(&copy)?;
-            copy_config(&paths.shared().config, &copy.join("config/ntl"))?;
-            probe(&binary, &copy, &["--json", "settings"])?;
-            probe(&binary, &copy, &["--json", "profile", "list"])?;
+            if stable.is_none() {
+                copy_config(&paths.shared().config, &copy.join("config/ntl"))?;
+            }
+            run(&copy, &["--json", "settings"])?;
+            run(&copy, &["--json", "profile", "list"])?;
             "PASS"
         } else {
             "SKIPPED"
@@ -490,11 +601,10 @@ fn stage(paths: &Paths, file: &Path, unsigned: bool) -> Res<Value> {
         .expect("serializable");
         atomic_write(&root.join("STAGED.json"), &bytes, 0o600)?;
         File::open(&binary).and_then(|f| f.sync_all()).map_err(io(binary.display()))?;
-        if std::env::var_os("NTL_FAULT").is_some_and(|v| v == "before-stage-rename") && cfg!(debug_assertions) {
-            std::process::exit(86);
-        }
+        fault("before-stage-rename");
         fs::rename(&root, &target).map_err(io(target.display()))?;
-        Ok(report("STAGED", Some(migration), &record))
+        sync_dir(&versions)?;
+        Ok((target.clone(), report("STAGED", Some(migration), &record)))
     })();
     let _ = fs::remove_dir_all(&work);
     result
@@ -508,7 +618,10 @@ fn other_bytes<T>(version: &str) -> Res<T> {
 fn current(versions: &Path) -> Res<Option<String>> {
     let link = versions.join("current");
     match fs::read_link(&link) {
-        Ok(to) => Ok(to.to_str().map(|v| v.trim_end_matches('/').to_string())),
+        Ok(to) => match to.to_str().filter(|v| version_key(v).is_some()) {
+            Some(v) => Ok(Some(v.to_string())),
+            None => err("CONFLICT", "current không trỏ một thư mục phiên bản NTL"),
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => err("CONFLICT", format!("{} không phải symlink. Xóa hoặc đổi tên nó rồi thử lại", link.display())),
     }
@@ -522,7 +635,10 @@ fn previous(versions: &Path) -> Option<String> {
 /// The directory of a version that exists. The name is checked first, so it can never point elsewhere.
 fn installed(versions: &Path, version: &str) -> Res<PathBuf> {
     let dir = versions.join(version);
-    if version_key(version).is_none() || !dir.join("ntl").is_file() {
+    if version_key(version).is_none()
+        || !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+        || !dir.join("ntl").symlink_metadata().is_ok_and(|m| m.is_file())
+    {
         return err("STATE", format!("không có bản {version:?}. Xem: ntl update list"));
     }
     Ok(dir)
@@ -561,7 +677,11 @@ fn refuse_busy(paths: &Paths) -> Res<()> {
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|id| valid_profile(id));
     for id in std::iter::once(DEFAULT_PROFILE.to_string()).chain(others) {
-        if crate::relay::any_busy(&shared.for_profile(&id)) {
+        let profile = shared.for_profile(&id);
+        if crate::tunnel::is_running(&profile) {
+            return err("BUSY", format!("tunnel hồ sơ {id} đang dùng bộ hiện tại; dừng nó khi rảnh rồi đổi bản"));
+        }
+        if crate::relay::any_busy(&profile) {
             return err("BUSY", format!("hồ sơ {id} đang có yêu cầu chạy dở. Chờ nó xong hoặc hủy trong OpenCode rồi đổi bản"));
         }
     }
@@ -596,7 +716,10 @@ fn shell_word(path: &Path) -> String {
 fn switch(paths: &Paths, version: Option<&str>, yes: bool) -> Res<Value> {
     let _lock = lock(paths)?;
     let versions = versions_dir(paths);
+    let _exclusive = exclusive_activation(paths)?;
+    stable::recover(paths, &versions)?;
     let old = current(&versions)?;
+    let rollback = version.is_none();
     let version = match version {
         Some(v) => v.to_string(),
         None => match previous(&versions).filter(|p| old.as_ref() != Some(p)) {
@@ -622,20 +745,20 @@ fn switch(paths: &Paths, version: Option<&str>, yes: bool) -> Res<Value> {
         return err("NEEDS_CONFIRM", format!("sẽ đổi bản đang dùng: {from} → {version}. Chạy lại với --yes"));
     }
     let backup = backup(paths, &versions)?;
-    if let Some(old) = &old {
-        atomic_write(&versions.join("previous"), old.as_bytes(), 0o600)?;
-    }
-    let temp = versions.join(format!(".current-{}", random_hex(6)?));
-    symlink(&version, &temp).map_err(io(temp.display()))?;
-    fs::rename(&temp, versions.join("current")).map_err(io("current"))?;
+    stable::activate(paths, &versions, old.as_deref(), &version, None, rollback)?;
     Ok(json!({"status": "SWITCHED", "current": version, "previous": old, "command": command, "backup": backup, "next": next}))
 }
 
 fn remove(paths: &Paths, version: &str) -> Res<Value> {
     let _lock = lock(paths)?;
     let versions = versions_dir(paths);
+    let _exclusive = exclusive_activation(paths)?;
+    stable::recover(paths, &versions)?;
     let dir = installed(&versions, version)?;
     let current = current(&versions)?;
+    if stable::keep_previous(paths, &versions, version)? {
+        return err("STATE", "giữ bản tốt trước đó làm đường phục hồi cho nguồn stable");
+    }
     if current.as_deref() == Some(version) {
         return err("STATE", format!("{version} là bản đang dùng. Đổi sang bản khác trước: ntl update activate"));
     }
@@ -652,7 +775,15 @@ fn remove(paths: &Paths, version: &str) -> Res<Value> {
 pub fn run(paths: &Paths, _project: Res<Project>, command: Cmd) -> Res<Value> {
     match command {
         Cmd::Trust { keyfile, yes } => trust(paths, &keyfile, yes),
-        Cmd::Check { file } => check(paths, &file),
+        Cmd::Check { file: Some(file) } => check(paths, &file),
+        Cmd::Check { file: None } => stable::run(paths, stable::Action::Check),
+        Cmd::Status => status(paths),
+        Cmd::Feed { directory } => stable::set_feed(paths, &directory),
+        Cmd::Apply => stable::run(paths, stable::Action::Apply),
+        Cmd::Auto { action } => stable::set_auto(paths, action),
+        Cmd::Pin { clear } => stable::pin(paths, clear),
+        Cmd::Tick => stable::run(paths, stable::Action::Tick),
+        Cmd::Contract => Ok(json!(stable::contract())),
         Cmd::Stage { file, unsigned } => stage(paths, &file, unsigned),
         Cmd::List => list(paths),
         Cmd::Activate { version, yes } => switch(paths, Some(&version), yes),

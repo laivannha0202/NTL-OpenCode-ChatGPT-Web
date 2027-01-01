@@ -11,7 +11,7 @@ use crate::policy;
 use crate::relay;
 use crate::session::{Status, Store, Task};
 use crate::util::{NtlError, Res, atomic_write, clip, err, io, now, private_dir, random_hex, sha256};
-use crate::{browser, tunnel};
+use crate::{browser, evidence, profile, tunnel, windows};
 use rustix::process::{Pid, Signal, getuid, kill_process, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -91,6 +91,19 @@ struct Running {
 struct Allowed {
     number: String,
     expires_at: u64,
+    scope: Scope,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct Scope {
+    profile: String,
+    epoch: String,
+}
+
+impl Scope {
+    fn of(paths: &Paths) -> Self {
+        Self { profile: paths.profile.clone(), epoch: evidence::epoch(paths) }
+    }
 }
 
 /// A browser that shows its number and waits.
@@ -99,6 +112,7 @@ struct Asking {
     cookie_sha256: String,
     number: String,
     expires_at: u64,
+    scope: Scope,
 }
 
 /// One dashboard serves every profile, so its own files live with the shared ones.
@@ -223,7 +237,8 @@ fn allow(paths: &Paths, number: &str) -> Res<Value> {
         return err("SCHEMA", "cần đúng 6 chữ số đang hiện trên trang");
     }
     let path = allowed_path(paths);
-    let record = Allowed { number, expires_at: now() + 20 };
+    let active = paths.for_profile(&profile::chosen(&paths.shared()));
+    let record = Allowed { number, expires_at: now() + 20, scope: Scope::of(&active) };
     atomic_write(&path, &serde_json::to_vec(&record).expect("serializable"), 0o600)?;
     // The page asks every second; taking the file is its answer.
     let end = Instant::now() + Duration::from_secs(8);
@@ -302,6 +317,7 @@ pub fn run(paths: &Paths, _project: Res<Project>, command: Cmd) -> Res<Value> {
 // ---------------------------------------------------------------- the server
 
 struct Session {
+    scope: Scope,
     created_at: u64,
     seen_at: u64,
     csrf: String,
@@ -319,7 +335,7 @@ impl Session {
 }
 
 struct Server {
-    /// The shared directories. The profile in use is read again for every request.
+    /// Shared server state. Login, reads and actions are bound to a snapshot of the chosen profile and its generation.
     paths: Paths,
     port: u16,
     /// Keyed by the hash of the cookie.
@@ -526,9 +542,7 @@ impl Server {
 
     /// The directories of the profile the user chose last, read now: `ntl profile use` may have run since.
     fn active(&self) -> Paths {
-        let chosen = fs::read_to_string(self.paths.config.join("active-profile")).unwrap_or_default();
-        let id = Some(chosen.trim()).filter(|id| valid_profile(id)).unwrap_or(crate::config::DEFAULT_PROFILE);
-        self.paths.for_profile(id)
+        self.paths.for_profile(&profile::chosen(&self.paths))
     }
 
     fn answer(&self, request: &Request) -> Reply {
@@ -573,8 +587,9 @@ impl Server {
         if let Err(reply) = Self::body(request) {
             return reply;
         }
+        let scope = Scope::of(&self.active());
         let session = sha256(Self::cookie(request, &self.cookie_name()).unwrap_or("").as_bytes());
-        if self.sessions.lock().expect("no panic while held").get(&session).is_some_and(Session::alive) {
+        if self.sessions.lock().expect("no panic while held").get(&session).is_some_and(|s| s.alive() && s.scope == scope) {
             return Reply::ok(json!({"ok": true}));
         }
         let name = format!("{}_ask", self.cookie_name());
@@ -584,7 +599,7 @@ impl Server {
         };
         let mut asking = self.asking.lock().expect("no panic while held");
         asking.retain(|a| now() < a.expires_at);
-        let Some(at) = asking.iter().position(|a| a.cookie_sha256 == mine) else {
+        let Some(at) = asking.iter().position(|a| a.cookie_sha256 == mine && a.scope == scope) else {
             // Two browsers never show the same number, so a yes means exactly one of them.
             let number = std::iter::from_fn(|| u32::from_str_radix(&random_hex(4).ok()?, 16).ok())
                 .map(|n| format!("{:06}", n % 1_000_000))
@@ -593,28 +608,27 @@ impl Server {
             if asking.len() >= MAX_ASKING {
                 asking.remove(0);
             }
-            asking.push(Asking {
-                cookie_sha256: sha256(cookie.as_bytes()),
-                number: number.clone(),
-                expires_at: now() + ASK_TTL_S,
-            });
-            let mut reply = Reply::ok(json!({"waiting": true, "number": number, "expires_in_s": ASK_TTL_S}));
+            let mut reply = Reply::ok(json!({"waiting": true, "number": number, "expires_in_s": ASK_TTL_S,
+                "profile": scope.profile}));
+            asking.push(Asking { cookie_sha256: sha256(cookie.as_bytes()), number, expires_at: now() + ASK_TTL_S, scope });
             reply.cookie = Some(format!("{name}={cookie}; HttpOnly; SameSite=Strict; Path=/api/login; Max-Age={ASK_TTL_S}"));
             return reply;
         };
         let path = allowed_path(&self.paths);
         let allowed = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Allowed>(&b).ok());
-        let yes = allowed.is_some_and(|a| a.number == asking[at].number && now() < a.expires_at);
+        let yes = allowed.is_some_and(|a| a.number == asking[at].number && now() < a.expires_at && a.scope == scope);
         // Removing the file is the claim: one yes lets one browser in, once.
         if !yes || fs::remove_file(&path).is_err() {
             let left = asking[at].expires_at.saturating_sub(now());
-            return Reply::ok(json!({"waiting": true, "number": asking[at].number, "expires_in_s": left}));
+            return Reply::ok(
+                json!({"waiting": true, "number": asking[at].number, "expires_in_s": left, "profile": scope.profile}),
+            );
         }
         asking.remove(at);
         drop(asking);
-        let session = Session { created_at: now(), seen_at: now(), csrf, unlocked_until: 0 };
         let mut sessions = self.sessions.lock().expect("no panic while held");
-        sessions.retain(|_, s| s.alive());
+        sessions.retain(|_, s| s.alive() && s.scope == scope);
+        let session = Session { scope, created_at: now(), seen_at: now(), csrf, unlocked_until: 0 };
         sessions.insert(sha256(cookie.as_bytes()), session);
         let mut reply = Reply::ok(json!({"ok": true}));
         reply.cookie = Some(format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/", self.cookie_name()));
@@ -625,11 +639,22 @@ impl Server {
         let name = self.cookie_name();
         let key = sha256(Self::cookie(request, &name).unwrap_or("").as_bytes());
         let ping = request.path == "/api/ping";
+        let paths = self.active();
+        let scope = Scope::of(&paths);
         let (csrf, unlocked) = {
             let mut sessions = self.sessions.lock().expect("no panic while held");
-            let Some(session) = sessions.get_mut(&key).filter(|s| s.alive()) else {
-                return Reply::error(401, "UNAUTHORIZED", "chưa đăng nhập hoặc phiên đã hết. Tải lại trang để đăng nhập");
+            let Some(session) = sessions.get_mut(&key).filter(|s| s.alive() && s.scope == scope) else {
+                sessions.remove(&key);
+                return Reply::error(
+                    401,
+                    "UNAUTHORIZED",
+                    "chưa đăng nhập, phiên đã hết hoặc hồ sơ đã đổi. Tải lại trang để đăng nhập",
+                );
             };
+            // Tabs share cookies. A tab drawn for another generation must not inherit a freshly signed-in tab's data.
+            if request.method == "GET" && request.path != "/api/session" && request.header("x-ntl-csrf") != Some(&session.csrf) {
+                return Reply::error(401, "UNAUTHORIZED", "trang không thuộc phiên đang đăng nhập. Tải lại trang");
+            }
             // The page asks every few seconds by itself. That is not the user being here.
             if !ping {
                 session.seen_at = now();
@@ -638,11 +663,11 @@ impl Server {
         };
         if request.method == "GET" {
             return match request.path.as_str() {
-                "/api/ping" => Reply::ok(json!({"ok": true, "unlocked_s": unlocked, "profile": self.active().profile})),
-                "/api/session" => Reply::ok(json!({"csrf": csrf, "unlocked_s": unlocked, "profile": self.active().profile,
+                "/api/ping" => Reply::ok(json!({"ok": true, "unlocked_s": unlocked, "profile": paths.profile})),
+                "/api/session" => Reply::ok(json!({"csrf": csrf, "unlocked_s": unlocked, "profile": paths.profile,
                     "version": env!("CARGO_PKG_VERSION")})),
                 path => match path.strip_prefix("/api/page/") {
-                    Some(page) => self.page(page, request),
+                    Some(page) => self.page(&paths, page, request),
                     None => Reply::error(404, "NOT_FOUND", "không có đường này"),
                 },
             };
@@ -675,7 +700,7 @@ impl Server {
                 Reply::error(403, "LOCKED", "trang đang ở chế độ chỉ đọc. Bật công tắc Cho phép thay đổi rồi làm lại")
             }
             "/api/action" => {
-                let mut result = match self.action(&body) {
+                let mut result = match self.action(&paths, &body) {
                     Ok(result) => json!({"ok": true, "result": result}),
                     Err(e) => json!({"ok": false, "error": e.code, "message": e.message}),
                 };
@@ -686,31 +711,30 @@ impl Server {
         }
     }
 
-    fn page(&self, page: &str, request: &Request) -> Reply {
-        let paths = self.active();
+    fn page(&self, paths: &Paths, page: &str, request: &Request) -> Reply {
         let data = match page {
-            "overview" => Ok(overview(&paths)),
-            "profiles" => call(&paths, None, &["profile", "list"]).map(|v| {
+            "overview" => Ok(overview(paths)),
+            "profiles" => call(paths, None, &["profile", "list"]).map(|v| {
                 json!({"active": v["active"], "note": v["note"], "profiles": each(&v["profiles"],
                     &["id", "label", "active", "disabled", "login", "tunnel_configured", "tunnel_running", "projects",
                       "sessions", "busy"])})
             }),
-            "browser" => Ok(pick(&browser::status(&paths), BROWSER_FIELDS)),
-            "keys" => Ok(json!({"tunnel_configured": tunnel::configured(&paths)})),
-            "tunnel" => Ok(tunnel_view(&paths)),
-            "mcp" => Ok(mcp(&paths)),
-            "mcp-test" => self_test(&paths, request.param("workspace").unwrap_or("")),
-            "models" => Ok(json!({"modes": each(&modes::report(&paths, None, None)["modes"],
+            "browser" => Ok(browser_view(paths)),
+            "keys" => Ok(pick(&tunnel::status(paths), &["configured", "key_store"])),
+            "tunnel" => Ok(tunnel_view(paths)),
+            "mcp" => Ok(mcp(paths)),
+            "mcp-test" => self_test(paths, request.param("workspace").unwrap_or("")),
+            "models" => Ok(json!({"modes": each(&modes::report(paths, None, None)["modes"],
                 &["mode", "in_models", "real_answer_at", "mode_seen", "mode_seen_at", "mode_expires_at", "mode_seen_by",
                   "mode_evidence", "account_access", "missing", "next"])})),
-            "projects" => Ok(projects_view(&paths)),
-            "sessions" => Ok(sessions(&paths)),
-            "task" => task_detail(&paths, request.param("task").unwrap_or("")),
-            "skills" => skills(&paths, request.param("workspace")),
-            "skill" => skill(&paths, request.param("skill").unwrap_or(""), request.param("workspace")),
-            "harness" => Ok(harness(&paths)),
-            "log" => log(&paths, request.param("task")),
-            "metrics" => call(&paths, None, &["improve", "show", "--all"]).map(|v| {
+            "projects" => Ok(projects_view(paths)),
+            "sessions" => Ok(sessions(paths)),
+            "task" => task_detail(paths, request.param("task").unwrap_or("")),
+            "skills" => skills(paths, request.param("workspace")),
+            "skill" => skill(paths, request.param("skill").unwrap_or(""), request.param("workspace")),
+            "harness" => Ok(harness(paths)),
+            "log" => log(paths, request.param("task")),
+            "metrics" => call(paths, None, &["improve", "show", "--all"]).map(|v| {
                 pick(
                     &v,
                     &[
@@ -735,11 +759,7 @@ impl Server {
                     ],
                 )
             }),
-            "updates" => call(&paths, None, &["update", "list"]).map(|v| {
-                json!({"current": v["current"], "previous": v["previous"], "trusted_signer": v["trusted_signer"],
-                    "versions": each(&v["versions"], &["version", "sha256", "package_sha256", "signature", "staged_at",
-                        "current"])})
-            }),
+            "updates" => updates(paths),
             _ => return Reply::error(404, "NOT_FOUND", "không có trang này"),
         };
         let mut value = data.unwrap_or_else(|e| json!({"error": e.code, "message": e.message}));
@@ -748,16 +768,15 @@ impl Server {
     }
 
     /// The whole list of what the page can change. Nothing from the request reaches a command line unchecked.
-    fn action(&self, body: &Value) -> Res<Value> {
-        let paths = self.active();
+    fn action(&self, paths: &Paths, body: &Value) -> Res<Value> {
         let text = |key: &str| body[key].as_str().unwrap_or("");
-        let project = || -> Res<Project> { Project::load_id(&paths, plain_id(text("workspace"))?) };
+        let project = || -> Res<Project> { Project::load_id(paths, plain_id(text("workspace"))?) };
         let profile = || {
             let id = text("profile");
             if valid_profile(id) { Ok(id) } else { err("SCHEMA", "mã hồ sơ không hợp lệ") }
         };
-        let run = |args: &[&str], fields: &[&str]| call(&paths, None, args).map(|v| pick(&v, fields));
-        let in_project = |args: &[&str], fields: &[&str]| call(&paths, Some(&project()?.root), args).map(|v| pick(&v, fields));
+        let run = |args: &[&str], fields: &[&str]| call(paths, None, args).map(|v| pick(&v, fields));
+        let in_project = |args: &[&str], fields: &[&str]| call(paths, Some(&project()?.root), args).map(|v| pick(&v, fields));
         const TUNNEL: &[&str] = &["configured", "running", "ready", "stalled", "stopped"];
         const PROFILE: &[&str] =
             &["id", "active", "label", "disabled", "previous", "busy", "cancelled", "tunnel_stopped", "next", "note"];
@@ -766,6 +785,7 @@ impl Server {
         match text("action") {
             "tunnel.start" => run(&["tunnel", "start"], TUNNEL),
             "tunnel.stop" => run(&["tunnel", "stop"], TUNNEL),
+            "tunnel.forget" => run(&["tunnel", "forget"], &["removed"]),
             "browser.open" => run(&["browser", "open"], BROWSER),
             "browser.plugins" => run(&["browser", "open", "--plugins"], BROWSER),
             "browser.close" => run(&["browser", "close"], BROWSER),
@@ -785,6 +805,7 @@ impl Server {
                 let args = ["skills", verb.trim_start_matches("skills."), skill_id(text("skill"))?];
                 if text("workspace").is_empty() { run(&args, SKILL) } else { in_project(&args, SKILL) }
             }
+            "project.revoke" => in_project(&["revoke"], &["revoked", "cancelled"]),
             "task.cancel" => in_project(&["cancel", "--task", plain_id(text("task"))?], &["task_id", "cancel", "status"]),
             "task.approve" => in_project(&["approve", sha256_hex(text("hash"))?], &["task_id", "approved"]),
             "task.take" => {
@@ -909,11 +930,47 @@ const BROWSER_FIELDS: &[&str] = &[
     "next",
 ];
 
-fn tunnel_view(paths: &Paths) -> Value {
-    pick(&tunnel::status(paths), &["configured", "running", "live", "ready", "stalled", "polled_at", "openai_answers"])
+fn browser_view(paths: &Paths) -> Value {
+    let status = browser::status(paths);
+    let mut view = pick(&status, BROWSER_FIELDS);
+    view["lease"] = pick(&status["lease"], LEASE_FIELDS);
+    view["screen_lock"] = json!(if windows::locked() { "LOCKED" } else { "UNKNOWN" });
+    view
 }
 
-fn projects(paths: &Paths) -> Vec<Project> {
+const LEASE_FIELDS: &[&str] = &["sessions", "cleanup_after_s", "ownership", "owned_tabs", "cleanup"];
+
+fn updates(paths: &Paths) -> Res<Value> {
+    let versions = call(paths, None, &["update", "list"])?;
+    let status = crate::update::status(paths)?;
+    let mut ntl = pick(
+        &status,
+        &[
+            "status",
+            "status_code",
+            "auto",
+            "active",
+            "candidate",
+            "last_known_good",
+            "last_check",
+            "next_check",
+            "trigger_available",
+        ],
+    );
+    ntl["source_configured"] = json!(status["source"].is_string());
+    Ok(json!({"current": versions["current"], "previous": versions["previous"],
+        "versions": each(&versions["versions"], &["version", "sha256", "signature", "staged_at", "current"]),
+        "running": env!("CARGO_PKG_VERSION"), "ntl": ntl}))
+}
+
+fn tunnel_view(paths: &Paths) -> Value {
+    let status = tunnel::status(paths);
+    let mut view = pick(&status, &["configured", "running", "live", "ready", "stalled", "polled_at", "openai_answers"]);
+    view["lease"] = pick(&status["lease"], LEASE_FIELDS);
+    view
+}
+
+pub(crate) fn projects(paths: &Paths) -> Vec<Project> {
     let entries = fs::read_dir(paths.config.join("projects")).into_iter().flatten().flatten();
     let mut all: Vec<Project> =
         entries.filter_map(|e| Project::load_id(paths, e.file_name().to_str()?.strip_suffix(".json")?).ok()).collect();
@@ -964,7 +1021,7 @@ fn overview(paths: &Paths) -> Value {
     json!({
         "profile": paths.profile, "version": env!("CARGO_PKG_VERSION"),
         "tunnel": tunnel_view(paths), "browser": pick(&window, &["running", "login", "next"]),
-        "projects": projects(paths).len(),
+        "projects": projects(paths).len(), "cost": "UNKNOWN",
         "tasks_active": tasks.iter().filter(|(t, _)| is_active(t.status)).count(),
         "tasks_waiting_approval":
             tasks.iter().filter(|(t, _)| t.proposals.values().any(|p| !p.approved && !p.applied)).count(),
@@ -980,7 +1037,27 @@ fn relays(paths: &Paths) -> Vec<Value> {
         .map(|l| {
             let mut line = pick(l, &["mode", "workspace_id", "card", "card_seen_at", "chat_saved", "mock", "turn", "remote"]);
             line["session"] = json!(l["session"].as_str().map(short));
-            line["mode_source"] = l["mode_facts"]["mode_source"].clone();
+            line["mode_facts"] = pick(&l["mode_facts"], &["mode_source", "confirmed_at", "expires_at"]);
+            line["mode_evidence"] = pick(
+                &l["mode_evidence"],
+                &[
+                    "requested_mode",
+                    "route_mode",
+                    "profile_alias",
+                    "link_generation",
+                    "turn_id",
+                    "mode_source",
+                    "observation_time",
+                    "state_at_dispatch",
+                    "send_path",
+                    "delivery_state",
+                    "backend_identity",
+                    "observed_mode",
+                    "confirmed_at",
+                    "expires_at",
+                ],
+            );
+            line["deadline"] = l["last_turn"]["deadline"].clone();
             line["waits_for"] = l["waits_for"].clone();
             line
         })
@@ -1100,20 +1177,24 @@ fn mcp(paths: &Paths) -> Value {
         .as_array()
         .is_some_and(|a| a.iter().any(|s| s.as_u64().is_some_and(|s| (200..300).contains(&s))));
     // The newest `ping` any task received, from the record ntl keeps of that run.
-    let mut ping: Option<(u64, bool)> = None;
+    let projects = projects(paths);
+    let epoch = evidence::epoch(paths);
+    let mut ping: Option<(u64, bool, Option<u64>)> = None;
     for entry in fs::read_dir(paths.state.join("tasks")).into_iter().flatten().flatten() {
         let Ok(bytes) = fs::read(entry.path().join("run.json")) else { continue };
         let run: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        if let Some(at) = run["ping"]["at"].as_u64()
-            && ping.is_none_or(|(old, _)| at > old)
+        if let Some(at) = run["ping"]["at"].as_u64().filter(|at| *at > 0 && *at <= now())
+            && run["account_epoch"] == epoch
+            && projects.iter().any(|p| run["workspace_id"] == p.workspace_id)
+            && ping.is_none_or(|(old, ..)| at > old)
         {
-            ping = Some((at, run["ping"]["mock"] == true));
+            ping = Some((at, run["ping"]["mock"] == true, run["expires_at"].as_u64()));
         }
     }
     json!({
         "connected": connected, "ready": tunnel["ready"] == true, "configured": tunnel["configured"],
-        "last_ping_at": ping.map(|p| p.0), "last_ping_mock": ping.map(|p| p.1),
-        "projects": projects(paths).iter().map(|p| json!({"workspace_id": p.workspace_id, "root": p.root,
+        "last_ping_at": ping.map(|p| p.0), "last_ping_mock": ping.map(|p| p.1), "last_ping_expires_at": ping.and_then(|p| p.2),
+        "projects": projects.iter().map(|p| json!({"workspace_id": p.workspace_id, "root": p.root,
             "write_policy": p.write_policy, "auto_paths": p.auto_paths, "protect_tests": p.protect_tests}))
             .collect::<Vec<_>>(),
     })

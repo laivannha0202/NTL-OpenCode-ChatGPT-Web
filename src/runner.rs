@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const MEMORY: &str = "4G";
@@ -41,13 +41,61 @@ pub struct TestRun {
 }
 
 fn cgroup_available() -> bool {
-    Command::new("systemd-run")
-        .args(["--user", "--scope", "-q", "-p", "MemoryMax=64M", "-p", "TasksMax=8", "--", "/usr/bin/true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    static AVAILABLE: LazyLock<bool> = LazyLock::new(|| {
+        Command::new("systemd-run")
+            .args(["--user", "--scope", "-q", "-p", "MemoryMax=64M", "-p", "TasksMax=8", "--", "/usr/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    *AVAILABLE
+}
+
+fn stopped(start: Instant, timeout: Duration, cancelled: &dyn Fn() -> bool) -> Option<Outcome> {
+    if cancelled() {
+        Some(Outcome::Cancelled)
+    } else if start.elapsed() >= timeout {
+        Some(Outcome::Timeout)
+    } else {
+        None
+    }
+}
+
+fn stop_run(spec: &TestSpec, tree: &str, outcome: Outcome, start: Instant) -> TestRun {
+    TestRun {
+        test_id: spec.id.clone(),
+        outcome,
+        exit_code: None,
+        duration_ms: start.elapsed().as_millis() as u64,
+        output: "đã dừng trước khi bắt đầu lệnh".into(),
+        fingerprint: fingerprint("", outcome),
+        limits: "chưa chạy lệnh trong sandbox".into(),
+        tree: tree.into(),
+        at: crate::util::now(),
+    }
+}
+
+fn wait(
+    child: &mut Child,
+    start: Instant,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Res<(ExitStatus, Option<Outcome>)> {
+    loop {
+        if let Some(status) = child.try_wait().map_err(io("wait"))? {
+            return Ok((status, None));
+        }
+        if let Some(outcome) = stopped(start, timeout, cancelled) {
+            // bwrap is PID 1's parent: killing the group tears down the whole PID namespace.
+            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
+            return Ok((child.wait().map_err(io("wait"))?, Some(outcome)));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn check_binds<'a>(paths: &Paths, binds: impl Iterator<Item = &'a PathBuf>) -> Res<()> {
@@ -70,29 +118,39 @@ pub fn run(
     limit: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> Res<TestRun> {
-    let Some(warm) = &spec.warm else { return sandboxed(paths, spec, work, None, tree, limit, cancelled) };
+    let start = Instant::now();
+    let timeout = limit.min(Duration::from_secs(spec.timeout_s));
+    if let Some(outcome) = stopped(start, timeout, cancelled) {
+        return Ok(stop_run(spec, tree, outcome, start));
+    }
+    let Some(warm) = &spec.warm else { return sandboxed(paths, spec, work, None, tree, timeout, cancelled) };
     check_binds(paths, std::iter::once(warm))?;
-    // Copied before the clock of the test starts, and thrown away with whatever the test did to it.
+    // A cancelled or timed-out task must also stop copying its disposable cache.
     let mut name = work.file_name().unwrap_or_default().to_os_string();
     name.push("-cache");
     let cache = work.with_file_name(name);
     let _ = std::fs::remove_dir_all(&cache);
     private_dir(&cache)?;
-    let copied = Command::new("cp")
-        .args(["-a", "--reflink=auto", "--"])
-        .arg(warm.join("."))
-        .arg(&cache)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(io("cp"))
-        .and_then(|out| {
-            if out.status.success() {
-                Ok(())
-            } else {
-                err("IO", format!("không chép được cache {}: {}", warm.display(), String::from_utf8_lossy(&out.stderr).trim()))
-            }
-        });
-    let result = copied.and_then(|()| sandboxed(paths, spec, work, Some(&cache), tree, limit, cancelled));
+    let result = (|| {
+        let mut child = Command::new("cp")
+            .args(["-a", "--reflink=auto", "--"])
+            .arg(warm.join("."))
+            .arg(&cache)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(io("cp"))?;
+        let (status, outcome) = wait(&mut child, start, timeout, cancelled)?;
+        if let Some(outcome) = outcome {
+            return Ok(stop_run(spec, tree, outcome, start));
+        }
+        if !status.success() {
+            return err("IO", format!("không chép được cache {}: {status}", warm.display()));
+        }
+        sandboxed(paths, spec, work, Some(&cache), tree, timeout.saturating_sub(start.elapsed()), cancelled)
+    })();
     let _ = std::fs::remove_dir_all(&cache);
     result
 }
@@ -119,6 +177,10 @@ fn sandboxed(
     }
     let timeout = limit.min(Duration::from_secs(spec.timeout_s));
     let cgroup = cgroup_available();
+    let start = Instant::now();
+    if let Some(outcome) = stopped(start, timeout, cancelled) {
+        return Ok(stop_run(spec, tree, outcome, start));
+    }
     let mut cmd = if cgroup {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--scope", "-q", "--collect"]);
@@ -180,32 +242,12 @@ fn sandboxed(
                 tail.drain(..tail.len() - KEEP_TAIL);
             }
         }
-        head.extend_from_slice(&tail);
+        let removed = tail.len().saturating_sub(KEEP_TAIL);
+        head.extend_from_slice(&tail[removed..]);
         head
     });
 
-    let mut stopped = None;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(io("wait"))? {
-            break status;
-        }
-        if stopped.is_none() {
-            stopped = if cancelled() {
-                Some(Outcome::Cancelled)
-            } else if started.elapsed() >= timeout {
-                Some(Outcome::Timeout)
-            } else {
-                None
-            };
-            if stopped.is_some() {
-                // bwrap is PID 1's parent: killing the group tears down the whole PID namespace.
-                if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let (status, stopped) = wait(&mut child, started, timeout, cancelled)?;
     let duration_ms = started.elapsed().as_millis() as u64;
     let text = policy::redact(&String::from_utf8_lossy(&output.join().unwrap_or_default()));
     let outcome = stopped.unwrap_or(if status.success() { Outcome::Passed } else { Outcome::Failed });
@@ -230,8 +272,7 @@ fn sandboxed(
 
 /// Same failure, ignoring timings and addresses.
 fn fingerprint(text: &str, outcome: Outcome) -> String {
-    static NOISE: OnceLock<Regex> = OnceLock::new();
-    let noise =
-        NOISE.get_or_init(|| Regex::new(r"0x[0-9a-fA-F]+|\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds)\b").expect("static pattern"));
-    sha256(format!("{outcome:?}\n{}", noise.replace_all(text, "#")).as_bytes())
+    static NOISE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+|\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds)\b").expect("static pattern"));
+    sha256(format!("{outcome:?}\n{}", NOISE.replace_all(text, "#")).as_bytes())
 }

@@ -331,7 +331,9 @@ fn a_file_chatgpt_never_opened_is_named_under_its_answer() {
 /// A session whose chat is open, idle, and in a host that lets an app begin chats.
 fn carrier(web: &Web, mcp: &mut Mcp) -> String {
     let host = web.host(json!([ask("s0", '0', text("mở đầu"))]), &[]);
-    let card = web.pair(mcp, "s0");
+    let code =
+        until("source invite", || web.links().into_iter().find(|l| l["session"] == "s0")?["invite"].as_str().map(str::to_string));
+    let card = open_as(mcp, &code, "source", "A").unwrap();
     let (_, _, token) = receive(mcp, &card);
     reply(mcp, &token, "xong").unwrap();
     host.wait(0, "xong");
@@ -353,14 +355,24 @@ fn posted(mcp: &mut Mcp, card: &str, pair: &Value, outcome: &str) -> Value {
     mcp.call("relay_sent", json!({"card": card, "turn_id": pair["id"], "outcome": outcome})).unwrap()["open"].clone()
 }
 
-fn tokens(pair: &Value) -> (String, String) {
-    let text = pair["text"].as_str().unwrap();
-    let word = |mark: &str| text.split_once(mark).unwrap().1.split_whitespace().next().unwrap().to_string();
-    (word("task_token: "), word("với turn_token "))
+fn open_as(mcp: &mut Mcp, code: &str, chat: &str, account: &str) -> Option<String> {
+    let result = mcp.request(
+        "tools/call",
+        json!({"name":"open_relay","arguments":{"code":code},
+        "_meta":{"openai/session":chat,"openai/subject":account}}),
+    );
+    result["result"]["_meta"]["ntl/card"].as_str().map(str::to_owned)
+}
+
+fn invitation(pair: &Value) -> &str {
+    let code = pair["text"].as_str().unwrap().strip_prefix("@ntl Gọi open_relay với code ").unwrap();
+    assert_eq!(code.len(), 41);
+    assert!(!code.contains(char::is_whitespace));
+    code
 }
 
 #[test]
-fn a_new_session_is_answered_without_pairing_when_another_chat_is_open() {
+fn a_new_session_shares_only_a_one_time_invitation_with_the_old_card() {
     let web = Web::new();
     let mut mcp = Mcp::with(&web.env, MOCK, "it");
     let card = carrier(&web, &mut mcp);
@@ -368,28 +380,27 @@ fn a_new_session_is_answered_without_pairing_when_another_chat_is_open() {
         "messages": [{"role": "user", "content": text("một")}, {"role": "user", "content": text("còn hai thì sao")}]});
     let host = web.host(json!([ask("s1", 'a', text("một")), second]), &[]);
     let pair = taken(&mut mcp, &card);
-    assert!(pair["text"].as_str().unwrap().contains("một"));
-    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null, "it leaves once");
+    let code = invitation(&pair);
+    assert!(!pair.to_string().contains("một"));
+    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
     assert_eq!(posted(&mut mcp, &card, &pair, "accepted"), true);
-    assert_eq!(posted(&mut mcp, &card, &pair, "accepted"), false, "and is reported once");
-    let (_, token) = tokens(&pair);
+    assert_eq!(posted(&mut mcp, &card, &pair, "accepted"), true, "replayed ACK");
+    assert_eq!(posted(&mut mcp, &card, &pair, "refused"), false);
+    assert!(open_as(&mut mcp, code, "source", "A").is_none());
+    assert!(open_as(&mut mcp, code, "destination", "B").is_none());
+    let own = open_as(&mut mcp, code, "destination", "A").unwrap();
+    assert!(open_as(&mut mcp, code, "other", "A").is_none());
+    let (message, _, token) = receive(&mut mcp, &own);
+    assert!(message.contains("một"));
     reply(&mut mcp, &token, "MỘT LÀ SỐ LẺ").unwrap();
     let shown = host.wait(0, "MỘT LÀ SỐ LẺ");
-    assert!(!shown.contains("open_relay"), "nobody was asked to pair anything: {shown}");
-    assert!(host.wait(0, "UNKNOWN").contains("đoạn chat riêng"), "the mode is not claimed");
-    // The next question goes to yet another chat, which has seen nothing, so it takes the answer along.
+    assert!(!shown.contains("open_relay") && shown.contains("UNKNOWN"));
     host.go("go");
-    let pair = taken(&mut mcp, &card);
-    let said = pair["text"].as_str().unwrap();
-    assert!(said.contains("còn hai thì sao") && said.contains("MỘT LÀ SỐ LẺ") && said.contains("- Yêu cầu 1: một"), "{said}");
-    posted(&mut mcp, &card, &pair, "accepted");
-    let (_, token) = tokens(&pair);
-    let answered =
-        mcp.request("tools/call", json!({"name": "submit_reply", "arguments": {"turn_token": token, "text": "hai là số chẵn"}}));
+    let (message, _, token) = receive(&mut mcp, &own);
+    assert!(message.contains("còn hai thì sao") && message.contains("MỘT LÀ SỐ LẺ"));
+    reply(&mut mcp, &token, "hai là số chẵn").unwrap();
     host.wait(1, "hai là số chẵn");
     drop(host);
-    // The user opens that chat after all. Its card is this session's from then on.
-    let own = answered["result"]["_meta"]["ntl/card"].as_str().unwrap().to_string();
     idle(&mut mcp, &own);
     let _host = web.host(json!([ask("s1", 'c', text("ba"))]), &[]);
     let (message, _, _) = receive(&mut mcp, &own);
@@ -418,7 +429,8 @@ fn a_request_nobody_could_carry_waits_for_the_user_and_a_doubtful_one_is_not_rep
     host.wait(0, "DELIVERY_UNKNOWN");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null, "never a second time");
-    let (task, token) = tokens(&pair);
+    let target = open_as(&mut mcp, invitation(&pair), "destination", "A").unwrap();
+    let (_, task, token) = receive(&mut mcp, &target);
     mcp.call("project_summary", json!({"task_token": task})).unwrap();
     assert_eq!(web.turn("s2")["state"], "STARTED", "it had arrived");
     reply(&mut mcp, &token, "vẫn tới nơi").unwrap();
@@ -434,17 +446,19 @@ fn a_carried_request_that_is_called_off_blocks_nothing_and_think_is_never_carrie
     let pair = taken(&mut mcp, &card);
     posted(&mut mcp, &card, &pair, "accepted");
     drop(host);
+    // Provider startup reaps the orphan; the bootstrap card cannot cancel another route.
     let _host = web.host(json!([ask("s1", 'b', text("tiếp theo"))]), &[]);
     let next = taken(&mut mcp, &card);
-    assert!(next["text"].as_str().unwrap().contains("tiếp theo"));
-    let (task, token) = tokens(&pair);
-    assert!(reply(&mut mcp, &token, "muộn").is_err() && mcp.call("git_diff", json!({"task_token": task})).is_err());
+    assert_ne!(invitation(&next), invitation(&pair));
+    assert!(open_as(&mut mcp, invitation(&pair), "late", "A").is_none());
     let mut think = ask("s3", 'c', text("nghĩ kỹ"));
     think["model"] = json!("think");
     let host = web.host(json!([think]), &[]);
-    host.wait(0, "bật Think");
-    assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
-    assert_eq!(web.turn("s3")["state"], "QUEUED");
+    host.wait(0, "WAITING_FOR_THINK");
+    let invite = taken(&mut mcp, &card);
+    assert!(!invite.to_string().contains("nghĩ kỹ"));
+    invitation(&invite);
+    assert_eq!(web.turn("s3")["state"], "WAITING_FOR_THINK");
 }
 
 #[test]
@@ -592,7 +606,7 @@ fn a_card_that_only_asks_about_its_button_does_not_swallow_another_sessions_requ
     web.queued("s1");
     let answer = until("the button to go", || Some(idle(&mut mcp, &card)).filter(|t| t["click"].is_null()));
     assert_eq!((&answer["turn_id"], &answer["pair"]), (&Value::Null, &Value::Null), "this answer only ends the button");
-    assert!(taken(&mut mcp, &card)["text"].as_str().unwrap().contains("của phiên khác"));
+    invitation(&taken(&mut mcp, &card));
 }
 
 #[test]
@@ -613,7 +627,8 @@ fn a_request_nobody_waits_for_is_not_carried_and_a_silent_carrier_is_reported() 
     }
     let host = web.host(json!([ask("s2", 'b', text("thẻ im lặng"))]), &[]);
     taken(&mut mcp, &card);
-    host.wait(0, "ĐANG CHỜ ĐOẠN CHAT NHẬN");
+    host.wait(0, "ĐANG GHÉP");
+    assert_eq!(web.turn("s2")["state"], "QUEUED");
     assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null, "and it is not posted again");
 }
 

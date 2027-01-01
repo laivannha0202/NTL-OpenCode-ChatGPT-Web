@@ -119,6 +119,7 @@ struct RunTest {
 struct ViewAttachment {
     task_token: String,
     attachment_id: String,
+    region: Option<attach::Region>,
 }
 
 #[derive(Deserialize)]
@@ -217,10 +218,17 @@ fn tools(web: bool) -> Vec<Tool> {
         ),
         tool(
             "view_attachment",
-            "Look at one file the user attached to this request: an image, a page of a PDF, or text.",
+            "Look at one file the user attached: an image, a PDF page, or text. Open a complete PDF page first; use a region to inspect its fine details.",
             true,
             &["task_token", "attachment_id"],
-            json!({"task_token": token, "attachment_id": s("Id from the user's message")}),
+            json!({"task_token": token, "attachment_id": s("Id from the user's message"), "region": {
+                "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+                "description": "PDF pages only. Optional rectangle, in thousandths of the upright page, measured from top left. Must fit within the page.",
+                "properties": {"x": {"type": "integer", "minimum": 0, "maximum": 999},
+                    "y": {"type": "integer", "minimum": 0, "maximum": 999},
+                    "width": {"type": "integer", "minimum": 1, "maximum": 1000},
+                    "height": {"type": "integer", "minimum": 1, "maximum": 1000}}
+            }}),
         ),
         tool(
             "search_text",
@@ -325,10 +333,17 @@ fn tools(web: bool) -> Vec<Tool> {
 }
 
 impl Server {
+    fn shared_project(&self, id: &str) -> Res<Project> {
+        match Project::load_id(&self.paths, id) {
+            Ok(project) if project.share_acknowledged => Ok(project),
+            _ => err("UNAUTHORIZED", "dự án chưa cấp hoặc đã thu hồi quyền chia sẻ"),
+        }
+    }
+
     /// Trust is read again on every call, so editing or removing the project record takes effect at once.
     fn project(&self, task_id: Option<&str>) -> Res<Project> {
         if let Some(id) = &self.workspace_id {
-            return Project::load_id(&self.paths, id);
+            return self.shared_project(id);
         }
         let denied = || err("UNAUTHORIZED", "task_token sai, đã hết hạn hoặc thuộc dự án khác");
         // The id only names a directory here. `authorize` still checks the secret half of the token.
@@ -338,7 +353,7 @@ impl Server {
         let state = std::fs::read(self.paths.state.join("tasks").join(id).join("state.json")).unwrap_or_default();
         let state: Value = serde_json::from_slice(&state).unwrap_or_default();
         match state["workspace_id"].as_str() {
-            Some(workspace) if relay::serves(&self.paths, workspace) => Project::load_id(&self.paths, workspace),
+            Some(workspace) if relay::serves(&self.paths, workspace) => self.shared_project(workspace),
             _ => denied(),
         }
     }
@@ -367,17 +382,17 @@ impl Server {
                 if let Some(link) = relay::of_token(&self.paths, &card) {
                     self.drop_orphan(&link)?;
                 }
-                relay::next(&self.paths, &card, &relay::Asker { view, got, hidden }, abort)
+                relay::next(&self.paths, &card, &relay::Asker { view, got, hidden }, abort, caller)
             }
             "relay_sent" => {
                 let a: RelaySent = args(value)?;
-                relay::sent(&self.paths, &a.card, &a.turn_id, a.outcome)
+                relay::sent(&self.paths, &a.card, &a.turn_id, a.outcome, caller)
             }
             _ => {
                 let a: SubmitReply = args(value)?;
                 let (id, secret) = a.turn_token.split_once('.').unwrap_or_default();
                 let link = relay::of_token(&self.paths, &a.turn_token).or_else(|| relay::of_task(&self.paths, id));
-                let store = link.as_ref().and_then(|l| Project::load_id(&self.paths, &l.workspace_id).ok());
+                let store = link.as_ref().and_then(|l| self.shared_project(&l.workspace_id).ok());
                 let store = store.map(|project| Store { paths: &self.paths, project });
                 let project = store.as_ref().and_then(|s| Some(s.project.root.file_name()?.to_string_lossy().into_owned()));
                 let turn = link.as_ref().and_then(|l| l.turn.as_ref());
@@ -387,7 +402,7 @@ impl Server {
                 };
                 let token = link.as_ref().map_or_else(|| a.turn_token.clone(), |l| format!("{}.{secret}", l.link_id));
                 let done = relay::reply(&self.paths, &token, by_task, &a.text, caller, |link, task_id| {
-                    let store = Store { paths: &self.paths, project: Project::load_id(&self.paths, &link.workspace_id)? };
+                    let store = Store { paths: &self.paths, project: self.shared_project(&link.workspace_id)? };
                     Ok(store.end_web_turn(task_id)? == Status::Done)
                 });
                 if let (Err(e), Some(store), Some(turn)) = (&done, &store, turn) {
@@ -417,9 +432,10 @@ impl Server {
             return err("STALE", "phiên OpenCode của lượt này đã đóng. Dừng lại, không gọi thêm tool");
         }
         let path = value["path"].as_str().map(|p| clip(p, 200));
-        let file = value["attachment_id"].as_str().map(|id| clip(id, 32));
+        let file = value["attachment_id"].as_str().filter(|id| attach::valid_id(id).is_ok()).map(str::to_owned);
+        let turn_id = link.as_ref().and_then(|link| link.turn.as_ref()).map(|turn| turn.id.as_str());
         let asked = Asked::of(name, &value);
-        let mut result = self.run(name, value, client, abort);
+        let mut result = self.run(name, value, client, abort, turn_id);
         // The packet says it too, but by now that is many tool results ago, and an answer left in the chat never arrives.
         if link.is_some()
             && let Ok(done) = &mut result
@@ -435,7 +451,8 @@ impl Server {
             if store.load(&id).is_ok() {
                 if let Some(link) = &link {
                     relay::started(&self.paths, link)?;
-                    if let Some(file) = file.as_ref().filter(|_| result.is_ok()) {
+                    if let Some(file) = file.as_ref().filter(|_| !abort() && result.as_ref().is_ok_and(|r| r["region"].is_null()))
+                    {
                         relay::viewed(&self.paths, link, file)?;
                     }
                 }
@@ -456,7 +473,7 @@ impl Server {
         result
     }
 
-    fn run(&self, name: &str, value: Value, client: &str, abort: &dyn Fn() -> bool) -> Res<Value> {
+    fn run(&self, name: &str, value: Value, client: &str, abort: &dyn Fn() -> bool, turn_id: Option<&str>) -> Res<Value> {
         if name == "ping" {
             let ping: Ping = args(value)?;
             if ping.nonce.is_empty() || ping.nonce.len() > 128 || policy::has_hidden_chars(&ping.nonce) {
@@ -475,7 +492,20 @@ impl Server {
             "view_attachment" => {
                 let a: ViewAttachment = args(value)?;
                 let task = store.authorize(&a.task_token)?;
-                let (mut about, image) = attach::view(&store.dir(&task.task_id).join("attach"), &a.attachment_id)?;
+                attach::valid_id(&a.attachment_id)?;
+                store.log(
+                    &task.task_id,
+                    "attachment_requested",
+                    json!({
+                        "turn_id": turn_id, "receipt": {"id": a.attachment_id, "region": a.region}
+                    }),
+                )?;
+                let attach::View { mut about, image, receipt } =
+                    attach::view(&store.dir(&task.task_id).join("attach"), &a.attachment_id, a.region)?;
+                if abort() {
+                    return err("CANCELLED", "đã hủy yêu cầu xem tệp");
+                }
+                store.attachment_returned(&a.task_token, turn_id, receipt)?;
                 if let Some((mime, data)) = image {
                     about["look"] = json!(
                         "The picture itself is the image block of this result. Look at it before you say anything about it."

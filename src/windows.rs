@@ -1,8 +1,12 @@
-//! The chat windows ntl opened, seen from outside through the X server: which exist, which are minimized, and closing
-//! exactly one. Nothing here can see what is in a window. Without X11 every question is answered with "don't know".
+//! Observe a previously identified browser window through X11 without looking at its tabs or page.
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, StackMode, Window};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, PropMode, StackMode, Window,
+};
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+const MARKER: &str = "_NTL_WINDOW_GENERATION";
 
 struct Display {
     c: RustConnection,
@@ -20,17 +24,22 @@ impl Display {
         Some(self.c.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom)
     }
 
-    fn numbers(&self, window: Window, name: &str) -> Vec<u32> {
-        let read = || {
-            let reply = self.c.get_property(false, window, self.atom(name)?, AtomEnum::ANY, 0, 4096).ok()?.reply().ok()?;
-            Some(reply.value32()?.collect())
-        };
-        read().unwrap_or_default()
+    fn numbers(&self, window: Window, name: &str) -> Option<Vec<u32>> {
+        let reply = self.c.get_property(false, window, self.atom(name)?, AtomEnum::ANY, 0, 4096).ok()?.reply().ok()?;
+        (reply.bytes_after == 0).then_some(())?;
+        Some(reply.value32()?.collect())
     }
 
-    fn ours(&self, pid: u32) -> Vec<Window> {
-        let all = self.numbers(self.root, "_NET_CLIENT_LIST");
-        all.into_iter().filter(|w| self.numbers(*w, "_NET_WM_PID").first() == Some(&pid)).collect()
+    fn ours(&self, pid: u32) -> Option<Vec<Window>> {
+        let all = self.numbers(self.root, "_NET_CLIENT_LIST")?;
+        Some(all.into_iter().filter(|w| self.numbers(*w, "_NET_WM_PID").is_some_and(|ids| ids == [pid])).collect())
+    }
+
+    fn matches(&self, pid: i32, window: Window, marker: &str) -> Option<()> {
+        let pid = u32::try_from(pid).ok()?;
+        self.ours(pid)?.contains(&window).then_some(())?;
+        let value = self.c.get_property(false, window, self.atom(MARKER)?, AtomEnum::STRING, 0, 8).ok()?.reply().ok()?;
+        (value.bytes_after == 0 && value.value == marker.as_bytes()).then_some(())
     }
 
     fn ask(&self, window: Window, name: &str, data: [u32; 5]) -> Option<()> {
@@ -51,22 +60,32 @@ pub fn locked() -> bool {
 
 /// Windows of this browser process, or `None` when there is no X server to ask.
 pub fn of(pid: i32) -> Option<Vec<u32>> {
-    Some(Display::open()?.ours(pid.try_into().ok()?))
+    Display::open()?.ours(pid.try_into().ok()?)
+}
+
+/// Remember which X resource was seen, so reusing the same window ID cannot wake the replacement.
+pub fn mark(pid: i32, window: u32, marker: &str) -> bool {
+    let run = || {
+        let d = Display::open()?;
+        d.ours(pid.try_into().ok()?)?.as_slice().eq(&[window]).then_some(())?;
+        d.c.change_property8(PropMode::REPLACE, window, d.atom(MARKER)?, AtomEnum::STRING, marker.as_bytes()).ok()?.check().ok()
+    };
+    run().is_some()
 }
 
 /// Whether the window is minimized. `None` when it is gone or nobody can tell.
-pub fn hidden(pid: i32, window: u32) -> Option<bool> {
+pub fn hidden(pid: i32, window: u32, marker: &str) -> Option<bool> {
     let d = Display::open()?;
-    d.ours(pid.try_into().ok()?).contains(&window).then_some(())?;
-    Some(d.numbers(window, "_NET_WM_STATE").contains(&d.atom("_NET_WM_STATE_HIDDEN")?))
+    d.matches(pid, window, marker)?;
+    Some(d.numbers(window, "_NET_WM_STATE")?.contains(&d.atom("_NET_WM_STATE_HIDDEN")?))
 }
 
 /// Brings a minimized window back underneath everything else, and leaves the keyboard where it was.
-pub fn wake(pid: i32, window: u32) -> bool {
+pub fn wake(pid: i32, window: u32, marker: &str) -> bool {
     let run = || {
         let d = Display::open()?;
-        d.ours(pid.try_into().ok()?).contains(&window).then_some(())?;
-        let active = d.numbers(d.root, "_NET_ACTIVE_WINDOW").first().copied().filter(|w| *w != 0 && *w != window);
+        d.matches(pid, window, marker)?;
+        let active = d.numbers(d.root, "_NET_ACTIVE_WINDOW").and_then(|w| w.first().copied()).filter(|w| *w != 0 && *w != window);
         d.c.map_window(window).ok()?.check().ok()?;
         d.c.configure_window(window, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW)).ok()?.check().ok()?;
         if let Some(active) = active {
@@ -74,16 +93,6 @@ pub fn wake(pid: i32, window: u32) -> bool {
             d.ask(active, "_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0])?;
         }
         d.c.flush().ok()
-    };
-    run().is_some()
-}
-
-/// Asks one window to close, as its own close button would.
-pub fn close(pid: i32, window: u32) -> bool {
-    let run = || {
-        let d = Display::open()?;
-        d.ours(pid.try_into().ok()?).contains(&window).then_some(())?;
-        d.ask(window, "_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0])
     };
     run().is_some()
 }

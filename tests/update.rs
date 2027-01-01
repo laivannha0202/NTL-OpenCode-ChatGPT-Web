@@ -5,14 +5,15 @@ use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-struct Pkg {
+struct Pkg<'a> {
     version: &'static str,
     target: &'static str,
     glibc: &'static str,
     /// Extra shell run first by the fake `ntl`.
-    script: &'static str,
+    script: &'a str,
 }
 
 const PKG: Pkg = Pkg { version: "9.0.0", target: "x86_64-unknown-linux-gnu", glibc: "GLIBC_2.17", script: "" };
@@ -291,4 +292,245 @@ fn a_request_under_way_in_any_profile_blocks_switching() {
     assert!(!versions(&env).join("current").exists());
     fs::remove_file(link.join("link.json")).unwrap();
     ok(&env, &["activate", "9.0.0", "--yes"]);
+}
+
+struct Feed<'a> {
+    env: &'a Env,
+    source: PathBuf,
+    signer: PathBuf,
+    jail: PathBuf,
+}
+
+impl<'a> Feed<'a> {
+    fn new(env: &'a Env) -> Self {
+        ok(env, &["stage", s(&make(env, &PKG)), "--unsigned"]);
+        ok(env, &["activate", PKG.version, "--yes"]);
+        let source = env.dir.join("feed");
+        fs::create_dir(&source).unwrap();
+        let signer = key(env, "publisher");
+        ok(env, &["trust", s(&signer.with_extension("pub"))]);
+        ok(env, &["feed", s(&source)]);
+        let jail = env.dir.join("fixture-jail");
+        // Only test builds accept this shim. It executes the synthetic package below in a disposable HOME.
+        fs::write(
+            &jail,
+            r#"#!/bin/sh
+while [ "$1" != "--" ]; do
+    if [ "$1" = "--ro-bind" ] && [ "$3" = /ntl ]; then binary=$2; fi
+    if [ "$1" = "--bind" ] && [ "$3" = /home/probe ]; then home=$2; fi
+    shift
+done
+shift 2
+cd "$home" && HOME="$home" XDG_CONFIG_HOME="$home/config" exec "$binary" "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&jail, fs::Permissions::from_mode(0o700)).unwrap();
+        Self { env, source, signer, jail }
+    }
+
+    fn publish(&self, version: &'static str, target: &'static str, glibc: &'static str, extra: &str) -> Value {
+        let schema = br#"{"fixture_schema":1}"#;
+        let mut contract = ok(self.env, &["contract"]);
+        contract["schema_sha256"] = json!(sha(schema));
+        let preamble = format!(
+            r#"
+{extra}
+case "$*" in
+  "--json update contract") echo '{}'; exit 0;;
+  "--json opencode-check") echo '{{"status":"READY"}}'; exit 0;;
+esac
+"#,
+            contract
+        );
+        let top = tree(self.env, &Pkg { version, target, glibc, script: &preamble });
+        fs::create_dir_all(top.join("schema")).unwrap();
+        fs::write(top.join("schema/response.v1.schema.json"), schema).unwrap();
+        let archive = pack(self.env, &top, version);
+        let bytes = fs::read(archive).unwrap();
+        let hash = sha(&bytes);
+        let artifact = format!("ntl-{version}-{hash}.tar.gz");
+        fs::write(self.source.join(&artifact), &bytes).unwrap();
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let manifest = json!({"format":1, "channel":"stable", "issued_at":at, "expires_at":at+2*86_400,
+            "version":version, "target":target, "requires_glibc":glibc, "artifact":artifact,
+            "size":bytes.len(), "sha256":hash, "contract":contract});
+        self.manifest(&manifest, &self.signer);
+        manifest
+    }
+
+    fn manifest(&self, manifest: &Value, signer: &Path) {
+        let path = self.source.join("stable.json");
+        fs::write(&path, manifest.to_string()).unwrap();
+        fs::remove_file(self.source.join("stable.json.sig")).ok();
+        sign(signer, &path);
+    }
+
+    fn command(&self, action: &str) -> Command {
+        let mut command = self.env.command(&["update", action]);
+        command.env("NTL_TEST_UPDATE_JAIL", &self.jail);
+        command
+    }
+
+    fn tick(&self) -> Value {
+        let out = common::parse(self.command("tick").output().unwrap());
+        assert_eq!(out.code, 0, "{}", out.json);
+        out.json
+    }
+
+    fn active(&self) -> PathBuf {
+        fs::read_link(versions(self.env).join("current")).unwrap()
+    }
+
+    fn artifact(&self, manifest: &Value) -> PathBuf {
+        self.source.join(manifest["artifact"].as_str().unwrap())
+    }
+}
+
+fn stdout(out: Output) -> String {
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn u05_signed_tick_switches_only_when_on_and_unpinned() {
+    let env = Env::new();
+    let feed = Feed::new(&env);
+    let candidate = feed.publish("9.1.0", PKG.target, PKG.glibc, "");
+    assert_eq!(feed.tick()["status"], "AUTO_OFF");
+    assert_eq!(feed.active(), Path::new("9.0.0"));
+    ok(&env, &["auto", "on"]);
+    ok(&env, &["pin"]);
+    assert_eq!(feed.tick()["status"], "PINNED");
+    ok(&env, &["pin", "--clear"]);
+    assert_eq!(feed.tick()["status"], "SWITCHED");
+    let active = versions(&env).join("current");
+    assert_eq!(stdout(Command::new(active.join("ntl")).arg("--version").output().unwrap()).trim(), "ntl 9.1.0");
+    let installed: Value =
+        serde_json::from_str(&stdout(Command::new(active.join("ntl")).args(["--json", "update", "contract"]).output().unwrap()))
+            .unwrap();
+    assert_eq!(installed, candidate["contract"]);
+    assert_eq!(sha(&fs::read(active.join("schema/response.v1.schema.json")).unwrap()), installed["schema_sha256"]);
+    assert_eq!(ok(&env, &["status"])["status"], "AUTO_ACTIVE");
+    assert_eq!(feed.tick()["status"], "NOT_DUE");
+    fs::write(env.dir.join("clock"), "86401").unwrap();
+    assert_eq!(feed.tick()["status"], "CURRENT");
+    assert_eq!(ok(&env, &["rollback", "--yes"])["current"], "9.0.0");
+    assert_eq!(feed.tick()["status"], "PINNED");
+}
+
+#[test]
+fn u06_feed_rejects_bad_origin_content_and_replay() {
+    let env = Env::new();
+    assert_eq!(ok(&env, &["check"])["status"], "NO_TRUSTED_FEED");
+    let feed = Feed::new(&env);
+    let manifest = feed.publish("9.1.0", PKG.target, PKG.glibc, "");
+    feed.manifest(&manifest, &key(&env, "foreign"));
+    refused(&env, &["check"], "UNAUTHORIZED");
+    let mut expired = manifest.clone();
+    expired["issued_at"] = json!(1);
+    expired["expires_at"] = json!(2);
+    feed.manifest(&expired, &feed.signer);
+    refused(&env, &["check"], "EXPIRED");
+    feed.manifest(&manifest, &feed.signer);
+    let artifact = feed.artifact(&manifest);
+    let original = fs::read(&artifact).unwrap();
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    fs::write(&artifact, &changed).unwrap();
+    refused(&env, &["check"], "UNAUTHORIZED");
+    fs::remove_file(&artifact).unwrap();
+    refused(&env, &["check"], "IO");
+    symlink("/dev/zero", &artifact).unwrap();
+    refused(&env, &["check"], "IO");
+    fs::remove_file(&artifact).unwrap();
+
+    let broken = b"signed but not an archive";
+    let mut invalid = manifest.clone();
+    let hash = sha(broken);
+    invalid["sha256"] = json!(hash);
+    invalid["artifact"] = json!(format!("ntl-9.1.0-{hash}.tar.gz"));
+    invalid["size"] = json!(broken.len());
+    fs::write(feed.artifact(&invalid), broken).unwrap();
+    feed.manifest(&invalid, &feed.signer);
+    refused(&env, &["check"], "SCHEMA");
+    feed.publish("9.2.0", "aarch64-unknown-linux-gnu", PKG.glibc, "");
+    refused(&env, &["check"], "INCOMPATIBLE");
+    feed.publish("9.3.0", PKG.target, "GLIBC_99.0", "");
+    refused(&env, &["check"], "INCOMPATIBLE");
+    feed.publish("8.9.0", PKG.target, PKG.glibc, "");
+    refused(&env, &["check"], "REPLAY");
+    assert_eq!(feed.active(), Path::new("9.0.0"));
+}
+
+#[test]
+fn u07_concurrent_tick_and_open_session_do_not_switch_or_touch_attachment() {
+    let env = Env::new();
+    let feed = Feed::new(&env);
+    feed.publish("9.1.0", PKG.target, PKG.glibc, "");
+    ok(&env, &["auto", "on"]);
+    let locks = env.dir.join("state/ntl/locks");
+    let scheduler = fs::File::open(locks.join("update.lock")).unwrap();
+    scheduler.lock().unwrap();
+    assert_eq!(feed.tick()["status"], "CHECK_IN_PROGRESS");
+    drop(scheduler);
+    let lease = fs::File::open(locks.join("update-activation.lock")).unwrap();
+    lease.lock_shared().unwrap();
+    let attachment = env.dir.join("state/ntl/staged-image");
+    fs::write(&attachment, b"image bytes").unwrap();
+    assert_eq!(feed.tick()["status"], "DEFERRED_BUSY");
+    assert_eq!(feed.active(), Path::new("9.0.0"));
+    assert_eq!(fs::read(&attachment).unwrap(), b"image bytes");
+    assert_eq!(feed.tick()["status"], "NOT_DUE");
+    drop(lease);
+    fs::write(env.dir.join("clock"), "301").unwrap();
+    assert_eq!(feed.tick()["status"], "SWITCHED");
+    assert_eq!(fs::read(&attachment).unwrap(), b"image bytes");
+}
+
+#[test]
+fn u08_interrupted_activation_recovers_or_quarantines_by_hash() {
+    for (fault, changes_pointer, corrupt_after_switch) in [
+        ("before-stage-rename", false, false),
+        ("before-update-pointer", false, false),
+        ("after-update-pointer", true, false),
+        ("after-update-pointer", true, true),
+    ] {
+        let env = Env::new();
+        let feed = Feed::new(&env);
+        let release = feed.publish("9.1.0", PKG.target, PKG.glibc, "");
+        ok(&env, &["auto", "on"]);
+        let crash = feed.command("tick").env("NTL_FAULT", fault).output().unwrap();
+        assert_eq!(crash.status.code(), Some(86), "{fault}: {}", String::from_utf8_lossy(&crash.stdout));
+        assert_eq!(feed.active(), Path::new(if changes_pointer { "9.1.0" } else { "9.0.0" }));
+        if corrupt_after_switch {
+            fs::write(versions(&env).join("9.1.0/schema/response.v1.schema.json"), "changed").unwrap();
+            let out = common::parse(feed.command("tick").output().unwrap());
+            assert_eq!(out.json["error"], "ROLLED_BACK");
+            assert_eq!(feed.active(), Path::new("9.0.0"));
+            assert_eq!(ok(&env, &["status"])["quarantined_sha256"], release["sha256"]);
+            refused(&env, &["check"], "QUARANTINED");
+        } else {
+            fs::write(env.dir.join("clock"), "86401").unwrap();
+            let result = feed.tick();
+            if changes_pointer {
+                assert_eq!(result["status"], "CURRENT");
+            } else {
+                assert_eq!(result["status"], "SWITCHED");
+            }
+            assert_eq!(feed.active(), Path::new("9.1.0"));
+        }
+        assert!(!entries(&env).iter().any(|e| e.starts_with(".stage-")));
+    }
+
+    let env = Env::new();
+    let feed = Feed::new(&env);
+    feed.publish("9.1.0", PKG.target, PKG.glibc, "");
+    ok(&env, &["auto", "on"]);
+    let disk = common::parse(feed.command("tick").env("NTL_BROKEN", "update-pointer").output().unwrap());
+    assert_eq!(disk.json["error"], "IO");
+    assert_eq!(feed.active(), Path::new("9.0.0"));
+    assert_eq!(feed.tick()["status"], "NOT_DUE");
+    fs::write(env.dir.join("clock"), "86401").unwrap();
+    assert_eq!(feed.tick()["status"], "SWITCHED");
 }

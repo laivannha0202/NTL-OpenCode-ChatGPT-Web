@@ -3,11 +3,12 @@
 //! The runtime key is typed once into a hidden prompt and kept in one private file, or, when the user asks, in the
 //! desktop's Secret Service. Only tunnel-client is told where it is; ntl never puts it on a command line, in an
 //! environment or in a log. ntl creates nothing on the Platform.
+use crate::browser::ProcessIdentity;
 use crate::capability::find_program;
 use crate::config::Paths;
 use crate::guard::{KEEP_ENV, KEEP_NETWORK_ENV};
 use crate::util::{Res, atomic_write, err, io, now, private_dir, sha256, started};
-use rustix::process::{Pid, Signal, getuid, kill_process};
+use rustix::process::{Pid, Signal, getuid};
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -266,11 +267,8 @@ pub fn setup(
     if running(paths).is_some() {
         return err("STATE", "tunnel đang chạy. Chạy trước: ntl tunnel stop");
     }
-    let moved = load(paths).is_ok_and(|old| old.tunnel_id != tunnel_id);
-    let old = saved(paths);
-    let before = old.as_ref().map(|c| c.key_store);
-    let store = store.or(before).unwrap_or_default();
-    if store == KeyStore::Keyring {
+    let key_store = store.or_else(|| saved(paths).map(|c| c.key_store)).unwrap_or_default();
+    if key_store == KeyStore::Keyring {
         // Fails before the user is asked for a key that could not be kept.
         secret_tool(&["--help"], None)?;
     }
@@ -284,6 +282,18 @@ pub fn setup(
     }
     if key.starts_with("sk-admin") {
         return err("POLICY", "đây là admin key, quá rộng. Tạo runtime key giới hạn Tunnels Read + Use. Chưa lưu gì");
+    }
+    let _binding = crate::browser::binding_lock(paths)?;
+    let _lock = lifecycle_lock(paths)?;
+    if running(paths).is_some() {
+        return err("STATE", "tunnel đang chạy. Chạy trước: ntl tunnel stop");
+    }
+    let old = saved(paths);
+    let moved = old.as_ref().is_none_or(|c| c.tunnel_id != tunnel_id || c.control_plane != control_plane);
+    let store = key_store;
+    if moved {
+        // This now leads to a different binding, even when the prior tunnel was external to ntl.
+        crate::evidence::account_changed(paths)?;
     }
     match store {
         KeyStore::File => atomic_write(&key_path(paths), key.as_bytes(), 0o600)?,
@@ -302,28 +312,55 @@ pub fn setup(
             keyring_clear(paths, Some(&old.tunnel_id))?;
         }
     }
-    if moved {
-        // Another tunnel may lead to another workspace. Cards and proofs made through the old one end here.
-        crate::evidence::account_changed(paths)?;
-    }
     Ok(json!({"saved": true, "client": config.client, "client_version": known, "key_store": store,
         "client_checksum": if known.is_some() { "khớp bản phát hành chính thức" } else { "UNKNOWN: không có trong danh sách đã kiểm tra" },
         "next": "ntl tunnel start"}))
 }
 
-/// The process recorded by `start`, if it still is that process.
-fn running(paths: &Paths) -> Option<Pid> {
-    let pid: i32 = fs::read_to_string(run_dir(paths).join("pid")).ok()?.trim().parse().ok()?;
+#[derive(Serialize, Deserialize)]
+struct Generation {
+    process: ProcessIdentity,
+    leased: bool,
+}
+
+fn generation(paths: &Paths) -> Option<Generation> {
+    serde_json::from_slice(&fs::read(run_dir(paths).join("generation.json")).ok()?).ok()
+}
+
+fn record(paths: &Paths, process: ProcessIdentity, leased: bool) -> Res<()> {
+    let g = Generation { process, leased };
+    atomic_write(&run_dir(paths).join("generation.json"), &serde_json::to_vec(&g).expect("serializable"), 0o600)
+}
+
+fn matched_generation(paths: &Paths, running: &ProcessIdentity) -> Option<Generation> {
+    generation(paths).filter(|g| g.process == *running)
+}
+
+/// `pid` is kept for interoperability with earlier versions, not as proof of ownership.
+fn running(paths: &Paths) -> Option<ProcessIdentity> {
+    let dir = run_dir(paths);
+    let pid: i32 = fs::read_to_string(dir.join("pid")).ok()?.trim().parse().ok()?;
+    let process = ProcessIdentity::read(Pid::from_raw(pid)?)?;
     let args = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let socket = run_dir(paths).join("health.sock");
-    let ours = args.split(|b| *b == 0).any(|a| a == socket.to_string_lossy().as_bytes());
+    let socket = dir.join("health.sock");
+    let mut args = args.split(|b| *b == 0);
+    let ours = args.any(|arg| arg == b"--health.unix-socket") && args.next() == Some(socket.as_os_str().as_encoded_bytes());
     let owner = fs::metadata(format!("/proc/{pid}")).ok()?.uid();
-    (ours && owner == getuid().as_raw()).then(|| Pid::from_raw(pid)).flatten()
+    (ours && owner == getuid().as_raw() && process.live()).then_some(process)
+}
+
+/// A legacy client may have left only a listener. Do not treat that profile as idle for updates.
+pub(crate) fn is_running(paths: &Paths) -> bool {
+    running(paths).is_some() || UnixStream::connect(run_dir(paths).join("health.sock")).is_ok()
+}
+
+pub(crate) fn has_lease(paths: &Paths) -> bool {
+    running(paths).is_some_and(|p| matched_generation(paths, &p).is_some_and(|g| g.leased))
 }
 
 /// When the running client started, in seconds.
 pub fn since(paths: &Paths) -> Option<u64> {
-    started(running(paths)?)
+    started(running(paths)?.pid())
 }
 
 /// The body of a page of the client's own health server, if it answers 200.
@@ -373,29 +410,30 @@ fn stopped_path(paths: &Paths) -> PathBuf {
     run_dir(paths).join("stopped")
 }
 
-/// Brings back a tunnel that died or went deaf while OpenCode is open. Returns whether it had to.
-pub fn revive(paths: &Paths) -> Res<bool> {
-    if !configured(paths) || stopped_path(paths).exists() || (running(paths).is_some() && !stalled(paths)) {
-        return Ok(false);
+/// Only a managed tunnel may be restarted by an OpenCode session.
+pub(crate) fn revive_leased(paths: &Paths, active: impl Fn() -> bool) -> Res<()> {
+    if !configured(paths) || stopped_path(paths).exists() || running(paths).is_some_and(|_| !has_lease(paths) || !stalled(paths))
+    {
+        return Ok(());
     }
-    start(paths, false).map(|_| true)
+    start_leased(paths, active)
 }
 
 /// The machine slept. A client from before may poll on a dead connection for minutes, so it has to prove otherwise now.
 /// Leaves a note of how long it took until OpenAI answered again.
-pub fn woke(paths: &Paths) -> Res<()> {
+pub(crate) fn woke_leased(paths: &Paths, active: impl Fn() -> bool) -> Res<()> {
     let at = now();
-    if !configured(paths) || stopped_path(paths).exists() {
+    if !configured(paths) || stopped_path(paths).exists() || !has_lease(paths) || !active() {
         return Ok(());
     }
     let heard = || polled_at(paths).is_some_and(|heard| heard >= at);
     let end = Instant::now() + WAKE_LIMIT;
-    while running(paths).is_some() && !heard() && Instant::now() < end {
+    while active() && has_lease(paths) && !heard() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(500));
     }
     let restarted = !heard();
-    if restarted {
-        launch(paths, false, at)?;
+    if restarted && active() {
+        launch(paths, false, at, Some(&active))?;
     }
     let note = json!({"woke_at": at, "ready_at": now(), "restarted": restarted});
     atomic_write(&run_dir(paths).join("wake.json"), &serde_json::to_vec(&note).expect("serializable"), 0o600)
@@ -430,27 +468,54 @@ pub fn other_build(paths: &Paths) -> bool {
 
 /// Starts the tunnel unless it runs already, and waits until OpenAI has accepted the key.
 pub fn start(paths: &Paths, mock: bool) -> Res<Value> {
-    launch(paths, mock, 0)
+    launch(paths, mock, 0, None)
 }
 
-/// `since`: a client that is older and has heard nothing from then on is replaced.
-fn launch(paths: &Paths, mock: bool, since: u64) -> Res<Value> {
-    let config = load(paths)?;
+pub(crate) fn start_leased(paths: &Paths, active: impl Fn() -> bool) -> Res<()> {
+    launch(paths, false, 0, Some(&active)).map(|_| ())
+}
+
+fn lifecycle_lock(paths: &Paths) -> Res<File> {
     let dir = run_dir(paths);
     private_dir(&dir)?;
     let lock =
         OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join("lock")).map_err(io("lock"))?;
     lock.lock().map_err(io("lock"))?;
-    let _ = fs::remove_file(stopped_path(paths));
-    // Another version left running may not know what this one writes. Not while it carries somebody's request.
-    let serves = serving()?;
-    let same = fs::read_to_string(dir.join("serves")).is_ok_and(|s| s == serves);
-    // Another session may have replaced it while this one waited for the lock.
-    if stalled(paths) || heard_at(paths).is_some_and(|at| at < since) || (!same && !crate::relay::any_busy(paths)) {
-        end(paths)?;
+    Ok(lock)
+}
+
+/// `since`: an owned client that is older and has heard nothing from then on may be replaced.
+fn launch(paths: &Paths, mock: bool, since: u64, active: Option<&dyn Fn() -> bool>) -> Res<Value> {
+    let _lock = lifecycle_lock(paths)?;
+    let leased = active.is_some();
+    if let Some(active) = active {
+        if !active() || stopped_path(paths).exists() {
+            return Ok(json!({"started": false}));
+        }
+    } else {
+        remove_file(&stopped_path(paths))?;
     }
-    if running(paths).is_some() {
-        return Ok(status(paths));
+    let config = load(paths)?;
+    let dir = run_dir(paths);
+    let serves = serving()?;
+    if let Some(process) = running(paths) {
+        let known = matched_generation(paths, &process);
+        if leased && known.as_ref().is_none_or(|g| !g.leased) {
+            return Ok(status(paths));
+        }
+        let same = fs::read_to_string(dir.join("serves")).is_ok_and(|s| s == serves);
+        if !same && crate::browser::pending(paths) {
+            return Ok(status(paths));
+        }
+        if stalled(paths) || heard_at(paths).is_some_and(|at| at < since) || !same {
+            end(paths, &process)?;
+        } else {
+            if !leased && known.is_some_and(|g| g.leased) {
+                // Explicitly kept by the user from this point on, not by a terminal's lease.
+                record(paths, process, false)?;
+            }
+            return Ok(status(paths));
+        }
     }
     if sha256(&fs::read(&config.client).map_err(io(config.client.display()))?) != config.client_sha256 {
         return err("POLICY", "tunnel-client đã đổi từ lúc cài đặt. Kiểm tra checksum rồi chạy lại: ntl tunnel setup");
@@ -467,9 +532,16 @@ fn launch(paths: &Paths, mock: bool, since: u64) -> Res<Value> {
         KeyStore::Keyring => Some(runtime_key(paths, &config.tunnel_id)?),
     };
     let key_file = temporary.as_ref().map_or_else(|| key_path(paths), |t| t.0.clone());
+    if active.is_some_and(|active| !active()) {
+        return Ok(json!({"started": false}));
+    }
+    let socket = dir.join("health.sock");
+    if UnixStream::connect(&socket).is_ok() {
+        return err("BUSY", "health.sock thuộc tunnel chưa xác minh; ntl không thay thế");
+    }
+    remove_file(&socket)?;
     let log = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(dir.join("client.log"));
     let log: File = log.map_err(io("client.log"))?;
-    let _ = fs::remove_file(dir.join("health.sock"));
     let mut c = Command::new(&config.client);
     c.env_clear().envs(std::env::vars_os().filter(|(k, _)| {
         k.to_str().is_some_and(|k| KEEP_ENV.contains(&k) || KEEP_NETWORK_ENV.contains(&k) || k.starts_with("LC_"))
@@ -488,8 +560,23 @@ fn launch(paths: &Paths, mock: bool, since: u64) -> Res<Value> {
     }
     c.current_dir(&dir).stdin(Stdio::null()).stdout(log.try_clone().map_err(io("client.log"))?).stderr(log).process_group(0);
     let mut child = c.spawn().map_err(io(config.client.display()))?;
-    atomic_write(&dir.join("pid"), child.id().to_string().as_bytes(), 0o600)?;
-    atomic_write(&dir.join("serves"), serves.as_bytes(), 0o600)?;
+    let registered = (|| {
+        let process = i32::try_from(child.id())
+            .ok()
+            .and_then(Pid::from_raw)
+            .and_then(ProcessIdentity::read)
+            .ok_or_else(|| std::io::Error::other("không đọc được PID tunnel"))
+            .map_err(io(config.client.display()))?;
+        record(paths, process, leased)?;
+        atomic_write(&dir.join("pid"), child.id().to_string().as_bytes(), 0o600)?;
+        atomic_write(&dir.join("serves"), serves.as_bytes(), 0o600)
+    })();
+    if let Err(e) = registered {
+        let _ = child.kill();
+        let _ = child.wait();
+        clear_process_files(paths);
+        return Err(e);
+    }
     let end = Instant::now() + START_LIMIT;
     loop {
         let answers = answers(paths);
@@ -501,7 +588,7 @@ fn launch(paths: &Paths, mock: bool, since: u64) -> Res<Value> {
         if ended || refused.is_some() || Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = fs::remove_file(dir.join("pid"));
+            clear_process_files(paths);
             let (code, why) = refusal(refused);
             return err(code, format!("tunnel-client không sẵn sàng: {why}. Xem {}", dir.join("client.log").display()));
         }
@@ -511,37 +598,68 @@ fn launch(paths: &Paths, mock: bool, since: u64) -> Res<Value> {
 
 /// ChatGPT cannot reach this machine after this.
 pub fn stop(paths: &Paths) -> Res<Value> {
-    private_dir(&run_dir(paths))?;
+    let _lock = lifecycle_lock(paths)?;
+    stop_locked(paths)
+}
+
+fn stop_locked(paths: &Paths) -> Res<Value> {
     atomic_write(&stopped_path(paths), b"", 0o600)?;
     // Left behind only by a `start` that was killed.
     if let Some(path) = runtime_key_path(paths) {
         remove_runtime_key(&path);
     }
-    Ok(json!({"running": false, "stopped": end(paths)?}))
+    let stopped = if let Some(process) = running(paths) { end(paths, &process)? } else { false };
+    Ok(json!({"running": false, "stopped": stopped}))
 }
 
-fn end(paths: &Paths) -> Res<bool> {
-    let Some(pid) = running(paths) else { return Ok(false) };
-    let kill = |signal| kill_process(pid, signal).map_err(|e| io("dừng tunnel")(e.into()));
-    kill(Signal::TERM)?;
-    let end = Instant::now() + Duration::from_secs(8);
-    while running(paths).is_some() {
-        if Instant::now() >= end {
-            kill(Signal::KILL)?;
+pub(crate) fn cleanup_leased(paths: &Paths) -> Res<()> {
+    let _lock = lifecycle_lock(paths)?;
+    if let Some(process) = running(paths).filter(|p| matched_generation(paths, p).is_some_and(|g| g.leased)) {
+        end(paths, &process)?;
+    }
+    Ok(())
+}
+
+fn clear_process_files(paths: &Paths) {
+    for name in ["pid", "serves", "generation.json"] {
+        let _ = fs::remove_file(run_dir(paths).join(name));
+    }
+}
+
+fn end(paths: &Paths, process: &ProcessIdentity) -> Res<bool> {
+    let signaled = process.signal(Signal::TERM)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while process.live() {
+        if Instant::now() >= deadline {
+            // This exact process still owns the generation, including when suspended and unable to handle TERM.
+            process.signal(Signal::KILL)?;
+            let killed = Instant::now() + Duration::from_secs(1);
+            while process.live() {
+                if Instant::now() >= killed {
+                    return err("BUSY", "tunnel-client chưa dừng; không ghi đè tiến trình hoặc socket");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    for file in ["pid", "serves"] {
-        let _ = fs::remove_file(run_dir(paths).join(file));
-    }
-    Ok(true)
+    clear_process_files(paths);
+    Ok(signaled)
 }
 
 pub fn status(paths: &Paths) -> Value {
-    let (pid, stalled) = (running(paths), stalled(paths));
+    let (process, stalled) = (running(paths), stalled(paths));
+    let pid = process.as_ref().map(ProcessIdentity::pid);
     let store = saved(paths).map(|c| c.key_store);
+    let mut lease = crate::browser::lease_status(paths);
+    lease["ownership"] = json!(match process {
+        Some(p) if matched_generation(paths, &p).is_some_and(|g| g.leased) => "MANAGED",
+        Some(_) => "BORROWED",
+        None => "NONE",
+    });
     json!({
+        "lease": lease,
         "key_store": store, "key_limits": store.map(KeyStore::limits),
         "configured": configured(paths), "running": pid.is_some(), "pid": pid.map(Pid::as_raw_nonzero),
         "live": pid.is_some() && healthy(paths, "/healthz"), "ready": pid.is_some() && !stalled && healthy(paths, "/readyz"),
@@ -559,7 +677,12 @@ fn remove_file(path: &Path) -> Res<()> {
 
 /// Stops the tunnel and deletes the key here. The key and the tunnel on the Platform are the user's to delete.
 pub fn forget(paths: &Paths) -> Res<Value> {
-    stop(paths)?;
+    let _binding = crate::browser::binding_lock(paths)?;
+    let _lock = lifecycle_lock(paths)?;
+    stop_locked(paths)?;
+    if saved(paths).is_some() {
+        crate::evidence::account_changed(paths)?;
+    }
     // Asked only when the key was put there, so a machine without a keyring can still forget a file.
     if saved(paths).is_some_and(|c| c.key_store == KeyStore::Keyring) {
         keyring_clear(paths, None)?;

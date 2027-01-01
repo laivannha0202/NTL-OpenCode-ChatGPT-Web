@@ -4,7 +4,7 @@
 //! construction and only content never seen before is parsed. A file whose working copy differs from its index entry,
 //! such as one a patch just changed, is parsed from disk every time and never cached.
 use crate::config::Paths;
-use crate::context::shareable;
+use crate::context::{ignored, shareable};
 use crate::patch::Root;
 use crate::policy;
 use crate::select;
@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// A cache written by another version is rebuilt, because the patterns or the secret rules may have changed.
-const HEADER: &str = concat!("ntl-index 1 ", env!("CARGO_PKG_VERSION"), " ");
+const HEADER: &str = concat!("ntl-index 2 ", env!("CARGO_PKG_VERSION"), " ");
 /// Symbols of content that none of the last few trees holds are dropped. One bit per tree in an entry's mask.
 const TREES: usize = 4;
 const MAX_NAME: usize = 128;
@@ -33,7 +33,11 @@ fn listed(path: &str) -> bool {
 /// Tracked files whose working copy holds `text`, in the order Git lists them. Git reads the files with every core,
 /// so a caller only has to open the few that can answer.
 pub fn grep_files(worktree: &Path, text: &str, word: bool) -> Res<Vec<String>> {
-    let mut args = vec!["grep", "--no-recurse-submodules", "-l", "-z", "-F"];
+    grep_visible(worktree, text, word, &ignored(worktree, &[])?)
+}
+
+fn grep_visible(worktree: &Path, text: &str, word: bool, excluded: &HashSet<String>) -> Res<Vec<String>> {
+    let mut args = vec!["grep", "--threads", "8", "--no-recurse-submodules", "-l", "-z", "-F"];
     if word {
         args.push("-w");
     }
@@ -44,7 +48,12 @@ pub fn grep_files(worktree: &Path, text: &str, word: bool) -> Res<Vec<String>> {
         Err(e) if e.message == "git grep: " => vec![],
         Err(e) => return Err(e),
     };
-    Ok(out.split(|b| *b == 0).filter_map(|p| std::str::from_utf8(p).ok()).filter(|p| listed(p)).map(str::to_string).collect())
+    Ok(out
+        .split(|b| *b == 0)
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .filter(|p| listed(p) && !excluded.contains(*p))
+        .map(str::to_string)
+        .collect())
 }
 
 /// The parser a path gets. `""` has no extension and may be a shell script; `None` is never read.
@@ -263,27 +272,30 @@ impl<'a> Cache<'a> {
 
 struct File<'a> {
     path: &'a str,
+    stat_untrusted: bool,
     /// `blob.language`, for files that have a parser.
     key: Option<(String, &'static str)>,
 }
 
-/// `ls-files --stage -z`: every tracked regular file that may be shared, with the blob Git holds for it.
-fn files(listing: &[u8]) -> Vec<File<'_>> {
-    let mut out: Vec<File> = listing
+/// `ls-files -v --stage -z`: Git labels entries hidden from its normal working-file diff.
+fn files<'a>(listing: &'a [u8], excluded: &HashSet<String>) -> Vec<File<'a>> {
+    listing
         .split(|b| *b == 0)
-        .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('\t'))
-        .filter(|(meta, path)| meta.starts_with("100") && listed(path))
-        .map(|(meta, path)| {
-            let blob = meta.split(' ').nth(1).unwrap_or("");
-            File { path, key: language(path).map(|lang| (format!("{blob}.{lang}"), lang)) }
+        .filter_map(|entry| {
+            let (meta, path) = std::str::from_utf8(entry).ok()?.split_once('\t')?;
+            let (flag, meta) = meta.split_once(' ')?;
+            let (mode, meta) = meta.split_once(' ')?;
+            let (blob, stage) = meta.split_once(' ')?;
+            (mode.starts_with("100") && stage == "0" && listed(path) && !excluded.contains(path)).then(|| File {
+                path,
+                stat_untrusted: flag != "H",
+                key: language(path).map(|lang| (format!("{blob}.{lang}"), lang)),
+            })
         })
-        .collect();
-    // A conflicted file has one entry per side.
-    out.dedup_by(|a, b| a.path == b.path);
-    out
+        .collect()
 }
 
-const LISTING: &[&str] = &["ls-files", "-z", "--stage", "--"];
+const LISTING: &[&str] = &["ls-files", "-v", "-z", "--stage", "--"];
 
 /// Paths whose working copy is not what the index holds.
 fn modified(worktree: &Path) -> Res<HashSet<String>> {
@@ -343,7 +355,7 @@ fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &[u8], 
     let (mut wanted, mut asked) = (vec![], HashSet::new());
     for file in files {
         let Some((key, lang)) = &file.key else { continue };
-        let changed = dirty.contains(file.path);
+        let changed = file.stat_untrusted || dirty.contains(file.path);
         if changed || (!cache.entries.contains_key(key.as_str()) && asked.insert(key.as_str())) {
             wanted.push((file.path, *lang, (!changed).then_some(key.as_str())));
         }
@@ -382,7 +394,9 @@ fn scan<'a>(paths: &Paths, workspace_id: &str, worktree: &Path, listing: &[u8], 
         let Some((key, _)) = &file.key else { continue };
         let symbols = own.get(file.path).map(String::as_str).or_else(|| {
             // A modified file that could not be read has no symbols; its committed ones would be wrong.
-            (!dirty.contains(file.path)).then(|| cache.entries.get(key.as_str()).map(|(_, s)| s.as_ref())).flatten()
+            (!file.stat_untrusted && !dirty.contains(file.path))
+                .then(|| cache.entries.get(key.as_str()).map(|(_, s)| s.as_ref()))
+                .flatten()
         });
         let Some(symbols) = symbols else { continue };
         indexed += 1;
@@ -420,6 +434,9 @@ struct Texts<'a> {
 
 impl<'a> Texts<'a> {
     fn get(&mut self, path: &'a str) -> Option<&(String, String)> {
+        if self.read.len() == 8 && !self.read.contains_key(path) {
+            self.read.clear();
+        }
         self.read.entry(path).or_insert_with(|| shareable(&self.root, path).ok()).as_ref()
     }
 }
@@ -432,9 +449,10 @@ pub fn find(paths: &Paths, workspace_id: &str, worktree: &Path, name: &str, limi
     }
     let limit = limit.clamp(1, MAX_LIMIT);
     let listing = git(worktree, LISTING)?;
-    let tracked = files(&listing);
+    let excluded = ignored(worktree, &[])?;
+    let tracked = files(&listing, &excluded);
     let (scanned, mentions) = std::thread::scope(|scope| {
-        let mentions = scope.spawn(|| grep_files(worktree, name, true));
+        let mentions = scope.spawn(|| grep_visible(worktree, name, true, &excluded));
         (scan(paths, workspace_id, worktree, &listing, &tracked, name), mentions.join().expect("git does not panic"))
     });
     let (Scan { definitions, parsed, indexed }, mentions) = (scanned?, mentions?);

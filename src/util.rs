@@ -101,7 +101,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Res<()> {
         let mut f = OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path)?;
+        fs::File::open(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()
     })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -109,7 +110,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Res<()> {
     written.map_err(io(path.display()))
 }
 
-/// Makes the names in a directory survive a power cut. `atomic_write` only promises that for the content.
+/// Makes directory changes outside `atomic_write` survive a power cut.
 pub fn sync_dir(path: &Path) -> Res<()> {
     fs::File::open(path).and_then(|d| d.sync_all()).map_err(io(path.display()))
 }

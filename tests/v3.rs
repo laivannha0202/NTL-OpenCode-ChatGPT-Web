@@ -26,7 +26,7 @@ fn a_follow_up_answers_from_evidence_and_can_change_code_again() {
     assert_eq!((&asked["generation"], &asked["status"]), (&json!(3), &json!("WAITING_USER")), "{asked}");
     let text = packet(&asked);
     // Earlier request, changed line and the real result are there; the unchanged test file is only named.
-    assert!(text.contains("Yêu cầu 1: sửa calc.py") && text.contains("calc.py dòng 6") && text.contains("Passed"), "{text}");
+    assert!(text.contains("Yêu cầu gốc: sửa calc.py") && text.contains("calc.py dòng 6") && text.contains("Passed"), "{text}");
     assert!(text.contains("path=tests/test_calc.py") && !text.contains("class AddTest"), "{text}");
 
     let mut answer = env.response(&task, json!([]));

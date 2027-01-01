@@ -69,7 +69,7 @@ const lost = (error) => error.code === "CLOSED" || error.code === "UNAUTHORIZED"
 async function report(turn_id, outcome) {
   for (let failures = 0; ;) {
     try {
-      return (await tool("relay_sent", { turn_id, outcome })).open
+      return await tool("relay_sent", { turn_id, outcome })
     } catch (error) {
       if (lost(error)) throw error
       say("Mất kết nối tới máy của bạn. Đang thử lại…")
@@ -94,11 +94,14 @@ async function deliver(turn) {
       say("ChatGPT chưa nhận tin tự động. Bấm nút để gửi.")
       const still = async () => (await next()).turn_id === turn.turn_id
       if (!(await click("Gửi yêu cầu này vào đoạn chat", still))) return
-      if (!(await report(turn.turn_id, "clicked"))) return
+      const ack = await report(turn.receipt_id || turn.turn_id, "clicked")
+      if (!ack.open || !ack.dispatch) return
+      turn = ack.dispatch
     }
     say("Đang gửi yêu cầu. Nếu ChatGPT hỏi, bạn tự quyết định.")
-    const outcome = await send(turn.text)
-    const open = await report(turn.turn_id, outcome)
+    if (turn.requested_mode === "think" && turn.mode_source !== "SIMULATED_HOST") return
+    const outcome = await send(turn.text, begins ? { "openai/message": { target: "active", send: true } } : undefined)
+    const { open } = await report(turn.receipt_id || turn.turn_id, outcome)
     // Refused means nothing was posted. From here only the user's own click may post it.
     if (outcome !== "refused" || !open) return
     asks = true
@@ -111,10 +114,11 @@ const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toSt
 let got = "", begins = false
 const next = () => tool("relay_next", { view: view + (begins ? "+new" : ""), got, hidden: document.hidden }, 20)
 
-/** Posts the request of another OpenCode session into a new chat, the way the host documents for apps. ntl gave it to one card only. */
+/** Only an opaque one-use invitation may pass through a different conversation. */
 async function begin(pair) {
   say("Đang mở đoạn chat mới cho một phiên OpenCode khác. Nếu ChatGPT hỏi, bạn tự quyết định.")
-  await report(pair.id, await send(pair.text, { "openai/message": { target: "new" } }))
+  if (!/^@ntl Gọi open_relay với code [a-f0-9]{16}\.[a-f0-9]{24}$/.test(pair.text)) return
+  await report(pair.id, await send(pair.text, { "openai/message": { target: "new", send: true } }))
 }
 
 async function run() {
@@ -130,7 +134,10 @@ async function run() {
         if (await click("ChatGPT đã dừng, nhận yêu cầu mới", still)) await report(turn.stopped, "stopped")
       } else if (turn.turn_id) await deliver(turn)
       else if (turn.pair) await begin(turn.pair)
-      else if (turn.standby) {
+      else if (turn.mode_status === "WAITING_FOR_THINK") {
+        say("Chưa xác minh được Think cho tin này. Chưa gửi; xem OpenCode.")
+        await pause(5000)
+      } else if (turn.standby) {
         say("Thẻ khác của đoạn chat này đang nhận yêu cầu. Thẻ này trực thay khi cần.")
         await pause(8000)
       } else {

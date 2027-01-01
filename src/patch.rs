@@ -1,11 +1,11 @@
 //! Strict unified-diff application and symlink-proof file access inside a worktree.
 use crate::config::Project;
 use crate::policy;
-use crate::util::{NtlError, Res, err, random_hex, sha256};
+use crate::util::{NtlError, Res, atomic_write, err, fault, io, private_dir, random_hex, sha256, sync_dir};
 use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
@@ -55,20 +55,23 @@ impl Root {
 
     /// Bytes and permission bits of a regular, singly linked file.
     pub fn read(&self, rel: &str) -> Res<(Vec<u8>, u32)> {
+        self.read_limited(rel, MAX_FILE)
+    }
+
+    pub(crate) fn read_limited(&self, rel: &str, limit: u64) -> Res<(Vec<u8>, u32)> {
         policy::check_path(rel)?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        read_fd(rfs::openat2(&self.0, rel, flags, Mode::empty(), RESOLVE).map_err(os(rel))?, rel)
+        read_fd(rfs::openat2(&self.0, rel, flags, Mode::empty(), RESOLVE).map_err(os(rel))?, rel, limit)
     }
 
     fn parent(&self, rel: &str, create: bool) -> Res<OwnedFd> {
         let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
         let mut dir = self.0.try_clone().map_err(crate::util::io(rel))?;
-        let mut parts: Vec<&str> = rel.split('/').collect();
-        parts.pop();
-        for part in parts {
+        for part in rel.rsplit_once('/').into_iter().flat_map(|(parent, _)| parent.split('/')) {
             if create {
                 match rfs::mkdirat(&dir, part, Mode::from_raw_mode(0o755)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
+                    Ok(()) => rfs::fsync(&dir).map_err(os(rel))?,
+                    Err(Errno::EXIST) => {}
                     Err(e) => return Err(os(rel)(e)),
                 }
             }
@@ -87,12 +90,14 @@ impl Root {
         let mut file = File::from(rfs::openat(&dir, &tmp, flags, Mode::from_raw_mode(mode)).map_err(os(rel))?);
         let result = (|| {
             file.write_all(bytes).map_err(crate::util::io(rel))?;
+            // The process umask must not silently change an existing file's permissions.
+            rfs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(os(rel))?;
             file.sync_all().map_err(crate::util::io(rel))?;
             match expected {
                 Some(hash) => {
                     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
                     let now = rfs::openat(&dir, name, flags, Mode::empty()).map_err(os(rel))?;
-                    if sha256(&read_fd(now, rel)?.0) != hash {
+                    if sha256(&read_fd(now, rel, MAX_FILE)?.0) != hash {
                         return err("STALE", format!("{rel}: nội dung đổi giữa lúc kiểm tra và lúc ghi"));
                     }
                     rfs::renameat(&dir, &tmp, &dir, name).map_err(os(rel))
@@ -117,9 +122,111 @@ impl Root {
         let dir = self.parent(rel, false)?;
         rfs::unlinkat(&dir, rel.rsplit('/').next().unwrap_or(rel), AtFlags::empty()).map_err(os(rel))
     }
+
+    fn sync_parent(&self, rel: &str) -> Res<()> {
+        rfs::fsync(self.parent(rel, false)?).map_err(os(rel))
+    }
 }
 
-fn read_fd(fd: OwnedFd, rel: &str) -> Res<(Vec<u8>, u32)> {
+/// Files the user approved for the main tree. The prior working copy is not the Git index.
+pub(crate) struct Promotion<'a> {
+    pub path: &'a str,
+    pub old: Option<(Vec<u8>, u32)>,
+    pub new: Vec<u8>,
+    pub mode: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PromotionEntry {
+    path: String,
+    old: Option<(String, u32)>,
+    new: (String, u32),
+}
+
+pub(crate) fn promotion_pending(dir: &Path) -> bool {
+    dir.join("intent.json").exists()
+}
+
+fn close_promotion(dir: &Path) -> Res<()> {
+    fs::remove_file(dir.join("intent.json")).map_err(io("take intent"))?;
+    sync_dir(dir)?;
+    // The marker, not the backup directory, defines whether there is anything to recover.
+    let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// Restore only paths still holding exactly this transaction's bytes and mode.
+pub(crate) fn rollback_promotion(root: &Root, dir: &Path) -> Res<()> {
+    let bytes = fs::read(dir.join("intent.json")).map_err(io("take intent"))?;
+    let entries: Vec<PromotionEntry> = serde_json::from_slice(&bytes)
+        .map_err(|e| NtlError { code: "RECOVERY", message: format!("không đọc được sổ áp bản vá: {e}") })?;
+    let mut conflict = None;
+    for (i, entry) in entries.iter().enumerate().rev() {
+        let current = match root.read(&entry.path) {
+            Ok((bytes, mode)) => Some((sha256(&bytes), mode)),
+            Err(e) if e.code == "NOT_FOUND" => None,
+            Err(e) => {
+                conflict = Some(e.message);
+                continue;
+            }
+        };
+        if current == entry.old {
+            continue;
+        }
+        if current.as_ref() != Some(&entry.new) {
+            conflict = Some(format!("{} đã đổi; giữ nguyên cả cây chính và bản sao lưu", entry.path));
+            continue;
+        }
+        match &entry.old {
+            Some((hash, mode)) => {
+                let bytes = fs::read(dir.join(i.to_string())).map_err(io("take backup"))?;
+                if sha256(&bytes) != *hash {
+                    return err("RECOVERY", format!("{}: bản sao lưu không khớp hash", entry.path));
+                }
+                root.write(&entry.path, Some(&entry.new.0), &bytes, *mode)?;
+            }
+            None => root.remove(&entry.path, &entry.new.0)?,
+        }
+        root.sync_parent(&entry.path)?;
+    }
+    if let Some(message) = conflict {
+        return err("CONFLICT", format!("{message}. Sao lưu: {}", dir.display()));
+    }
+    close_promotion(dir)
+}
+
+pub(crate) fn promote(root: &Root, dir: &Path, plan: &[Promotion<'_>], record: impl FnOnce() -> Res<()>) -> Res<()> {
+    private_dir(dir)?;
+    let mut entries = Vec::with_capacity(plan.len());
+    for (i, file) in plan.iter().enumerate() {
+        let old = if let Some((bytes, mode)) = &file.old {
+            atomic_write(&dir.join(i.to_string()), bytes, 0o600)?;
+            Some((sha256(bytes), *mode))
+        } else {
+            None
+        };
+        entries.push(PromotionEntry { path: file.path.to_string(), old, new: (sha256(&file.new), file.mode) });
+    }
+    atomic_write(&dir.join("intent.json"), &serde_json::to_vec(&entries).expect("serializable"), 0o600)?;
+    sync_dir(dir)?;
+    sync_dir(dir.parent().expect("promotion backup has a parent"))?;
+    let result = (|| {
+        for (file, entry) in plan.iter().zip(&entries) {
+            let expected = entry.old.as_ref().map(|(hash, _)| hash.as_str());
+            root.write(file.path, expected, &file.new, file.mode)?;
+            root.sync_parent(file.path)?;
+            fault("take-after-write");
+        }
+        record()
+    })();
+    if let Err(error) = result {
+        rollback_promotion(root, dir)?;
+        return Err(error);
+    }
+    close_promotion(dir)
+}
+
+fn read_fd(fd: OwnedFd, rel: &str, limit: u64) -> Res<(Vec<u8>, u32)> {
     let stat = rfs::fstat(fd.as_fd()).map_err(os(rel))?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return err("PATH", format!("{rel}: không phải tệp thường"));
@@ -127,11 +234,15 @@ fn read_fd(fd: OwnedFd, rel: &str) -> Res<(Vec<u8>, u32)> {
     if stat.st_nlink != 1 {
         return err("PATH", format!("{rel}: có hardlink"));
     }
-    if stat.st_size as u64 > MAX_FILE {
-        return err("LIMIT", format!("{rel}: lớn hơn {} KiB", MAX_FILE / 1024));
+    let too_large = || err("LIMIT", format!("{rel}: lớn hơn {limit} byte"));
+    if stat.st_size as u64 > limit {
+        return too_large();
     }
     let mut bytes = Vec::with_capacity(stat.st_size as usize);
-    File::from(fd).take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(crate::util::io(rel))?;
+    File::from(fd).take(limit + 1).read_to_end(&mut bytes).map_err(crate::util::io(rel))?;
+    if bytes.len() as u64 > limit {
+        return too_large();
+    }
     Ok((bytes, stat.st_mode & 0o777))
 }
 

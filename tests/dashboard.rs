@@ -112,7 +112,7 @@ impl Dash {
     }
 
     fn get(&self, who: &Signed, path: &str) -> Answer {
-        self.send("GET", path, &[("Cookie", &who.cookie)], "")
+        self.send("GET", path, &[("Cookie", &who.cookie), ("X-NTL-CSRF", &who.csrf)], "")
     }
 
     fn post(&self, who: &Signed, path: &str, body: Value) -> Answer {
@@ -252,6 +252,37 @@ fn only_the_browser_whose_number_was_typed_gets_in_once_and_not_for_long() {
     let who = dash.sign_in();
     assert_eq!(dash.post(&who, "/api/logout", json!({})).status, 200);
     assert_eq!(dash.get(&who, "/api/session").status, 401);
+}
+
+#[test]
+fn an_old_dashboard_tab_cannot_follow_profile_switches_or_borrow_a_new_cookie() {
+    let dash = Dash::start(Env::ready(&[]));
+    let first = dash.sign_in();
+    let added = dash.env.ntl(&["profile", "add", "B"]).json;
+    let id = added["id"].as_str().unwrap();
+    assert_eq!(dash.get(&first, "/api/page/overview").json()["projects"], 1);
+    assert_eq!(dash.post(&first, "/api/unlock", json!({"on": true})).status, 200);
+    let switched = dash.post(&first, "/api/action", json!({"action": "profile.use", "profile": id}));
+    assert_eq!(switched.json()["result"]["active"], id);
+    assert_eq!(dash.get(&first, "/api/page/overview").status, 401);
+    assert_eq!(dash.post(&first, "/api/action", json!({"action": "tunnel.stop"})).status, 401);
+
+    let second = dash.sign_in();
+    assert_eq!(dash.get(&second, "/api/page/overview").json()["projects"], 0);
+    assert_eq!(dash.post(&second, "/api/action", json!({"action": "tunnel.stop"})).status, 403);
+    let old_tab = Signed { csrf: first.csrf.clone(), cookie: second.cookie.clone() };
+    assert_eq!(dash.get(&old_tab, "/api/page/overview").status, 401);
+    assert_eq!(dash.get(&second, "/api/page/overview").status, 200);
+
+    assert_eq!(dash.env.ntl(&["profile", "use", "default"]).json["active"], "default");
+    assert_eq!(dash.get(&second, "/api/session").status, 401);
+    assert_eq!(dash.get(&first, "/api/session").status, 401);
+    let back = dash.sign_in();
+    assert_eq!(dash.get(&back, "/api/page/overview").json()["projects"], 1);
+
+    // Binding changes invalidate authorization even without a profile alias change.
+    fs::write(dash.env.dir.join("state/ntl/account-epoch"), "rotated-by-binding").unwrap();
+    assert_eq!(dash.get(&back, "/api/session").status, 401);
 }
 
 #[test]

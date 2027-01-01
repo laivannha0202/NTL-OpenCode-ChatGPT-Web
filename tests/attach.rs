@@ -1,5 +1,10 @@
 //! `ntl attach` as a user meets it: what reaches the tray, what is changed on the way, and what is refused.
 mod common;
+#[path = "common/web.rs"]
+mod web;
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use serde_json::json;
 
 use common::Env;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
@@ -175,12 +180,120 @@ fn a_pdf_gives_page_images_and_its_text() {
     let items = add(&env, &[&file(&env, "doc.pdf", &pdf(2))]);
     let seen: Vec<_> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["kind"].as_str().unwrap())).collect();
     assert_eq!(seen, [("doc.pdf (trang 1)", "pdf_page"), ("doc.pdf (trang 2)", "pdf_page"), ("doc.pdf", "pdf_text")]);
-    // 300×144 points at 110 dpi.
-    assert_eq!((items[0]["width"].as_u64(), items[0]["height"].as_u64()), (Some(459), Some(220)));
+    assert_eq!((&items[0]["page"], &items[0]["page_count"]), (&json!(1), &json!(2)));
+    assert_eq!((&items[1]["page"], &items[1]["page_count"]), (&json!(2), &json!(2)));
     let page = image::load_from_memory(&fs::read(stored(&env, &items[0])).unwrap()).unwrap().into_luma8();
     assert!(page.pixels().any(|p| p[0] < 100), "the page is blank");
     let text = fs::read_to_string(stored(&env, &items[2])).unwrap();
     assert!(text.contains("Xin chao trang 1") && text.contains("Xin chao trang 2"), "{text}");
+}
+
+const PDF_B: &[u8] = include_bytes!("fixtures/pdf-v621/b.pdf");
+const PDF_C: &[u8] = include_bytes!("fixtures/pdf-v621/c.pdf");
+
+#[test]
+fn rotated_small_marks_survive_the_cropbox_and_blank_scan_has_no_text() {
+    let env = Env::new();
+    let scan = file(&env, "tài liệu C.pdf", PDF_C);
+    let blank = file(&env, "trang trắng.pdf", include_bytes!("fixtures/pdf-v621/blank.pdf"));
+    let items = add(&env, &[&scan, &blank]);
+    assert_eq!(items.iter().map(|v| v["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["pdf_page"; 2]);
+    let photo = |item| image::load_from_memory(&fs::read(stored(&env, item)).unwrap()).unwrap().into_rgb8();
+    let rotated = photo(&items[0]);
+    assert!(rotated.width() > rotated.height(), "90-degree rotation must be applied");
+    let yellow = |p: &Rgb<u8>| p[0] > 200 && p[1] > 160 && p[2] < 50;
+    assert!(
+        rotated.enumerate_pixels().any(|(x, y, p)| x > rotated.width() * 9 / 10 && y > rotated.height() * 9 / 10 && yellow(p)),
+        "marker next to the rotated bottom right was lost"
+    );
+    assert!(photo(&items[1]).pixels().all(|p| p.0 == [255; 3]));
+}
+
+#[test]
+fn pdf_receipts_match_the_actual_mcp_images_without_counting_duplicate_or_partial_views() {
+    let web = web::Web::new();
+    let pdf = file(&web.env, "tài liệu B.pdf", PDF_B);
+    let tray = web.attach("doc", &["add", &pdf]);
+    assert_eq!(tray["items"].as_array().unwrap().len(), 2, "image-only PDF: no text result");
+    let host = web.host(json!([web::ask("doc", 'a', web::with("xem PDF và ảnh", &[web::png(300)]))]), &[]);
+    let mut mcp = common::Mcp::with(&web.env, web::MOCK, "it-pdf");
+    let card = web.pair(&mut mcp, "doc");
+    let (message, task, token) = web::receive(&mut mcp, &card);
+    let turn = web.turn("doc");
+    let ids = web::named(&message);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(&ids[1..], [tray["items"][0]["id"].as_str().unwrap(), tray["items"][1]["id"].as_str().unwrap()]);
+    let mut view = |id: &str, region: Value| {
+        let reply = mcp.request(
+            "tools/call",
+            json!({
+                "name": "view_attachment", "arguments": {"task_token": task, "attachment_id": id, "region": region},
+            }),
+        );
+        let result = &reply["result"];
+        let data = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["type"] == "image")
+            .unwrap_or_else(|| panic!("{reply}"));
+        let blob = BASE64_STANDARD.decode(data["data"].as_str().unwrap()).unwrap();
+        let image = image::load_from_memory(&blob).unwrap().into_rgb8();
+        (result["structuredContent"].clone(), common::sha(&blob), image)
+    };
+    let (first, full_hash, blue) = view(&ids[1], Value::Null);
+    assert_eq!((&first["page"], &first["page_count"]), (&json!(1), &json!(2)));
+    assert_eq!(blue.height(), 1568);
+    let marker = blue.get_pixel(blue.width() * 7 / 10, blue.height() * 44 / 100);
+    assert!(marker[2] > 200 && marker[1] < 100 && marker[0] < 70);
+    assert_eq!(view(&ids[1], Value::Null).1, full_hash);
+    let region = json!({"x": 650, "y": 400, "width": 100, "height": 100});
+    let (second, crop_hash, green) = view(&ids[2], region.clone());
+    assert_eq!((&second["page"], &second["region"]), (&json!(2), &region));
+    assert!(green.height() > 1568 / 10, "crop should use the higher-resolution stored page");
+    let marker = green.get_pixel(green.width() / 2, green.height() / 2);
+    assert!(marker[1] > 120 && marker[2] < 90 && marker[0] < 70);
+    assert_eq!(
+        mcp.call(
+            "view_attachment",
+            json!({"task_token": task, "attachment_id": ids[2],
+        "region": {"x": 900, "y": 0, "width": 120, "height": 10}})
+        ),
+        Err("SCHEMA".into())
+    );
+    assert_eq!(web.turn("doc")["viewed"], json!([ids[1]]), "a crop alone or duplicate preview doesn't count as a full page");
+    assert_eq!(web::reply(&mut mcp, &token, "Tôi chỉ xem được một trang đầy đủ.").unwrap()["accepted"], true);
+    assert_eq!(web::reply(&mut mcp, &token, "Tôi chỉ xem được một trang đầy đủ.").unwrap()["accepted"], true);
+    let shown = host.wait(0, "CHƯA MỞ");
+    let missed = shown.split_once("CHƯA MỞ").unwrap().1;
+    assert!(missed.contains("trang 2") && !missed.contains("trang 1"), "{shown}");
+    let report = web.env.ntl(&["report"]).json;
+    let receipts = report["turn"]["attachment_events"].as_array().unwrap();
+    let returns: Vec<_> = receipts.iter().filter(|e| e["event"] == "attachment_returned").collect();
+    assert_eq!(returns.len(), 3);
+    assert_eq!(returns[0]["detail"]["receipt"]["sha256"], full_hash);
+    assert_eq!(returns[2]["detail"]["receipt"]["sha256"], crop_hash);
+    assert_eq!(returns[2]["detail"]["receipt"]["source_sha256"], common::sha(PDF_B));
+    assert!(returns.iter().all(|e| e["detail"]["turn_id"] == turn["id"]));
+    assert!(receipts.iter().all(|e| !e.to_string().contains("tài liệu")));
+    assert_eq!(host.exit(), 0);
+    mcp.close();
+}
+
+#[test]
+fn an_invalid_last_file_leaves_the_previous_tray_intact() {
+    let env = Env::new();
+    let p = file(&env, "giữ lại.txt", b"keep");
+    let held = add(&env, &[&p]);
+    let good = file(&env, "trang hợp lệ.pdf", PDF_B);
+    let last = file(&env, "lỗi.pdf", include_bytes!("fixtures/pdf-v621/damaged.pdf"));
+    let refused = attach(&env, "s", &["add", &good, &last]);
+    assert_eq!(refused.json["error"], "BAD_FILE");
+    let remaining = attach(&env, "s", &["list"]).json["items"].clone();
+    let mut expected = json!(held);
+    assert!(remaining[0]["expires_in_s"].as_u64().unwrap() <= expected[0]["expires_in_s"].as_u64().unwrap());
+    expected[0]["expires_in_s"] = remaining[0]["expires_in_s"].clone();
+    assert_eq!(remaining, expected);
 }
 
 #[test]
@@ -190,6 +303,8 @@ fn pdfs_that_are_too_long_or_broken_are_refused() {
     assert_eq!(code, "LIMIT");
     assert!(message.contains("11 trang"), "{message}");
     assert_eq!(refused(&env, &file(&env, "bad.pdf", b"%PDF-1.4\nnot really")).0, "BAD_FILE");
+    let locked = file(&env, "locked.pdf", include_bytes!("fixtures/pdf-v621/locked.pdf"));
+    assert_eq!(refused(&env, &locked).0, "PDF_ENCRYPTED");
 }
 
 #[test]

@@ -306,13 +306,15 @@ fn parse(id: &str, text: &str) -> Res<Skill> {
 
 fn number(version: &str) -> Option<[u64; 3]> {
     let mut out = [0; 3];
-    for (i, part) in version.split('.').enumerate() {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+    let mut parts = version.split('.');
+    for value in &mut out {
+        let part = parts.next()?;
+        if part.is_empty() || (part.len() > 1 && part.starts_with('0')) || !part.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        *out.get_mut(i)? = part.parse().ok()?;
+        *value = part.parse().ok()?;
     }
-    Some(out)
+    parts.next().is_none().then_some(out)
 }
 
 /// The names in a directory that holds only regular, non-executable files and real directories.
@@ -337,12 +339,12 @@ fn entries(dir: &Path) -> Res<Vec<(String, bool)>> {
     Ok(out)
 }
 
-fn read_text(path: &Path, max: u64) -> Res<String> {
-    let size = fs::symlink_metadata(path).map_err(io(path.display()))?.len();
-    if size > max {
-        return err("LIMIT", format!("{} dài {size} byte, tối đa {max}", path.display()));
+fn read_text(root: &crate::patch::Root, rel: &str, max: u64) -> Res<String> {
+    let (bytes, mode) = root.read_limited(rel, max)?;
+    if mode & 0o111 != 0 {
+        return err("PATH", format!("không nhận tệp chạy được: {rel}"));
     }
-    fs::read_to_string(path).map_err(io(path.display()))
+    String::from_utf8(bytes).map_err(|_| crate::util::NtlError { code: "SCHEMA", message: format!("{rel}: không phải UTF-8") })
 }
 
 fn bundle(dir: &Path) -> Res<Bundle> {
@@ -356,10 +358,11 @@ fn bundle(dir: &Path) -> Res<Bundle> {
     let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
     check_id(&id)?;
     let refused = |name: &str| err("PATH", format!("skill chỉ được có SKILL.md và references/*.md, không nhận: {name}"));
+    let root = crate::patch::Root::open(&dir)?;
     let mut files = vec![];
     for (name, is_dir) in entries(&dir)? {
         match (name.as_str(), is_dir) {
-            ("SKILL.md", false) => files.push((name, read_text(&dir.join("SKILL.md"), MAX_FILE)?)),
+            ("SKILL.md", false) => files.push((name, read_text(&root, "SKILL.md", MAX_FILE)?)),
             ("references", true) => {
                 let references = entries(&dir.join(&name))?;
                 if references.len() > MAX_REFERENCES {
@@ -370,7 +373,7 @@ fn bundle(dir: &Path) -> Res<Bundle> {
                     if is_dir || file.starts_with('.') || !file.ends_with(".md") {
                         return refused(&rel);
                     }
-                    let text = read_text(&dir.join(&rel), MAX_BODY as u64)?;
+                    let text = read_text(&root, &rel, MAX_BODY as u64)?;
                     files.push((rel, text));
                 }
             }
@@ -479,7 +482,8 @@ fn catalog(paths: &Paths, project: Option<&Project>) -> Vec<Entry> {
 fn pick(paths: &Paths, project: Option<&Project>, request: &str) -> Option<Chosen> {
     let chosen = |e: Entry, why: String| {
         let skill = e.skill.filter(|_| e.state == "enabled")?;
-        let references = files(paths, project, &e.id, e.scope).into_iter().map(|(name, _)| name).filter(|n| n != "SKILL.md");
+        let references =
+            files(paths, project, &e.id, e.scope, &e.sha256).into_iter().map(|(name, _)| name).filter(|n| n != "SKILL.md");
         Some(Chosen { references: references.collect(), id: e.id, version: e.version, why, body: skill.body })
     };
     // `@id` is a call by name; `@src/a.rs`, `@README.md` and addresses are not.
@@ -541,20 +545,21 @@ fn pick(paths: &Paths, project: Option<&Project>, request: &str) -> Option<Chose
 }
 
 /// The files of an installed skill, as they were when the user agreed to it.
-fn files(paths: &Paths, project: Option<&Project>, id: &str, scope: &str) -> Vec<(String, String)> {
+fn files(paths: &Paths, project: Option<&Project>, id: &str, scope: &str, expected: &str) -> Vec<(String, String)> {
     let root = match (scope, project) {
         ("user", _) => user_root(paths),
         ("project", Some(project)) => project_root(paths, project),
         _ => return vec![],
     };
-    let agreed = record(&root, id).map(|r| r.current.sha256);
-    bundle(&root.join(id)).ok().filter(|b| Some(&b.sha256) == agreed.as_ref()).map_or_else(Vec::new, |b| b.files)
+    bundle(&root.join(id)).ok().filter(|b| b.sha256 == expected).map_or_else(Vec::new, |b| b.files)
 }
 
 /// One reference of the skill a task was given. `None`: there is no such file, or the skill was changed or turned off.
 pub fn reference(paths: &Paths, project: &Project, id: &str, version: &str, name: &str) -> Option<String> {
     let entry = catalog(paths, Some(project)).into_iter().find(|e| e.id == id && e.version == version && e.state == "enabled")?;
-    let found = files(paths, Some(project), id, entry.scope).into_iter().find(|(file, _)| file == name && name != "SKILL.md");
+    let found = files(paths, Some(project), id, entry.scope, &entry.sha256)
+        .into_iter()
+        .find(|(file, _)| file == name && name != "SKILL.md");
     found.map(|(_, text)| text)
 }
 

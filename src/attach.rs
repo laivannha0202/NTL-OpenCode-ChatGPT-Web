@@ -34,12 +34,15 @@ const MAX_PAGES: usize = 10;
 const MAX_ALL_PAGES: usize = 40;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_SIDE: u32 = 1568;
+const PDF_SIDE: u32 = 2304;
+// One 24-bit PNG page at PDF_SIDE, with room for PNG framing and deflate overhead.
+const MAX_POPPLER_PAGE: usize = 3 * PDF_SIDE as usize * PDF_SIDE as usize + 256 * 1024;
 const KEEP_PNG: usize = 3 * 512 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 const MAX_NAME: usize = 80;
 const PER_FILE: Duration = Duration::from_secs(20);
 /// Ten page images, their text and the header fit many times over.
-const MAX_REPLY: usize = 64 * 1024 * 1024;
+const MAX_REPLY: usize = MAX_PAGES * MAX_IMAGE + MAX_TEXT + 16 * 1024;
 const TRAY_TTL: u64 = 3600;
 const PDF_TOOLS: [&str; 3] = ["/usr/bin/pdfinfo", "/usr/bin/pdftoppm", "/usr/bin/pdftotext"];
 
@@ -63,6 +66,31 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Page {
+    number: usize,
+    total: usize,
+}
+
+/// Thousandths of the rendered page, measured from its top left after PDF rotation.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl Region {
+    fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.x.saturating_add(self.width) <= 1000
+            && self.y.saturating_add(self.height) <= 1000
+    }
+}
+
 pub struct Media {
     /// The name ChatGPT asks for it by.
     pub id: String,
@@ -80,6 +108,7 @@ pub struct Media {
     pub width: u32,
     pub height: u32,
     pub source_sha256: String,
+    page: Option<Page>,
     /// What was changed on the way, in words for the user. Empty when nothing is worth saying.
     pub note: String,
 }
@@ -93,6 +122,7 @@ struct Part {
     height: u32,
     len: usize,
     note: String,
+    page: Option<Page>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -268,12 +298,21 @@ pub fn prepare(inputs: Vec<Input>) -> Res<Vec<Media>> {
                 width: part.width,
                 height: part.height,
                 source_sha256: source.clone(),
+                page: part.page,
                 note: part.note,
             })
         };
         match format {
             Format::Text => {
-                let part = Part { kind: Kind::Text, mime: "text/plain".into(), width: 0, height: 0, len: 0, note: String::new() };
+                let part = Part {
+                    kind: Kind::Text,
+                    mime: "text/plain".into(),
+                    width: 0,
+                    height: 0,
+                    len: 0,
+                    note: String::new(),
+                    page: None,
+                };
                 out.push(media(name, part, bytes)?);
             }
             Format::Image => {
@@ -282,32 +321,22 @@ pub fn prepare(inputs: Vec<Input>) -> Res<Vec<Media>> {
                 }
             }
             Format::Pdf => {
-                let parts = sandboxed("pdf", &name, &bytes)?;
-                let pages = parts.len().saturating_sub(1);
-                for (i, (mut part, mut data)) in parts.into_iter().enumerate() {
-                    let title = if part.kind == Kind::PdfPage {
-                        part.note = format!("trang {}/{pages}", i + 1);
-                        let tail = format!(" (trang {})", i + 1);
+                for (part, data) in sandboxed("pdf", &name, &bytes)? {
+                    let title = if let Some(page) = part.page {
+                        let tail = format!(" (trang {})", page.number);
                         shorten(&name, MAX_NAME - tail.chars().count()) + &tail
                     } else {
-                        let text = String::from_utf8_lossy(&data);
-                        if policy::has_secret(&text) {
+                        if policy::has_secret(&String::from_utf8_lossy(&data)) {
                             return err("SECRET", format!("{name}: PDF có vẻ chứa khóa hoặc mật khẩu, ntl không gửi đi"));
                         }
-                        if text.trim().is_empty() {
-                            part.note = "PDF không có lớp chữ (có thể là bản quét)".into();
-                        } else if text.len() > MAX_TEXT {
-                            part.note = "chữ đã được cắt bớt".into();
-                        }
-                        data = clip(&text, MAX_TEXT - 100).into_bytes();
                         name.clone()
                     };
                     out.push(media(title, part, data)?);
                 }
             }
         }
+        fits(Load::of_media(&out), Load::default())?;
     }
-    fits(Load::of_media(&out), Load::default())?;
     Ok(out)
 }
 
@@ -418,7 +447,11 @@ pub fn worker(mode: &str) -> ExitCode {
     if std::io::stdin().lock().take(MAX_FILE as u64).read_to_end(&mut bytes).is_err() {
         return ExitCode::FAILURE;
     }
-    let done = if mode == "pdf" { render_pdf(&bytes) } else { render_image(&bytes).map(|one| vec![one]) };
+    let done = match mode {
+        "pdf" => render_pdf(&bytes),
+        "image" => render_image(&bytes).map(|one| vec![one]),
+        _ => pdf_view_worker(mode, &bytes).map(|one| vec![one]),
+    };
     let (error, parts, blobs) = match done {
         Ok(items) => {
             let (parts, blobs): (Vec<_>, Vec<_>) = items.into_iter().unzip();
@@ -485,7 +518,7 @@ fn render_image(bytes: &[u8]) -> Res<(Part, Vec<u8>)> {
     }
     picture.apply_orientation(orientation);
     let (mime, width, height, data) = encode(picture, format == ImageFormat::Jpeg)?;
-    Ok((Part { kind: Kind::Image, mime: mime.into(), width, height, len: data.len(), note }, data))
+    Ok((Part { kind: Kind::Image, mime: mime.into(), width, height, len: data.len(), note, page: None }, data))
 }
 
 /// PNG for screenshots and line art while it stays small, otherwise JPEG. A JPEG source is a photo already.
@@ -527,22 +560,66 @@ fn encode(picture: DynamicImage, photo: bool) -> Res<(&'static str, u32, u32, Ve
 }
 
 /// One poppler tool on the copy in the sandbox's /tmp. None of them runs a document's JavaScript.
-fn poppler(tool: &str, args: &[&str]) -> Res<Vec<u8>> {
-    let out = Command::new(tool).args(args).stdin(Stdio::null()).output().map_err(io(tool))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else if String::from_utf8_lossy(&out.stderr).contains("Incorrect password") {
+fn poppler(tool: &str, args: &[&str], max: usize) -> Res<(Vec<u8>, bool)> {
+    let mut cmd = Command::new(tool);
+    cmd.args(args);
+    let (status, mut out, errors) = collect(cmd, &[], max)?;
+    if out.len() > max {
+        // A bounded prefix is useful only to text extraction. Other callers reject the truncated result.
+        out.truncate(max);
+        Ok((out, true))
+    } else if status.success() {
+        Ok((out, false))
+    } else if errors.contains("Incorrect password") {
         err("PDF_ENCRYPTED", "PDF được mã hóa. Bỏ mật khẩu rồi thử lại")
     } else {
         err("BAD_FILE", "PDF hỏng hoặc quá lớn, không đọc được")
     }
 }
 
+fn pdf_picture(bytes: &[u8]) -> Res<DynamicImage> {
+    let decoder =
+        ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(io("trang PDF"))?.into_decoder().map_err(damaged)?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width.max(height) > PDF_SIDE {
+        return err("LIMIT", "trang PDF vượt giới hạn kích thước ảnh");
+    }
+    DynamicImage::from_decoder(decoder).map_err(damaged)
+}
+
+fn pdf_view_worker(mode: &str, bytes: &[u8]) -> Res<(Part, Vec<u8>)> {
+    let region = if mode == "pdf-view" {
+        None
+    } else if let Some(coords) = mode.strip_prefix("pdf-view:")
+        && let [Ok(x), Ok(y), Ok(width), Ok(height)] = coords.split(':').map(str::parse).collect::<Vec<_>>()[..]
+        && (Region { x, y, width, height }).valid()
+    {
+        Some(Region { x, y, width, height })
+    } else {
+        return err("BAD_FILE", "vùng PDF không hợp lệ");
+    };
+    let mut page = pdf_picture(bytes)?;
+    if let Some(r) = region {
+        let (w, h) = (page.width(), page.height());
+        let (x, y) = (r.x * w / 1000, r.y * h / 1000);
+        let (right, bottom) = (((r.x + r.width) * w).div_ceil(1000), ((r.y + r.height) * h).div_ceil(1000));
+        page = page.crop_imm(x, y, right - x, bottom - y);
+    } else if page.width().max(page.height()) > MAX_SIDE {
+        page = page.resize(MAX_SIDE, MAX_SIDE, FilterType::Lanczos3);
+    }
+    let (mime, width, height, data) = encode(page, false)?;
+    Ok((Part { kind: Kind::PdfPage, mime: mime.into(), width, height, len: data.len(), note: String::new(), page: None }, data))
+}
+
 fn render_pdf(bytes: &[u8]) -> Res<Vec<(Part, Vec<u8>)>> {
     let [info, to_ppm, to_text] = PDF_TOOLS;
     let file = "/tmp/in.pdf";
     fs::write(file, bytes).map_err(io(file))?;
-    let about = String::from_utf8_lossy(&poppler(info, &[file])?).into_owned();
+    let (about, truncated) = poppler(info, &[file], 64 * 1024)?;
+    if truncated {
+        return err("LIMIT", "thông tin PDF quá lớn");
+    }
+    let about = String::from_utf8_lossy(&about);
     let field = |key: &str| about.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
     if field("Encrypted:").is_some_and(|v| v.starts_with("yes")) {
         return err("PDF_ENCRYPTED", "PDF được mã hóa. Bỏ mật khẩu và giới hạn quyền rồi thử lại");
@@ -553,29 +630,45 @@ fn render_pdf(bytes: &[u8]) -> Res<Vec<(Part, Vec<u8>)>> {
     if pages > MAX_PAGES {
         return err("LIMIT", format!("PDF có {pages} trang, tối đa {MAX_PAGES}. Tách lấy các trang cần gửi"));
     }
-    poppler(to_ppm, &["-r", "110", "-png", file, "/tmp/page"])?;
-    // Page numbers are zero padded to the same width, so names sort in page order.
-    let mut images: Vec<PathBuf> = fs::read_dir("/tmp")
-        .map_err(io("/tmp"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "png"))
-        .collect();
-    images.sort();
-    if images.len() != pages {
-        return err("BAD_FILE", "PDF hỏng, không dựng được đủ các trang");
+
+    let side = PDF_SIDE.to_string();
+    let mut out = Vec::with_capacity(pages + 1);
+    for number in 1..=pages {
+        let n = number.to_string();
+        // Poppler bounds the canvas before allocating it. Render a single known page to stdout, not an unbounded set of files.
+        let (png, truncated) = poppler(
+            to_ppm,
+            &["-f", &n, "-l", &n, "-singlefile", "-scale-to", &side, "-cropbox", "-png", file],
+            MAX_POPPLER_PAGE,
+        )?;
+        if truncated {
+            return err("LIMIT", "ảnh trang PDF quá lớn");
+        }
+        let (mime, width, height, data) = encode(pdf_picture(&png)?, false)?;
+        out.push((
+            Part {
+                kind: Kind::PdfPage,
+                mime: mime.into(),
+                width,
+                height,
+                len: data.len(),
+                note: format!("trang {number}/{pages}"),
+                page: Some(Page { number, total: pages }),
+            },
+            data,
+        ));
     }
-    let mut out = vec![];
-    for image in images {
-        let (mut part, data) = render_image(&fs::read(&image).map_err(io("trang PDF"))?)?;
-        part.kind = Kind::PdfPage;
-        out.push((part, data));
-    }
-    let text = poppler(to_text, &["-layout", file, "-"])?;
+
+    let (text, truncated) = poppler(to_text, &["-cropbox", "-layout", file, "-"], MAX_TEXT - 100)?;
     // A scan has no text, only a form feed for every page.
     if text.iter().any(|b| !b.is_ascii_whitespace()) {
-        let part =
-            Part { kind: Kind::PdfText, mime: "text/plain".into(), width: 0, height: 0, len: text.len(), note: String::new() };
-        out.push((part, text));
+        let text = String::from_utf8_lossy(&text);
+        let text = clip(&text, MAX_TEXT - 100).into_bytes();
+        let note = if truncated { "lớp chữ đã được cắt bớt".into() } else { String::new() };
+        out.push((
+            Part { kind: Kind::PdfText, mime: "text/plain".into(), width: 0, height: 0, len: text.len(), note, page: None },
+            text,
+        ));
     }
     Ok(out)
 }
@@ -591,6 +684,10 @@ struct Meta {
     height: u32,
     bytes: usize,
     source_sha256: String,
+    #[serde(default)]
+    payload_sha256: Option<String>,
+    #[serde(default)]
+    page: Option<Page>,
     note: String,
     added: u64,
     order: u64,
@@ -613,11 +710,12 @@ impl Meta {
     fn summary(&self) -> Value {
         json!({"id": self.id, "name": self.name, "kind": self.kind, "mime": self.mime, "width": self.width,
             "height": self.height, "bytes": self.bytes, "source_bytes": self.source_bytes, "input": self.input,
+            "page": self.page.map(|p| p.number), "page_count": self.page.map(|p| p.total),
             "mode": self.mode, "from": if self.tray { "tray" } else { "direct" }})
     }
 }
 
-fn valid_id(id: &str) -> Res<()> {
+pub(crate) fn valid_id(id: &str) -> Res<()> {
     let hex = id.strip_prefix("att_").unwrap_or("");
     if hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(())
@@ -677,6 +775,8 @@ fn store_for(paths: &Paths, dir: &Path, media: &[Media], mode: Option<WebMode>) 
                 height: m.height,
                 bytes: m.bytes.len(),
                 source_sha256: m.source_sha256.clone(),
+                payload_sha256: Some(sha256(&m.bytes)),
+                page: m.page,
                 note: m.note.clone(),
                 added: now(),
                 order,
@@ -705,24 +805,73 @@ fn store_for(paths: &Paths, dir: &Path, media: &[Media], mode: Option<WebMode>) 
 
 fn load(dir: &Path, meta: &Meta) -> Res<Vec<u8>> {
     let path = dir.join(format!("{}.bin", meta.id));
-    fs::read(&path).map_err(io(path.display()))
+    let cap = if meta.kind.is_text() { MAX_TEXT } else { MAX_IMAGE };
+    if meta.bytes > cap {
+        return err("LIMIT", "kích thước tệp đính kèm đã lưu vượt giới hạn");
+    }
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = OpenOptions::new().read(true).custom_flags(flags.bits() as i32).open(&path).map_err(io(path.display()))?;
+    let mut bytes = Vec::new();
+    if file.metadata().map_err(io(path.display()))?.is_file() {
+        file.take(meta.bytes as u64 + 1).read_to_end(&mut bytes).map_err(io(path.display()))?;
+        if bytes.len() == meta.bytes && meta.payload_sha256.as_ref().is_none_or(|hash| sha256(&bytes) == *hash) {
+            return Ok(bytes);
+        }
+    }
+    err("IO", format!("{}: nội dung tệp đính kèm đã lưu bị thay đổi. Chọn lại tệp này", meta.id))
+}
+
+pub(crate) struct View {
+    pub about: Value,
+    pub image: Option<(String, String)>,
+    /// For local evidence, never contains the file name or payload.
+    pub receipt: Value,
 }
 
 /// The summary plus `note`; text comes back as `text` inside it, images as (mime, base64).
-pub fn view(dir: &Path, id: &str) -> Res<(Value, Option<(String, String)>)> {
+pub(crate) fn view(dir: &Path, id: &str, region: Option<Region>) -> Res<View> {
     valid_id(id)?;
+    if region.is_some_and(|r| !r.valid()) {
+        return err("SCHEMA", "vùng PDF không hợp lệ; x, y, width, height tính theo phần nghìn và phải nằm trọn trong trang");
+    }
     let Some(meta) = entries(dir).into_iter().find(|m| m.id == id) else {
         return err("NOT_FOUND", format!("không có tệp đính kèm {id}. Đính kèm lại nếu cần"));
     };
-    let bytes = load(dir, &meta)?;
-    let mut value = meta.summary();
-    value["note"] = json!(meta.note);
-    if meta.kind.is_text() {
-        value["text"] = json!(String::from_utf8_lossy(&bytes));
-        Ok((value, None))
-    } else {
-        Ok((value, Some((meta.mime, STANDARD.encode(bytes)))))
+    if region.is_some() && meta.kind != Kind::PdfPage {
+        return err("SCHEMA", "chỉ có thể chọn vùng trên ảnh trang PDF");
     }
+    let mut about = meta.summary();
+    about["note"] = json!(meta.note);
+    let stored = load(dir, &meta)?;
+    let (bytes, mime, width, height) = if meta.kind == Kind::PdfPage && meta.page.is_some() {
+        let mode = region.map(|r| format!("pdf-view:{}:{}:{}:{}", r.x, r.y, r.width, r.height));
+        let mut parts = sandboxed(mode.as_deref().unwrap_or("pdf-view"), id, &stored)?;
+        let (part, data) =
+            parts.pop().ok_or_else(|| NtlError { code: "BAD_FILE", message: "không dựng được ảnh trang".into() })?;
+        (data, part.mime, part.width, part.height)
+    } else {
+        if region.is_some() {
+            return err("TRAY_OLD", "trang PDF từ bản cũ không hỗ trợ chọn vùng. Đính kèm lại nếu cần");
+        }
+        (stored, meta.mime, meta.width, meta.height)
+    };
+    let receipt = json!({
+        "id": id, "kind": meta.kind, "page": about["page"], "page_count": about["page_count"], "region": region,
+        "sha256": sha256(&bytes), "source_sha256": meta.source_sha256, "bytes": bytes.len(), "width": width, "height": height,
+        "mime": mime,
+    });
+    about["width"] = json!(width);
+    about["height"] = json!(height);
+    about["mime"] = json!(mime);
+    about["bytes"] = json!(bytes.len());
+    about["region"] = json!(region);
+    let image = if meta.kind.is_text() {
+        about["text"] = json!(String::from_utf8_lossy(&bytes));
+        None
+    } else {
+        Some((mime, STANDARD.encode(bytes)))
+    };
+    Ok(View { about, image, receipt })
 }
 
 /// Removes what `store` put in `dir`, and the directory when nothing else is in it.
@@ -891,12 +1040,12 @@ pub fn tray_list(paths: &Paths, session: &str) -> Res<Vec<Value>> {
 fn known(paths: &Paths, held: &[Meta]) -> Res<()> {
     let epoch = evidence::epoch(paths);
     let ids = |odd: &dyn Fn(&&Meta) -> bool| held.iter().filter(odd).map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ");
-    let old = ids(&|m| m.source_bytes.is_none() || m.input.is_none());
+    let old = ids(&|m| m.source_bytes.is_none() || m.input.is_none() || (m.kind == Kind::PdfPage && m.page.is_none()));
     if !old.is_empty() {
         return err(
             "TRAY_OLD",
             format!(
-                "khay có tệp do bản ntl cũ lưu, không biết kích thước gốc: {old}. Chưa gửi gì. Chọn lại tệp đó, rồi bỏ bản cũ: /ntl-files remove <id>"
+                "khay có tệp do bản ntl cũ lưu, thiếu kích thước gốc hoặc số trang: {old}. Chưa gửi gì. Chọn lại tệp đó, rồi bỏ bản cũ: /ntl-files remove <id>"
             ),
         );
     }
@@ -954,9 +1103,6 @@ pub fn reserve(paths: &Paths, link: &Link, turn_id: &str, direct: &[Media]) -> R
         .into_iter()
         .map(|meta| {
             let bytes = load(dir, &meta)?;
-            if bytes.len() != meta.bytes {
-                return err("IO", format!("{}: tệp trong khay đã đổi kích thước. Chọn lại tệp này", meta.id));
-            }
             Ok(Media {
                 id: meta.id,
                 input: meta.input.expect("checked by `known`"),
@@ -969,6 +1115,7 @@ pub fn reserve(paths: &Paths, link: &Link, turn_id: &str, direct: &[Media]) -> R
                 width: meta.width,
                 height: meta.height,
                 source_sha256: meta.source_sha256,
+                page: meta.page,
                 note: meta.note,
             })
         })
@@ -1072,10 +1219,25 @@ pub fn from_file(path: &Path) -> Res<Input> {
     if meta.uid() != rustix::process::getuid().as_raw() {
         return err("PATH", format!("{shown}: tệp không thuộc về bạn. Chép một bản của bạn rồi đính kèm bản đó"));
     }
-    let mut bytes = vec![];
-    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes).map_err(io(&shown))?;
+    if meta.len() > MAX_FILE as u64 {
+        return err("LIMIT", format!("{shown}: lớn hơn 12 MiB. Thu nhỏ hoặc cắt bớt rồi thử lại"));
+    }
+    let opened = fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&file))).map_err(io(&shown))?;
+    if policy::is_sensitive(&opened.to_string_lossy()) {
+        return err("POLICY", format!("{shown}: thuộc loại tệp hoặc thư mục nhạy cảm, ntl không gửi đi"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    (&file).take(MAX_FILE as u64 + 1).read_to_end(&mut bytes).map_err(io(&shown))?;
     if bytes.len() > MAX_FILE {
         return err("LIMIT", format!("{shown}: lớn hơn 12 MiB. Thu nhỏ hoặc cắt bớt rồi thử lại"));
+    }
+    let after = file.metadata().map_err(io(&shown))?;
+    let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    if bytes.len() as u64 != meta.len()
+        || identity(&meta) != identity(&after)
+        || !fs::symlink_metadata(&full).is_ok_and(|m| identity(&m) == identity(&after))
+    {
+        return err("IO", format!("{shown}: tệp đã thay đổi trong lúc đọc. Chọn lại tệp này"));
     }
     Ok(Input { name: name.to_string_lossy().into_owned(), bytes })
 }
@@ -1196,10 +1358,10 @@ mod tests {
         tray_add(&paths, "s1", vec![text("b.txt", "hai"), text("a.txt", "một")], None).unwrap();
         let added = tray_add(&paths, "s1", vec![text("c.txt", "ba")], None).unwrap();
         let held = paths.state.join("attach/s1");
-        let (value, image) = view(&held, added[0]["id"].as_str().unwrap()).unwrap();
-        assert_eq!((value["text"].as_str(), image), (Some("ba"), None));
+        let found = view(&held, added[0]["id"].as_str().unwrap(), None).unwrap();
+        assert_eq!((found.about["text"].as_str(), found.image), (Some("ba"), None));
         for bad in ["att_../../../etc", "att_0123456789AB", "../x"] {
-            assert_eq!(view(&held, bad).unwrap_err().code, "SCHEMA");
+            assert_eq!(view(&held, bad, None).err().unwrap().code, "SCHEMA");
         }
         let link = relay::link(&paths, "w", "s1", crate::config::WebMode::Auto).unwrap();
         let hold = relay::hold(&paths, &link.link_id).unwrap().unwrap();
@@ -1224,7 +1386,7 @@ mod tests {
         tray_remove(&paths, "s1", late[0]["id"].as_str().unwrap()).unwrap();
         let ids: Vec<String> = reserve(&paths, &link, "t3", &[]).unwrap().into_iter().map(|m| m.id).collect();
         let late = tray_add(&paths, "s1", vec![text("e.txt", "năm")], None).unwrap();
-        let new = relay::NewTurn { id: "t3".into(), key: "k", task_id: "x", files: vec![], whole: true };
+        let new = relay::NewTurn { id: "t3".into(), key: "k", task_id: "x", files: vec![], message_sha256: "hash" };
         relay::queue(&paths, &link.link_id, new, |_| "tin".into()).unwrap();
         drop(hold);
         let left = tray_list(&paths, "s1").unwrap();

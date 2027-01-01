@@ -11,8 +11,8 @@ use std::fs;
 pub struct Settings {
     /// Bring a lost chat window back by itself while a request waits for it.
     pub recover_windows: bool,
-    /// Close the chat windows ntl opened for a session when that OpenCode ends.
-    pub close_windows: bool,
+    /// Seconds after the last session and outstanding work, or None to retain resources.
+    pub resource_idle_s: Option<u32>,
     /// How many requests of this profile may be with ChatGPT at once.
     pub parallel: u32,
     /// Keep local counts of what went wrong and how long things took.
@@ -22,7 +22,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { recover_windows: true, close_windows: false, parallel: 2, metrics: true, metrics_days: 30 }
+        Self { recover_windows: true, resource_idle_s: Some(60), parallel: 2, metrics: true, metrics_days: 30 }
     }
 }
 
@@ -45,7 +45,7 @@ pub fn run(paths: &Paths, change: Option<(&str, &str)>) -> Res<Value> {
         };
         match name {
             "recover_windows" => all.recover_windows = switch()?,
-            "close_windows" => all.close_windows = switch()?,
+            "resource_idle_s" => all.resource_idle_s = if value == "off" { None } else { Some(number(1, 3600)?) },
             "metrics" => all.metrics = switch()?,
             "parallel" => all.parallel = number(1, 8)?,
             "metrics_days" => all.metrics_days = number(1, 365)?,

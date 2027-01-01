@@ -148,6 +148,7 @@ pub fn doctor(paths: &Paths, project: Res<Project>, live: bool, run: Option<&str
         Some((None, p)) => add("A.opencode", "UNKNOWN", format!("{} không trả phiên bản trong sandbox", p.display())),
         None => add("A.opencode", "BLOCKED", "không tìm thấy opencode".into()),
     }
+    add("native", "BLOCKED", "NATIVE_UNPROTECTED: server chung không có rào mạng của ntl go".into());
     let (result, detail) = install::plugin_state(paths);
     add("A.plugin", result, detail);
     if let Ok(p) = &project {

@@ -5,9 +5,10 @@
 //! The default profile keeps the directories of 0.5, which therefore also hold `profiles/` and the shared registry.
 use crate::config::{DEFAULT_PROFILE, Paths, Project, valid_profile};
 use crate::util::{Res, atomic_write, err, io, now, private_dir, random_hex};
-use crate::{browser, policy, relay, tunnel, web_host};
+use crate::{browser, evidence, policy, relay, tunnel, web_host};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{IsTerminal, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -82,7 +83,14 @@ fn load(shared: &Paths) -> Res<Registry> {
         Err(e) => return Err(io(path.display())(e)),
         Ok(bytes) => match serde_json::from_slice::<Registry>(&bytes) {
             // An id names directories, one of which `remove` deletes. Only ids of ntl's own shape are believed.
-            Ok(r) if r.schema_version == 1 && r.profiles.iter().all(|p| valid_profile(&p.id)) => r,
+            Ok(r)
+                if r.schema_version == 1 && {
+                    let mut ids = HashSet::new();
+                    r.profiles.iter().all(|p| valid_profile(&p.id) && ids.insert(p.id.as_str()))
+                } =>
+            {
+                r
+            }
             _ => return err("CONFIG", format!("{} bị hỏng. Sửa hoặc khôi phục tệp này; ntl không ghi đè nó", path.display())),
         },
     };
@@ -108,7 +116,7 @@ fn lock(shared: &Paths) -> Res<File> {
 }
 
 /// The profile the user chose, whatever this process was told through its environment.
-fn chosen(shared: &Paths) -> String {
+pub(crate) fn chosen(shared: &Paths) -> String {
     let saved = fs::read_to_string(shared.config.join("active-profile")).ok().map(|p| p.trim().to_string());
     saved.filter(|p| valid_profile(p)).unwrap_or_else(|| DEFAULT_PROFILE.into())
 }
@@ -123,6 +131,16 @@ fn overridden(shared: &Paths) -> (Option<String>, Option<String>) {
         )
     });
     (told, note)
+}
+
+/// Startup of profile-bound operations must not accept removed or disabled profiles from a stale environment.
+pub(crate) fn require_enabled(paths: &Paths) -> Res<()> {
+    let registry = load(&paths.shared())?;
+    let entry = registry.profiles.iter().find(|p| p.id == paths.profile);
+    if !entry.is_some_and(|p| !p.disabled) {
+        return err("STATE", "hồ sơ không tồn tại hoặc đã tắt. Xem: ntl profile list");
+    }
+    Ok(())
 }
 
 fn position(registry: &Registry, key: &str) -> Res<usize> {
@@ -227,11 +245,20 @@ fn add(shared: &Paths, text: &str) -> Res<Value> {
     let _lock = lock(shared)?;
     let mut registry = load(shared)?;
     let label = label(&registry, text, None)?;
-    let id = loop {
+    let id = 'new_id: loop {
         let id = random_hex(4)?;
-        if !registry.profiles.iter().any(|p| p.id == id) && !shared.for_profile(&id).state.exists() {
-            break id;
+        if registry.profiles.iter().any(|p| p.id == id) {
+            continue;
         }
+        let own = shared.for_profile(&id);
+        for dir in [&own.config, &own.state, &own.cache, &own.data] {
+            match fs::symlink_metadata(dir) {
+                Ok(_) => continue 'new_id,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(io(dir.display())(e)),
+            }
+        }
+        break id;
     };
     shared.for_profile(&id).ensure()?;
     registry.profiles.push(Entry { id: id.clone(), label: label.clone(), created_at: now(), disabled: false });
@@ -250,6 +277,15 @@ fn switch(shared: &Paths, key: &str, cancel_running: bool, keep_tunnel: bool, dr
     let previous = chosen(shared);
     let old = shared.for_profile(&previous);
     let moving = previous != target.id;
+    let _resources = if moving && !dry_run {
+        let lock = browser::resource_lock(&old)?;
+        if browser::live_leases(&old)? != 0 {
+            return err("BUSY", "hồ sơ hiện tại còn phiên quản lý tài nguyên. Thoát OpenCode của hồ sơ đó trước khi chuyển");
+        }
+        Some(lock)
+    } else {
+        None
+    };
     let running = if moving { under_way(&old) } else { vec![] };
     if !running.is_empty() && !cancel_running && !dry_run {
         return err(
@@ -274,6 +310,9 @@ fn switch(shared: &Paths, key: &str, cancel_running: bool, keep_tunnel: bool, dr
         if !keep_tunnel && (tunnel::configured(&old) || tunnel_running(&old)) {
             tunnel_stopped = tunnel::stop(&old)?["stopped"] == true;
         }
+        // A previous OpenCode or card stays bound to its original profile; old callbacks and proofs cannot be resumed.
+        old.ensure()?;
+        evidence::account_changed(&old)?;
         private_dir(&shared.config)?;
         atomic_write(&shared.config.join("active-profile"), target.id.as_bytes(), 0o600)?;
     }
@@ -299,18 +338,20 @@ fn set_disabled(shared: &Paths, key: &str, disabled: bool) -> Res<Value> {
     let at = position(&registry, key)?;
     let id = registry.profiles[at].id.clone();
     let mut tunnel_stopped = false;
-    if disabled {
+    let _resources = if disabled && !registry.profiles[at].disabled {
         if id == chosen(shared) {
             return err("STATE", "không tắt được hồ sơ đang chọn. Chuyển trước: ntl profile use <hồ sơ khác>");
         }
         let own = shared.for_profile(&id);
-        if relay::any_busy(&own) {
-            return err("BUSY", "hồ sơ này còn yêu cầu đang chờ ChatGPT. Chờ nó xong rồi chạy lại");
-        }
+        let lock = browser::binding_lock(&own)?;
         if tunnel::configured(&own) || tunnel_running(&own) {
             tunnel_stopped = tunnel::stop(&own)?["stopped"] == true;
         }
-    }
+        evidence::account_changed(&own)?;
+        Some(lock)
+    } else {
+        None
+    };
     registry.profiles[at].disabled = disabled;
     save(shared, &registry)?;
     Ok(json!({"id": id, "label": registry.profiles[at].label, "disabled": disabled, "tunnel_stopped": tunnel_stopped}))
