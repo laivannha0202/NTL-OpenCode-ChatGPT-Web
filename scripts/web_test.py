@@ -404,7 +404,7 @@ def tui(host):
 
         # Thoát OpenCode giữa lúc test chạy.
         ask(term, "Thoát giữa chừng")
-        _, task7, _, _ = chat.receive()
+        _, task7, turn7, _ = chat.receive()
         threading.Thread(target=lambda: mcp.call("run_named_test", task_token=task7, request_id="20", test_id="slow"), daemon=True).start()
         ok(until(lambda: alive(b"sleep\x0061235")), "test chậm chạy lại")
     finally:
@@ -413,9 +413,11 @@ def tui(host):
     ok(until(lambda: last_turn()["state"] == "CANCELLED") and mcp.call("read_slice", task_token=task7, path="calc.py").get("error"), "lượt của OpenCode đã đóng bị hủy, tool đến muộn bị từ chối", last_turn())
     # This mock host is now actually done. A local cancel alone cannot authorize profile deletion.
     ok(ntl("browser", "forget", "--yes").get("error") == "BUSY", "chưa đối soát hủy: không xóa profile")
-    card = chat.opened["_meta"]["ntl/card"]
-    stopped = mcp.call("relay_next", card=card)["stopped"]
-    ok(mcp.call("relay_sent", card=card, turn_id=stopped, outcome="stopped")["open"], "thẻ nhận xác nhận đã dừng của host mồi")
+    file = HOME / ".local/state/ntl/relay" / turn7.split(".")[0] / "link.json"
+    left = json.loads(file.read_text())["turn"].get("left", False)
+    result = mcp.call("submit_reply", turn_token=turn7, text="sau-khi-thoat")
+    ok(result.get("accepted") if left else result.get("error") == "STALE", "đối soát theo đúng trạng thái thoát hay hủy")
+    ok(not json.loads(file.read_text()).get("stopping"), "biên nhận đúng lượt giải phóng chat sau khi thoát")
     killed_before_any_card()
     return chat
 

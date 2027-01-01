@@ -19,6 +19,7 @@ fn revoke_stops_an_admitted_reader_and_hides_the_project_from_desktop() {
         .current_dir(&env.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(b"1\n").unwrap();

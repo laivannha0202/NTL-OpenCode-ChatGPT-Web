@@ -215,6 +215,29 @@ fn work_on_an_old_commit_is_said_to_be_that() {
 }
 
 #[test]
+fn another_mode_paused_during_admission_does_not_lose_the_new_request() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let scope = common::sha(json!([web.workspace(), "s1"]).to_string().as_bytes());
+    let locks = web.env.dir.join("state/ntl/locks");
+    fs::create_dir_all(&locks).unwrap();
+    let lock = fs::File::create(locks.join(format!("request-{scope}.lock"))).unwrap();
+    lock.lock().unwrap();
+    let host = web.host(json!([ask("s1", 'a', text("lượt sau khi thức"))]), &[]);
+    until("waiting to commit", || web.links().into_iter().find(|l| l["session"] == "s1"));
+    std::thread::sleep(std::time::Duration::from_millis(2400));
+    assert_eq!(web.tasks(), 0);
+    drop(lock);
+    let card = web.pair(&mut mcp, "s1");
+    let (message, _, token) = receive(&mut mcp, &card);
+    assert!(message.contains("lượt sau khi thức"));
+    reply(&mut mcp, &token, "đã phục hồi").unwrap();
+    host.wait(0, "đã phục hồi");
+    assert_eq!(host.exit(), 0);
+    assert_eq!(web.tasks(), 1);
+}
+
+#[test]
 fn what_makes_two_requests_one() {
     let web = Web::new();
     let mut mcp = Mcp::with(&web.env, MOCK, "it");

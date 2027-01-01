@@ -17,7 +17,10 @@ s = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])["providers"]["ntl-web"]["s
 c = http.client.HTTPConnection("127.0.0.1", int(s["baseURL"].split(":")[2].split("/")[0]), timeout=120)
 c.request("POST", "/v1/chat/completions", json.dumps({"model": ask["model"], "tools": [{}], "messages": [{"role": "user", "content": ask["text"]}]}),
           {"Authorization": "Bearer " + s["apiKey"], "x-opencode-session": ask["session"], "traceparent": "00-" + ask["trace"] + "-0123456789abcdef-01"})
-for line in c.getresponse():
+response = c.getresponse()
+if response.status != 200:
+    print("HTTP", response.status, json.loads(response.read())["error"]["code"])
+for line in response:
     if line.startswith(b"data: {"):
         sys.stdout.write(json.loads(line[6:])["choices"][0]["delta"].get("content", "")); sys.stdout.flush()
 '''

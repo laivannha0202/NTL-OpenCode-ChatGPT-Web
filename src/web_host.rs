@@ -38,6 +38,8 @@ const TICK: Duration = Duration::from_millis(200);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The request before this one may still be putting its last words on the wire.
 const HOLD_WAIT: Duration = Duration::from_secs(2);
+/// A different mode in this session can be frozen mid-commit during a suspend.
+const ADMISSION_WAIT: Duration = Duration::from_secs(30);
 /// How long a paired chat may stay silent before OpenCode offers a new code. Until then the old one can still come back.
 const REPAIR_S: u64 = 120;
 /// How long a chat that was lost may take to come back before the request goes to a new one, when that can be done.
@@ -353,7 +355,8 @@ impl Host {
         }
         let key = request.key(messages);
         let mut link = relay::link(&self.paths, &project.workspace_id, &request.session, mode)?;
-        let end = Instant::now() + HOLD_WAIT;
+        let end = Instant::now() + ADMISSION_WAIT;
+        let mut waited = false;
         let session_lock = loop {
             if let Some(lock) = relay::request_lock(&self.paths, &link)? {
                 break lock;
@@ -361,7 +364,25 @@ impl Host {
             if Instant::now() >= end {
                 return Err(refuse("400 Bad Request", "phiên này đang lưu một yêu cầu khác. Khay tệp còn nguyên."));
             }
+            waited = true;
             std::thread::sleep(TICK);
+            if disconnected(stream) {
+                return Ok(());
+            }
+        };
+        let project = if waited {
+            let current = Project::find(&self.paths, &self.root)?;
+            if !current.share_acknowledged || current.workspace_id != project.workspace_id {
+                return Err(refuse("400 Bad Request", "Quyền chia sẻ đã đổi trong lúc chờ. Chưa gửi."));
+            }
+            let fresh = relay::link(&self.paths, &current.workspace_id, &request.session, mode)?;
+            if fresh.link_id != link.link_id {
+                return Err(refuse("400 Bad Request", "Liên kết đã đổi trong lúc chờ. Chưa gửi."));
+            }
+            link = fresh;
+            current
+        } else {
+            project
         };
         let known = relay::existing(&self.paths, &link, &key.id, &key.payload, &key.legacy)?;
         if let Some(turn) = &known
@@ -376,6 +397,7 @@ impl Host {
             reply.finish();
             return Ok(());
         }
+        let end = Instant::now() + HOLD_WAIT;
         let hold = loop {
             if let Some(hold) = relay::hold(&self.paths, &link.link_id)? {
                 break hold;
@@ -1151,13 +1173,17 @@ impl<'a> Reply<'a> {
     }
 
     fn gone(&mut self) -> bool {
-        let _ = self.stream.set_nonblocking(true);
-        let read = self.stream.peek(&mut [0u8; 1]);
-        let _ = self.stream.set_nonblocking(false);
-        match read {
-            Ok(n) => n == 0,
-            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
-        }
+        disconnected(self.stream)
+    }
+}
+
+fn disconnected(stream: &TcpStream) -> bool {
+    let _ = stream.set_nonblocking(true);
+    let read = stream.peek(&mut [0u8; 1]);
+    let _ = stream.set_nonblocking(false);
+    match read {
+        Ok(n) => n == 0,
+        Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
     }
 }
 
