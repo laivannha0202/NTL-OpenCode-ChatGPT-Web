@@ -16,6 +16,10 @@
 | `REPLY_MISSING` | Mã đã sửa và test đạt, chỉ thiếu lời giải thích của ChatGPT | Dùng kết quả ngay bên dưới. ChatGPT nộp muộn thì `/ntl-report` có lời đó |
 | `CÓ CÂU TRẢ LỜI CHƯA HIỆN` | Câu trả lời về lúc OpenCode đã tắt | `/ntl-report`. Không tốn thêm lượt |
 | `TUNNEL ĐANG CHẠY BẢN NTL KHÁC` | Một phiên khác còn giữ bản cũ | Xong phiên kia, `ntl tunnel start` |
+| `MODE_UNVERIFIED` khi đang mở | Lời xác nhận chế độ đã quá 7 ngày. Câu đó chưa được gửi | Chọn chế độ kia trong `/models`, hoặc thoát và `ntl go think --trial` |
+| `TRAY_MODE` | Tệp trong khay được chọn cho chế độ kia | `/ntl-files use`, hoặc `/ntl-files remove all`, rồi gửi lại |
+| `VIỆC NÀY LÀM TRÊN COMMIT CŨ` | Bạn đã commit thêm, còn bản vá trước chưa vào cây chính | `/ntl-take` bản đó, hoặc `ntl go --new` để bắt đầu từ commit mới |
+| `/ntl-take` báo không đạt khi ghép | Bản vá đúng trên commit gốc nhưng hỏng cùng mã mới của bạn | Yêu cầu ChatGPT sửa tiếp, hoặc thêm `--prefer` nếu vẫn muốn |
 | `REMOTE_CANCEL_UNKNOWN` | Đã hủy trên máy, ChatGPT có thể còn viết | Bấm Dừng trên web, rồi bấm nút trong thẻ |
 
 Máy ngủ rồi thức khi OpenCode đang mở: `ntl` kiểm tra tunnel ngay và thay nó nếu OpenAI không trả lời trong 25 giây. Lần gần nhất nằm trong `~/.local/state/ntl/tunnel/wake.json`.

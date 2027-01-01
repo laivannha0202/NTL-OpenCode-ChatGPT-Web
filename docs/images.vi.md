@@ -13,6 +13,8 @@ ntl attach --session ses_… list
 ntl attach --session ses_… remove all
 ```
 
+Tệp thêm trong OpenCode nhớ chế độ đang chọn lúc đó. Đổi chế độ rồi gửi thì yêu cầu bị giữ lại với `TRAY_MODE`: `/ntl-files use` để gửi chúng cho chế độ mới, hoặc `/ntl-files remove all`.
+
 Tệp trong khay đi cùng yêu cầu kế tiếp của phiên đó, hết hạn sau 1 giờ. Yêu cầu bị từ chối hay máy sập trước khi nhận thì tệp vẫn còn trong khay.
 
 - Nhận PNG, JPEG, WebP, PDF và tệp chữ. Loại tệp xét theo nội dung, không theo tên.

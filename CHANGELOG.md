@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.2 (chưa phát hành)
+
+Nâng từ 0.6.x: đóng OpenCode, `ntl tunnel start` bằng bản mới. Không cần Refresh tools.
+
+### Thêm
+
+- `ntl go`, `ntl go auto` và `ntl go think` đều có cả hai chế độ trong `/models`, đổi qua lại trong cùng cửa sổ. Tên chế độ chỉ quyết định chế độ được chọn sẵn, kể cả khi mở lại phiên cũ.
+- `ntl go` ở repo chưa dùng lần nào mở ngay bằng chế độ đã xác nhận.
+- `/ntl-files use` gửi tệp trong khay cho chế độ đang chọn.
+- `ntl modes` và trang quản trị ghi riêng nguồn xác nhận chế độ của từng đoạn chat.
+- OpenCode báo khi việc đang làm dựa trên commit cũ.
+
+### Thay đổi
+
+- Auto và Think của một phiên có task, worktree, lịch sử và bản vá riêng. `/ntl-report`, `/ntl-status`, `/ntl-take` theo chế độ đang chọn.
+- Repo mới: một lần đồng ý lúc đầu cho phép ChatGPT tự sửa trong worktree. Muốn duyệt từng bản vá: `ntl init --write ask`.
+- `/ntl-take` chạy lại test trên bản ghép khi cây chính đã đổi.
+- Không còn GitHub Actions. Kiểm tra và đóng gói chạy trên máy: `scripts/ci-local.sh`.
+
+### Sửa
+
+- Brave đã đóng: chỉ mở đoạn chat cần dùng, không kéo theo mọi cửa sổ cũ khi đã có một đoạn chat được lưu. Yêu cầu đầu ở phiên mới không còn chờ 40 giây vào một thẻ đã chết.
+- Một đoạn chat không trở lại được không còn chặn việc mở lại đoạn chat khác của cùng dự án.
+- Chế độ hết hạn xác nhận giữa phiên bị chặn ở câu kế tiếp, thay vì vẫn gửi.
+- Tệp chọn cho chế độ này không tự đi sang chế độ kia.
+- Thời gian của một việc được tính từ lúc gửi tới lúc có câu trả lời, kể cả khi OpenCode nối lại.
+
 ## 0.6.1 (chưa phát hành)
 
 Nâng từ 0.6.0: đóng OpenCode, `ntl tunnel start` bằng bản mới. Không cần Refresh tools.

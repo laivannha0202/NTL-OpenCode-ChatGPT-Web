@@ -157,11 +157,11 @@ esac
     shutil.rmtree(state / "relay" / ("c" * 16))
     card(500)
     ntl("browser", "close")
-    # Thẻ vừa lên tiếng, nhưng ở lần chạy trước của trình duyệt.
-    kept["card"]["seen_at"] = int(time.time())
-    (state / "relay" / link / "link.json").write_text(json.dumps(kept))
+    # Trang của thẻ thuộc lần chạy trước, và câu hỏi cuối của nó tới máy sau khi trình duyệt mới đã chạy.
     time.sleep(2)
     ntl("browser", "open")
+    kept["card"] |= {"seen_at": int(time.time()) + 1, "view": "cu", "loaded_at": int(time.time()) - 60}
+    (state / "relay" / link / "link.json").write_text(json.dumps(kept))
     waits("c" * 16, "auto", "ses_moi")
     lines = go(5)
     ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}"), "trình duyệt đang chạy mà thiếu thẻ Auto: mở đúng đoạn chat đã lưu", lines)

@@ -217,6 +217,11 @@ struct Card {
     /// Its host says that an app may begin a new chat.
     #[serde(default)]
     begins_chats: bool,
+    /// The load of its page that asked last, and when that load was first heard.
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    loaded_at: u64,
 }
 
 /// A turn cancelled here while ChatGPT may still be writing. Nobody can stop ChatGPT from outside.
@@ -530,8 +535,10 @@ const CARRIED: &str = "pair:";
 /// An idle Auto chat whose host lets an app begin another one. Auto, so that whatever the site carries over from it is Auto
 /// as well: no app can turn Think on, or tell whether it is.
 fn may_carry(link: &Link, browser: Option<u64>) -> bool {
-    let heard = |at: u64| now() < at + CARRY_S && browser.is_none_or(|since| at >= since);
-    let card = link.card.as_ref().is_some_and(|c| c.begins_chats && heard(c.seen_at));
+    // The last questions of a page that was closed can sit in the tunnel and arrive when the next browser runs already. Only
+    // a page that was loaded in this browser is there to post anything.
+    let here = |c: &Card| browser.is_none_or(|since| c.loaded_at >= since);
+    let card = link.card.as_ref().is_some_and(|c| c.begins_chats && now() < c.seen_at + CARRY_S && here(c));
     card && link.mode == WebMode::Auto && !busy(link) && !link.chat_may_be_busy()
 }
 
@@ -1022,6 +1029,8 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
             subject: caller.subject.clone(),
             hidden: false,
             begins_chats: false,
+            view: None,
+            loaded_at: 0,
         });
         // A chat that runs a new tool call has finished what it was writing.
         link.stopping = None;
@@ -1095,6 +1104,11 @@ fn look(paths: &Paths, card: &str, asker: &Asker, was_idle: bool, abort: &dyn Fn
                 card.seen_at = now();
                 card.hidden = asker.hidden;
                 card.begins_chats = asker.begins();
+                let view = asker.view.as_deref().map(|v| v.trim_end_matches("+new"));
+                if view.is_some() && card.view.as_deref() != view {
+                    card.view = view.map(str::to_string);
+                    card.loaded_at = now();
+                }
                 let settling = !card.mock && now() < card.opened_at + SETTLES_S;
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
@@ -1281,6 +1295,8 @@ pub fn reply(
             seen_at: 0,
             opened_at: now(),
             hidden: false,
+            view: None,
+            loaded_at: 0,
             ..c.clone()
         });
         // The chat it was carried into is this link's chat from now on. Its card works once somebody opens that chat.
@@ -1296,6 +1312,8 @@ pub fn reply(
                 subject: caller.subject.clone(),
                 hidden: false,
                 begins_chats: false,
+                view: None,
+                loaded_at: 0,
             });
             None
         } else {

@@ -11,7 +11,7 @@ Không tin: mã nguồn, output của test, README, phản hồi của model, th
 | Lộ bí mật | Chỉ tệp Git tracked, chặn theo tên và theo nội dung. Output được che trước khi gửi hoặc lưu |
 | Mã repo chạy tùy ý | bubblewrap: không mạng, không home, không `.env`, chạy trên bản sao dùng một lần. Không có sandbox thì không chạy test |
 | Gọi nhầm phiên MCP | Token 192 bit theo task, lưu dạng hash. Hết hạn sau 1 giờ hoặc 300 lần gọi, mất hiệu lực khi hủy hoặc tạo lại gói |
-| Tự ghi quá phạm vi | Mặc định duyệt từng hash. `--write auto` có thể giới hạn bằng `--auto-path`. Nội dung đổi sau khi duyệt thì từ chối |
+| Tự ghi quá phạm vi | `ntl init` mặc định duyệt từng hash. `ntl go` ở repo mới xin một lần quyền tự áp dụng trong worktree, không bao giờ trong cây chính. `--write auto` có thể giới hạn bằng `--auto-path`. Nội dung đổi sau khi duyệt thì từ chối |
 | Test còn chạy khi không ai chờ | Hủy yêu cầu MCP hoặc mất client sẽ kill cả nhóm tiến trình |
 | Ghi lặp | Receipt theo ID và hash |
 | Tệp đính kèm độc hại | Giải mã trong bubblewrap không mạng, có giới hạn bộ nhớ và thời gian. PDF không chạy JavaScript. Không tải URL nào |

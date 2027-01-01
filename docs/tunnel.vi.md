@@ -68,7 +68,7 @@ Làm tương tự với `--trial think`, sau khi bật Think trong đoạn chat.
 
 Từ lần thứ hai: `ntl go auto` hoặc `ntl go think` trong dự án. Nó mở lại đúng phiên đã ghép, nên không có bước 1 đến 4.
 
-Mặc định mỗi bản vá cần `/ntl-approve hash`, rồi bảo ChatGPT tiếp tục. OpenCode hiện lệnh duyệt ngay trong lượt. Để tự áp dụng trong worktree riêng: `ntl init --write auto`, giới hạn thêm bằng `--auto-path docs`. Repo gốc không bao giờ bị ghi. `/ntl-report` in lệnh `git apply` để bạn tự đưa vào.
+Repo thêm bằng `ntl go` từ V6.2 tự áp dụng trong worktree. Repo thêm bằng `ntl init`, hoặc từ bản trước, thì mỗi bản vá cần `/ntl-approve hash`, rồi bảo ChatGPT tiếp tục. OpenCode hiện lệnh duyệt ngay trong lượt. Để tự áp dụng trong worktree riêng: `ntl init --write auto`, giới hạn thêm bằng `--auto-path docs`. Repo gốc không bao giờ bị ghi. `/ntl-report` in lệnh `git apply` để bạn tự đưa vào.
 
 Auto và Think là hai đoạn chat riêng. Chọn model trong `/models` chỉ đưa yêu cầu tới đoạn chat đã nối cho chế độ đó. `ntl` không đổi được chế độ trên web, nên đừng đổi chế độ trong đoạn chat đã nối.
 

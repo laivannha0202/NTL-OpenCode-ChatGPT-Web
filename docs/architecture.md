@@ -121,7 +121,10 @@ Khi ChatGPT tự gọi tool, `find_symbol` dùng chỉ mục theo blob ID: đổ
 - `DONE` chỉ khi mọi test trong allowlist đạt trên đúng diff cuối. Tóm tắt của model không ảnh hưởng.
 - `generation` tăng sau mỗi lần ghi hoặc hủy. Phản hồi của lượt cũ bị từ chối.
 - Mỗi lần ghi có journal. Sau crash, `resume` so hash rồi hoàn tất, trả về hoặc báo xung đột. Nó không tự ghi lại.
-- Một task hoạt động cho mỗi phiên. Khóa bằng `flock`, nhân hệ điều hành tự nhả khi crash.
+- Một task hoạt động cho mỗi phiên và chế độ. Auto và Think của một phiên là hai đoạn chat, hai task, hai worktree. Tệp trong khay nhớ chế độ lúc được chọn và không tự sang chế độ kia.
+- Thẻ chỉ được coi là đang mở để gửi hộ khi trang của nó được nạp trong lần chạy hiện tại của trình duyệt. Câu hỏi cuối của thẻ đã đóng có thể tới muộn qua tunnel.
+- Trước khi `take` ghi vào cây chính đã đổi, test chạy lại trên bản sao của cây đó cộng bản vá.
+- Khóa bằng `flock`, nhân hệ điều hành tự nhả khi crash.
 - Tối đa 3 vòng cho mỗi yêu cầu. Hai bản vá liên tiếp cho cùng một lỗi, hoặc bản vá đưa mã về trạng thái đã đỏ, thì dừng.
 - `take` ghi vào cây chính khi mọi test đạt trên đúng diff đó, bạn nêu đúng hash của diff, và mọi tệp ở cây chính còn như lúc task bắt đầu. Sai một tệp thì không ghi tệp nào.
 

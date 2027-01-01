@@ -944,7 +944,10 @@ impl Work {
                     let open = task.proposals.iter().filter(|(_, p)| !p.approved && !p.applied);
                     out.extend(open.map(|(hash, p)| {
                         let files: Vec<&str> = p.changes.iter().map(|c| c.path.as_str()).collect();
-                        format!("CẦN DUYỆT bản vá cho {}. Đồng ý thì gõ: /ntl-approve {hash}", files.join(", "))
+                        format!(
+                            "CẦN DUYỆT bản vá cho {}. Đồng ý thì gõ: /ntl-approve {hash}\nKhông muốn duyệt từng bản trong worktree: chạy một lần ntl init --write auto",
+                            files.join(", ")
+                        )
                     }));
                 }
                 _ => {}

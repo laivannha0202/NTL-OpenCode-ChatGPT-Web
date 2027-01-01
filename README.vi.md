@@ -2,20 +2,15 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## V6.1 làm được gì
+## V6.2 làm được gì
 
-Gõ một yêu cầu trong OpenCode. ChatGPT Web Free của bạn đọc repo, lập kế hoạch, sửa trong một worktree riêng, chạy test trong sandbox, và câu trả lời kèm bằng chứng hiện ngay tại đó. Bắt đầu nhanh: [docs/v6-1-quickstart.vi.md](docs/v6-1-quickstart.vi.md).
+Gõ một yêu cầu trong OpenCode. ChatGPT Web Free của bạn đọc repo, lập kế hoạch, sửa trong một worktree riêng, chạy test trong sandbox, và câu trả lời kèm bằng chứng hiện ngay tại đó. Bắt đầu nhanh: [docs/v6-2-quickstart.vi.md](docs/v6-2-quickstart.vi.md).
 
-Mới ở V6.1: ở Auto, repo chưa từng ghép dùng được ngay, không phải dán hay bấm gì ở ChatGPT, miễn là tài khoản đã có một đoạn chat NTL.
+Mới ở V6.2: **GPT Web Free Auto** và **GPT Web Free Think** cùng có trong `/models`, đổi qua lại không phải mở lại OpenCode. Mỗi chế độ có đoạn chat, worktree và bản vá riêng. Think ở repo mới vẫn cần bạn bật Think và bấm gửi một lần, vì ChatGPT không cho ứng dụng làm việc đó.
 
-| | Đã chạy thật với ChatGPT Free |
-| --- | --- |
-| Sửa nhiều tệp, test đỏ → xanh, một yêu cầu | Auto và Think |
-| Mở lại, hỏi tiếp, không chạm cửa sổ ChatGPT | Auto và Think. Auto cả khi cửa sổ đang thu nhỏ |
-| Hai ảnh theo thứ tự; PDF chỉ có hình | Ảnh: Auto và Think. PDF: Auto |
-| Hai phiên cùng sửa một tệp, hủy một phiên | Auto |
+Từng ca đã chạy thật với ChatGPT Free, và phần chưa thử: [docs/v6-2-matrix.md](docs/v6-2-matrix.md).
 
-Bảng trên là của V6: [docs/v6-matrix.md](docs/v6-matrix.md). Kết quả V6.1, gồm phần chưa thử: [docs/v6-1-matrix.md](docs/v6-1-matrix.md).
+Dự án không dùng GitHub Actions. Kiểm tra và đóng gói ngay trên máy: [docs/v6-2-local-checks.md](docs/v6-2-local-checks.md).
 
 Cần tài khoản có **Add custom MCP server** và **Tunnel** ở chatgpt.com/plugins. `ntl` không đọc trang ChatGPT, không chọn chế độ thay bạn, và câu trả lời về một khối chứ không stream. Một chế độ chỉ vào `/models` sau khi bạn xác nhận đã thấy nó chạy. Lời xác nhận có hạn 7 ngày.
 
