@@ -6,7 +6,7 @@
 use crate::capability::find_program;
 use crate::config::Paths;
 use crate::guard::{KEEP_ENV, KEEP_NETWORK_ENV};
-use crate::util::{Res, atomic_write, err, io, now, private_dir, sha256};
+use crate::util::{Res, atomic_write, err, io, now, private_dir, sha256, started};
 use rustix::process::{Pid, Signal, getuid, kill_process};
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 use serde::{Deserialize, Serialize};
@@ -319,6 +319,11 @@ fn running(paths: &Paths) -> Option<Pid> {
     let ours = args.split(|b| *b == 0).any(|a| a == socket.to_string_lossy().as_bytes());
     let owner = fs::metadata(format!("/proc/{pid}")).ok()?.uid();
     (ours && owner == getuid().as_raw()).then(|| Pid::from_raw(pid)).flatten()
+}
+
+/// When the running client started, in seconds.
+pub fn since(paths: &Paths) -> Option<u64> {
+    started(running(paths)?)
 }
 
 /// The body of a page of the client's own health server, if it answers 200.

@@ -46,6 +46,16 @@ pub fn io(what: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> NtlErr
     move |e| NtlError { code: "IO", message: format!("{what}: {e}") }
 }
 
+/// When a process started, in seconds.
+pub fn started(pid: rustix::process::Pid) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    // The name in brackets may hold anything; the numbers begin behind it, and the start is the twentieth of them.
+    let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    let boot = fs::read_to_string("/proc/stat").ok()?;
+    let boot: u64 = boot.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    Some(boot + ticks / rustix::param::clock_ticks_per_second())
+}
+
 pub fn now() -> u64 {
     now_ms() / 1000
 }

@@ -32,6 +32,11 @@ const SETTLES_S: u64 = 25;
 /// A card in charge asks every few seconds. After this long another one of the same chat steps in.
 const QUIET_S: u64 = 10;
 const SPARE_CARDS: usize = 8;
+/// How long a chat counts as busy with a request that was called off, when nobody says otherwise. After that the next one
+/// is offered to it: a chat that still writes refuses it, and nothing is posted.
+const STOPPING_S: u64 = 300;
+/// From asking for a window until the browser behind it runs.
+const STARTS_S: u64 = 20;
 /// How long the card of another chat has to take a request that waits for a chat of its own, and how long ago it may have
 /// been heard. After a tunnel was replaced, cards took up to 18 seconds to ask again. Then the user is asked to pair one.
 const CARRY_S: u64 = 40;
@@ -229,6 +234,8 @@ struct Card {
 struct Stopping {
     turn_id: String,
     token_sha256: String,
+    #[serde(default)]
+    at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,7 +353,12 @@ impl Link {
     }
 
     pub fn chat_may_be_busy(&self) -> bool {
-        self.stopping.is_some()
+        self.stopping.as_ref().is_some_and(|s| now() < s.at + STOPPING_S)
+    }
+
+    /// A page may be posting this very request right now.
+    pub fn handed_out(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| t.open() && t.state == TurnState::Delivered)
     }
 
     /// Whether this secret belongs to a card of this chat, and makes that card the one in charge if the one before it
@@ -664,10 +676,14 @@ pub fn waiting(paths: &Paths, workspace_id: &str) -> Vec<Link> {
     all(paths).into_iter().filter(|l| l.workspace_id == workspace_id && queued(l)).collect()
 }
 
-/// Notes an attempt to bring the card back. `false` when the same was just tried, perhaps by another OpenCode.
+/// Notes an attempt to bring the card back. `false` when the same was just tried, perhaps by another OpenCode. What was
+/// opened in a browser that has gone since has to be opened again.
 pub fn recovering(paths: &Paths, link_id: &str, how: &str) -> Res<bool> {
+    let browser = browser::since(paths);
+    let stands =
+        |at: u64| now() < at + STARTS_S || (now() < at + CARD_SILENT_S && browser.is_some_and(|since| since < at + STARTS_S));
     update(paths, link_id, |link| {
-        if link.recovery().is_some_and(|(was, at)| was == how && now() < at + CARD_SILENT_S) {
+        if link.recovery().is_some_and(|(was, at)| was == how && stands(at)) {
             return Ok((false, false));
         }
         link.recovery = Some((how.into(), now()));
@@ -943,7 +959,7 @@ fn end(paths: &Paths, link_id: &str, turn_id: &str, how: TurnState, left: bool) 
         };
         // The next request goes to another chat than this one, so it does not have to wait for it.
         if turn.state.maybe_running() && !turn.carried {
-            link.stopping = Some(Stopping { turn_id: turn.id.clone(), token_sha256: turn.token_sha256.clone() });
+            link.stopping = Some(Stopping { turn_id: turn.id.clone(), token_sha256: turn.token_sha256.clone(), at: now() });
         }
         turn.enter(how);
         turn.left = left;
@@ -1110,6 +1126,9 @@ fn look(paths: &Paths, card: &str, asker: &Asker, was_idle: bool, abort: &dyn Fn
                     card.loaded_at = now();
                 }
                 let settling = !card.mock && now() < card.opened_at + SETTLES_S;
+                if !link.chat_may_be_busy() {
+                    link.stopping = None;
+                }
                 if let Some(old) = &link.stopping {
                     return Ok((true, Some(json!({"turn_id": null, "busy": true, "stopped": old.turn_id}))));
                 }
@@ -1446,7 +1465,7 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
             "mode_facts": mode_facts(paths, l), "answer_unseen": l.last_answer().is_some_and(|a| a.shown_at.is_none()),
-            "remote": (l.stopping.is_some() || l.turn.as_ref().is_some_and(|t| t.carried && t.state == TurnState::Cancelled)).then_some("REMOTE_CANCEL_UNKNOWN")})
+            "remote": (l.chat_may_be_busy() || l.turn.as_ref().is_some_and(|t| t.carried && t.state == TurnState::Cancelled)).then_some("REMOTE_CANCEL_UNKNOWN")})
     };
     links.iter().map(one).collect()
 }

@@ -22,6 +22,8 @@ Nâng từ 0.6.x: đóng OpenCode, `ntl tunnel start` bằng bản mới. Không
 ### Sửa
 
 - Brave đã đóng: chỉ mở đoạn chat cần dùng, không kéo theo mọi cửa sổ cũ khi đã có một đoạn chat được lưu. Yêu cầu đầu ở phiên mới không còn chờ 40 giây vào một thẻ đã chết.
+- Tunnel vừa bật lại: `ntl` chờ thẻ đang mở lên tiếng thay vì thay cửa sổ của nó, và không đóng cửa sổ đang cầm yêu cầu.
+- Hủy giữa lượt không còn khóa đoạn chat vô hạn. Sau 5 phút không ai báo, yêu cầu kế tiếp được đưa vào; ChatGPT còn bận thì nó tự từ chối.
 - Một đoạn chat không trở lại được không còn chặn việc mở lại đoạn chat khác của cùng dự án.
 - Chế độ hết hạn xác nhận giữa phiên bị chặn ở câu kế tiếp, thay vì vẫn gửi.
 - Tệp chọn cho chế độ này không tự đi sang chế độ kia.

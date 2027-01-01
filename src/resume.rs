@@ -274,8 +274,9 @@ fn open_chat(paths: &Paths, link_id: &str, url: &str, alone: bool) -> Res<()> {
     if let Some(new) = browser::chat(paths, url, alone)? {
         atomic_write(&window_path(paths, link_id), &serde_json::to_vec(&new).expect("serializable"), 0o600)?;
     }
-    // After the new one: a browser whose last window closes quits.
-    if let Some((old, _)) = old {
+    // After the new one: a browser whose last window closes quits. Not while the page in it may be posting a request, which
+    // happens when a card that was given up for lost wakes at this very moment.
+    if let Some((old, _)) = old.filter(|_| !relay::load(paths, link_id).is_some_and(|l| l.handed_out())) {
         old.close(paths);
     }
     Ok(())
@@ -339,7 +340,8 @@ impl Recovery {
     /// Chats to bring back: those a request waits for, and the one this OpenCode was opened for.
     fn targets(&mut self, paths: &Paths) -> Vec<Link> {
         // Without a browser there is no card to wait for, however lately it was heard.
-        let lost = |l: &Link| l.silent() || (l.paired() && !l.chat_may_be_busy() && !browser::is_running(paths));
+        let running = browser::is_running(paths);
+        let lost = |l: &Link| l.silent() || (l.paired() && !running);
         let mut targets: Vec<Link> = relay::waiting(paths, &self.workspace_id).into_iter().filter(lost).collect();
         if let Some(link) = self.first.as_ref().and_then(|id| relay::load(paths, id)) {
             if !lost(&link) {
@@ -417,8 +419,10 @@ impl Recovery {
         }
         let targets = if settings::load(paths).recover_windows { self.targets(paths) } else { vec![] };
         self.lost.retain(|id, _| targets.iter().any(|l| l.link_id == *id));
-        // No card can be heard through a tunnel that is off, whatever window is open.
-        if targets.is_empty() || (tunnel::configured(paths) && !tunnel::up(paths)) {
+        // No card can be heard through a tunnel that is off, whatever window is open. Through one that was just turned on
+        // the cards of open windows ask again by themselves, and replacing their windows would only get in the way.
+        let young = || browser::is_running(paths) && tunnel::since(paths).is_some_and(|at| now() < at + GRACE_S);
+        if targets.is_empty() || (tunnel::configured(paths) && (!tunnel::up(paths) || young())) {
             return;
         }
         for link in targets {

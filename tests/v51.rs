@@ -252,6 +252,15 @@ fn a_chat_that_may_still_be_writing_gets_nothing_new() {
     assert!(!report(&mut mcp, &card, "id-other", "stopped"));
     assert!(report(&mut mcp, &card, "id-turn", "stopped"));
     assert_eq!(next(&mut mcp, &card)["turn_id"], "id-three");
+
+    // Nobody has to say so for ever: a chat that still writes would refuse the next message by itself.
+    let clock = |s: &str| fs::write(env.dir.join("clock"), s).unwrap();
+    link["turn"] = relay.turn("four");
+    relay.write(&link);
+    clock("280");
+    assert_eq!(next(&mut mcp, &card)["stopped"], "id-turn");
+    clock("310");
+    assert_eq!(next(&mut mcp, &card)["turn_id"], "id-four");
     mcp.close();
 }
 

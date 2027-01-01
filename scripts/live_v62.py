@@ -12,7 +12,9 @@
   ui           R1: ảnh chụp giao diện vỡ, sửa, test, đo lại ở 390 và 1366 px
   images pdf tray      L10: hai ảnh theo thứ tự, PDF chỉ có hình, dán thẳng cộng khay
   xfce vscode  L10: Ctrl+V một bitmap trong cửa sổ terminal thật
-  hidden       L8: thu nhỏ mọi cửa sổ NTL 11 phút rồi hỏi
+  cut          R3: đóng OpenCode khi ChatGPT đang làm, mở lại, đọc đúng câu trả lời đã lưu, không gửi lại
+  tunnel       L9: giết tunnel-client rồi hỏi. ntl phải tự nối lại và gửi một lần
+  hidden       L8: thu nhỏ mọi cửa sổ NTL 11 phút rồi hỏi ở cả hai chế độ
   status       kết quả đã có     --dry-run   chỉ kiểm điều kiện, không gửi gì
 
 Mỗi yêu cầu tốn một tin nhắn Free. Không ca nào tự gửi lại. Một ca được bỏ qua chỉ khi đã PASS với đúng ứng viên, đúng bài thử này và đúng
@@ -21,6 +23,7 @@ chế độ. Không có --manifest thì mọi kết quả là DEV. Kết quả: 
 import argparse, hashlib, json, os, pathlib, secrets, subprocess, sys, tempfile, threading, time
 import live_v6 as v6
 import live_v61 as v61
+import terminal as terminal_module
 from candidate import check, parts, sha
 from live_v6 import Stop, flat
 
@@ -184,7 +187,7 @@ def ask(live, results):
 def overlap(live, results):
     """Auto và Think, hai repo, hai terminal. Chồng nhau nghĩa là hai khoảng từ SENT tới trả lời giao nhau, không phải hai cửa sổ cùng mở."""
     lives, out, errors = {m: v6.Live(live.ntl, m) for m in ANY}, {}, []
-    lives["auto"].mode, lives["think"].mode = ANY
+    settle(lives["think"])
     kits = {"auto": ("kho", v6.SHOP, v6.SHOP_CHECK, v6.SHOP_ASK), "think": ("lich", v6.TIME, v6.TIME_CHECK, v6.TIME_ASK)}
     for mode, one in lives.items():
         v61.bait(one, *kits[mode])
@@ -232,7 +235,7 @@ def window(live, results, app):
     """Từ cửa sổ terminal thật: Ctrl+V, một câu không dấu, và câu trả lời phải đọc đúng ảnh."""
     import random
     from gui_terminal import Display, GuiTerminal, version
-    display = Display()
+    display, size = Display(), (terminal_module.ROWS, terminal_module.COLS)
     with tempfile.TemporaryDirectory(prefix="ntl-anh-") as tmp:
         facts_of = [v6.picture(f"{tmp}/a.png", random.SystemRandom())]
         made, terminal = v6.Terminal, None
@@ -256,11 +259,93 @@ def window(live, results, app):
             if terminal:
                 terminal.close()
             display.close()
+            terminal_module.ROWS, terminal_module.COLS = size
+
+
+def ui(live, results):
+    if live.mode == "think":
+        settle(live)
+    v61.ui(live, results)
+
+
+def cut(live, results):
+    """Người dùng đóng OpenCode giữa lượt. Lời của ChatGPT về sau đó vẫn là của họ, và không ai hỏi lại ChatGPT."""
+    tag, a, b = secrets.token_hex(3), secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
+    tui = Tui(live)
+    try:
+        before = (tui.link() or {}).get("last_turn") or {}
+        for char in f"Không cần đọc mã. Viết khoảng 120 từ về kiểm thử phần mềm, rồi dòng cuối đúng là {tag}-<kết quả của {a} + {b}>":
+            tui.term.keys(char, 0.004)
+        tui.term.keys("\r", 0.5)
+        turn, end = None, time.time() + 180
+        while time.time() < end and not turn:
+            tui.term.pump(0.3)
+            link = tui.link() or {}
+            last = link.get("last_turn") or {}
+            if last.get("id") not in (None, before.get("id")) and last["state"] in ("SENT", "STARTED"):
+                turn, session = last, link["session"]
+    finally:
+        tui.close()
+    if not turn:
+        raise Stop("yêu cầu chưa tới đoạn chat trong 180 giây")
+    mine = lambda: next(l for l in live.links() if l["session"] == session)
+    end = time.time() + 240
+    while not mine()["answer_unseen"] and time.time() < end:
+        time.sleep(1)
+    kept = mine()
+    tui = Tui(live, "--session", session)
+    try:
+        for char in "/ntl-report":
+            tui.term.keys(char, 0.03)
+        tui.term.pump(0.8)
+        tui.term.keys("\r", 1)
+        seen = tui.term.wait("CHƯA HIỆN", 20)
+        for _ in range(12):
+            if f"{tag}-{a + b}" in flat(tui.term.screen()):
+                break
+            tui.term.keys("\x1b[6~", 0.4)
+        shown = f"{tag}-{a + b}" in flat(tui.term.screen())
+        tui.term.pump(8)
+    finally:
+        tui.close()
+    after = mine()["last_turn"]
+    why = [w for good, w in [(kept["answer_unseen"], "lời của ChatGPT không được giữ"), (seen and shown, "/ntl-report không hiện lời đó"), (after["id"] == turn["id"], "có lượt mới"), (sum(s == "SENT" for s, _ in after["trail"]) == 1, "gửi lại")] if not good]
+    results.add("R3", not why, "; ".join(why), turns=[after], sends=1, clicks=after["clicks"], carried=after["carried"], facts=facts(live, session, live.mode))
+
+
+def lost_tunnel(live, results):
+    """Chỉ tunnel-client do chính binary đang thử khởi động."""
+    status = v61.ntl(live.ntl, "tunnel", "status")
+    for path in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            if b"tunnel-client\0run\0" in (path / "cmdline").read_bytes():
+                os.kill(int(path.name), 9)
+        except OSError:
+            pass
+    time.sleep(1)
+    dead = v61.ntl(live.ntl, "tunnel", "status").get("ready") is not True
+    v61.small(live, results, ["L9-tunnel"], tunnel_was_ready=status.get("ready"), tunnel_killed=dead)
+
+
+def hidden(live, results):
+    lives = [v6.Live(live.ntl, m) for m in ANY]
+    for one in lives:
+        # Lấy lại đoạn chat đã lưu bằng chính ntl go, chưa gửi gì.
+        tui = Tui(one)
+        tui.term.pump(25)
+        tui.close()
+    small_now, total = v61.minimize(live.ntl)
+    if not total or small_now != total:
+        raise Stop(f"chỉ thu nhỏ được {small_now}/{total} cửa sổ")
+    began = time.time()
+    time.sleep(660)
+    for one in lives:
+        v61.small(one, Results(one, results.manifest), ["NEN-THU-NHO"], minimized=total, hidden_s=round(time.time() - began))
 
 
 CASES = {"modes": ("L5-positive", modes), "new": ("L4-nho", v61.new), "ask": ("L3", ask), "alive": ("L0-B", lambda *a: v61.small(*a, ["L0-B"])), "closed": ("L0-C", lambda *a: v61.small(*a, ["L0-C", "R2"], closed=True)),
-         "overlap": ("L11-overlap", overlap), "two": ("L6", two), "ui": ("L10-ui", v61.ui), "images": ("L10-anh", lambda *a: v61.pictures(*a, "L10-anh")), "pdf": ("L10-pdf", lambda *a: v61.pictures(*a, "L10-pdf")),
-         "tray": ("L10-khay", lambda *a: v61.pictures(*a, "L10-khay")), "xfce": ("L10-xfce", lambda *a: window(*a, "xfce")), "vscode": ("L10-vscode", lambda *a: window(*a, "vscode")), "hidden": ("NEN-THU-NHO", v61.hidden)}
+         "overlap": ("L11-overlap", overlap), "two": ("L6", two), "ui": ("L10-ui", ui), "cut": ("R3", cut), "tunnel": ("L9-tunnel", lost_tunnel), "images": ("L10-anh", lambda *a: v61.pictures(*a, "L10-anh")), "pdf": ("L10-pdf", lambda *a: v61.pictures(*a, "L10-pdf")),
+         "tray": ("L10-khay", lambda *a: v61.pictures(*a, "L10-khay")), "xfce": ("L10-xfce", lambda *a: window(*a, "xfce")), "vscode": ("L10-vscode", lambda *a: window(*a, "vscode")), "hidden": ("NEN-THU-NHO", hidden)}
 BOTH = {"modes", "overlap"}
 
 
