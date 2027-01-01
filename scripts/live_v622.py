@@ -2,6 +2,7 @@
 """Nghiệm thu V6.2.2 trên repo mồi. Không đọc hay điều khiển trang ChatGPT."""
 import argparse
 import contextlib
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -87,7 +88,7 @@ def product_state():
 
 
 def tasks(run):
-    return run.product_state / "tasks"
+    return run.product_paths[1] / "tasks"
 
 
 def workspace(repo):
@@ -126,7 +127,7 @@ def authorize(run, repo):
 
 def project_granted(run, repo):
     try:
-        project = json.loads((run.product_config / "projects" / (workspace(repo) + ".json")).read_text())
+        project = json.loads((run.product_paths[0] / "projects" / (workspace(repo) + ".json")).read_text())
     except (OSError, ValueError):
         return False
     return (project.get("schema_version") == 1 and project.get("workspace_id") == workspace(repo)
@@ -145,8 +146,7 @@ def evidence_events(run, turn, repo):
 
 class Run:
     def __init__(self, root, binary, manifest, case, mode, route, terminal, ledger, resume=None):
-        self.binary, self.manifest, self.case, self.mode, self.route, self.terminal, self.ledger = binary, manifest, case, mode, route, terminal, ledger
-        self.product_config, self.product_state = product_state()
+        self.binary, self.case, self.mode, self.route, self.terminal, self.ledger = binary, case, mode, route, terminal, ledger
         self.id = secrets.token_hex(12)
         self.folder = root / "runs" / self.id
         self.folder.mkdir(parents=True, mode=0o700)
@@ -157,10 +157,13 @@ class Run:
                      "grader_sha256": manifest["parts_sha256"]["live_tests"], "version": manifest["version"], "repos": {}}
         self.repo = None
         self.observations = []
-        self.launches = 0
         atomic_json(self.folder / "run.json", self.meta)
         sync_dir(self.folder.parent)
         sync_dir(root)
+
+    @cached_property
+    def product_paths(self):
+        return product_state()
 
     def new_repo(self):
         repo = create_repo(self, len(self.meta["repos"]) + 1)
@@ -246,7 +249,6 @@ def terminal(run, repo, mode, image=None):
             else:
                 v6.paste(term, str(image))
             require(term.wait("[Image 1]", 10), "IMAGE_NOT_STAGED_IN_TUI")
-        run.launches += 1
         yield term, launch, grant
 
 

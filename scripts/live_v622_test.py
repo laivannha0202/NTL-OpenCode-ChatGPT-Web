@@ -213,7 +213,8 @@ class CLI(unittest.TestCase):
             root = Path(tmp) / "state"
             dummy = {"binary_sha256": "build", "source_sha": "a" * 40, "version": "ntl 0.6.4", "parts_sha256": {"live_tests": "test"}}
             with patch.object(live, "state_root", return_value=root), patch.object(live, "manifest_for", return_value=dummy), contextlib.redirect_stdout(io.StringIO()):
-                with patch.object(live, "route_ready", side_effect=AssertionError("fixture creation must not access product")):
+                fail_if_product = AssertionError("fixture creation must not access product")
+                with patch.object(live, "route_ready", side_effect=fail_if_product), patch.object(live, "product_state", side_effect=fail_if_product):
                     self.assertEqual(live.main(["--prepare", "ui"]), 0)
                 prepared, = (root / "runs").iterdir()
                 self.assertTrue((prepared / "repo-1/trang/index.html").is_file())
