@@ -5,7 +5,12 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 load = lambda p: json.loads((here / p).read_text())
-old = load('../ban-giao-v6-2/bao-cao.json')
+history = (here.parent / 'docs/v6-2-report.json').read_bytes()
+if hashlib.sha256(history).hexdigest() != 'f2159f18716ea65a29edcc828623456d406b54b9de14ea5d0c047fb8f99dfd83':
+    raise SystemExit('Sai SHA256 báo cáo lịch sử V6.2')
+old = json.loads(history)
+if old['schema_version'] != 2 or old['candidate']['version'] != 'ntl 0.6.2' or len({r['id'] for r in old['items']}) != 37:
+    raise SystemExit('Báo cáo V6.2 sai phiên bản hoặc thiếu ID')
 ci = load('ci-local.json')
 sha = ci['tested_sha']
 assert ci['result'] == 'PASS' and load('BUILD.json')['commit'] == sha
