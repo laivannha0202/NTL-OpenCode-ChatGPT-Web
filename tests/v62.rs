@@ -282,6 +282,35 @@ fn a_request_that_reached_the_chat_is_not_sent_again_after_opencode_died() {
 }
 
 #[test]
+fn a_card_that_vanishes_with_the_request_is_told_about_while_another_one_lives() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let host = web.host(
+        json!([ask("s1", 'a', text("một")), {"pause": "go", "session": "s1", "model": "auto", "trace": "b".repeat(32),
+        "messages": [{"role": "user", "content": text("hai")}]}]),
+        &[],
+    );
+    let first = web.pair(&mut mcp, "s1");
+    let (_, _, token) = receive(&mut mcp, &first);
+    let answer = mcp.request("tools/call", json!({"name": "submit_reply", "arguments": {"turn_token": token, "text": "xong"}}));
+    let second = answer["result"]["_meta"]["ntl/card"].as_str().unwrap().to_string();
+    host.wait(0, "[DONE]");
+    let clock = |s: &str| fs::write(web.env.dir.join("clock"), s).unwrap();
+    let mut next = |card: &str| mcp.call("relay_next", json!({"card": card})).unwrap();
+    next(&second);
+    clock("21");
+    host.go("go");
+    until("the old card to get it", || next(&first)["text"].is_string().then_some(()));
+    clock("45");
+    next(&second);
+    host.wait(1, "ĐANG CHỜ ĐOẠN CHAT NHẬN");
+    clock("160");
+    next(&second);
+    host.wait(1, "DELIVERY_UNKNOWN");
+    mcp.close();
+}
+
+#[test]
 fn a_patch_is_tested_again_with_what_the_users_tree_has_become() {
     let env = Env::ready(&["--write", "auto"]);
     let pack = env.ntl(&["pack", "--yes", "--channel", "web-mcp", "sửa calc.py"]).json;

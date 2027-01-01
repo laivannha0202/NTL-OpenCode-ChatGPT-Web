@@ -330,6 +330,19 @@ enum Step {
     Window,
     /// The chat whose address the user saved, in its own window.
     Chat,
+    /// Another chat, whose card can begin one for this session.
+    Carrier,
+}
+
+/// A chat whose card could post for this link and whose address is known. One is enough, and spares the user every other
+/// window of last time.
+fn carrier(paths: &Paths, link_id: &str) -> Option<(Link, String)> {
+    relay::carriers(paths, link_id).into_iter().find_map(|l| saved_chat(paths, &l).map(|url| (l, url)))
+}
+
+/// It may be the very chat this OpenCode was opened for, or another OpenCode may be at it.
+fn open_carrier(paths: &Paths, (link, url): (Link, String)) -> Res<()> {
+    if relay::recovering(paths, &link.link_id, "chat")? { open_chat(paths, &link.link_id, &url, true) } else { Ok(()) }
 }
 
 impl Recovery {
@@ -375,14 +388,8 @@ impl Recovery {
         if running && (waits.offered() || relay::can_carry(paths, &waits.link_id)) {
             return;
         }
-        // One chat whose address is known is enough, and spares the user every other window of last time.
-        let known = relay::carriers(paths, &waits.link_id).into_iter().find_map(|l| saved_chat(paths, &l).map(|url| (l, url)));
-        let _ = match known {
-            // It may be the very chat this OpenCode was opened for, or another OpenCode may be at it.
-            Some((link, url)) => match relay::recovering(paths, &link.link_id, "chat") {
-                Ok(true) => open_chat(paths, &link.link_id, &url, true),
-                _ => Ok(()),
-            },
+        let _ = match carrier(paths, &waits.link_id) {
+            Some(known) => open_carrier(paths, known),
             // Does nothing while the browser runs.
             None => browser::restore(paths, false).map(|_| ()),
         };
@@ -439,6 +446,10 @@ impl Recovery {
                 (Some((_, true)), true) => vec![Step::Wake, Step::Chat],
                 (Some((_, true)), false) => vec![Step::Wake],
                 (_, true) => vec![Step::Chat],
+                // Its chat was begun by the card of another one, and the next request goes the same way.
+                (_, false) if !link.has_card() && link.mode == WebMode::Auto && carrier(paths, &link.link_id).is_some() => {
+                    vec![Step::Carrier]
+                }
                 (_, false) => vec![Step::Window],
             };
             Lost { since: 0, steps: steps.into_iter() }
@@ -451,6 +462,7 @@ impl Recovery {
         let done = match step {
             Step::Wake => Ok(window(paths, &link.link_id).is_some_and(|(w, _)| w.wake(paths))),
             Step::Window => browser::restore(paths, false),
+            Step::Carrier => carrier(paths, &link.link_id).map_or(Ok(()), |known| open_carrier(paths, known)).map(|()| false),
             // Another OpenCode may have opened it a moment ago.
             Step::Chat => match (saved_chat(paths, link), relay::recovering(paths, &link.link_id, "chat")) {
                 (Some(url), Ok(true)) => open_chat(paths, &link.link_id, &url, true).map(|()| false),

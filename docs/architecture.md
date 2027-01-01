@@ -59,7 +59,7 @@ OpenCode mở kết nối và sở hữu lượt. OpenAI xác thực. Quyền c�
 
 - Liên kết gắn với phiên OpenCode, workspace và chế độ. Nó chỉ có một lượt đang chạy.
 - Thẻ lấy yêu cầu thì yêu cầu biến khỏi tệp. Vì vậy sập, tải lại trang hay mở thẻ thứ hai không gửi lần hai. 
-- Mỗi câu trả lời kèm một thẻ ở cuối đoạn chat, vì host tháo thẻ ngoài vùng nhìn. Các thẻ của một đoạn chat trực thay nhau: một thẻ giữ quyền, thẻ khác chỉ nhận sau 10 giây thẻ đó im. Lượt ghi lại nó đã giao cho thẻ nào. Ghép đoạn chat mới thì mọi thẻ cũ mất hiệu lực.
+- Mỗi câu trả lời kèm một thẻ ở cuối đoạn chat, vì host tháo thẻ ngoài vùng nhìn. Các thẻ của một đoạn chat trực thay nhau: một thẻ giữ quyền, thẻ khác chỉ nhận sau 20 giây thẻ đó im. Thẻ cầm yêu cầu mà im quá 130 giây thì lượt thành DELIVERY_UNKNOWN, không thẻ nào gửi lại. Lượt ghi lại nó đã giao cho thẻ nào. Ghép đoạn chat mới thì mọi thẻ cũ mất hiệu lực.
 - Mỗi hồ sơ có tối đa `parallel` lượt ở ChatGPT. Yêu cầu cũ nhất đi trước.
 - Mỗi lượt có token riêng. Câu trả lời được nhận một lần. Gửi lại y hệt thì nhận kết quả cũ, nội dung khác thì bị từ chối.
 - Hủy trong OpenCode đóng lượt trước, rồi hủy task: test dừng, token task mất hiệu lực, câu trả lời muộn bị từ chối.

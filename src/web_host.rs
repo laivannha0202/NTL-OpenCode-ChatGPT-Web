@@ -589,9 +589,7 @@ impl Host {
                     }
                 }
                 Some((TurnState::Delivered, _)) => {
-                    // A card that carries it is another chat's, and says nothing here until it is done.
-                    let silent = link.turn.as_ref().filter(|t| t.carried).map(|t| t.changed_at()).or(link.seen_at());
-                    if !lost.handed && silent.is_some_and(|at| now() >= at + resume::GRACE_S) {
+                    if !lost.handed && link.taker_heard().is_some_and(|at| now() >= at + resume::GRACE_S) {
                         lost.handed = true;
                         reply.note(
                             "ĐANG CHỜ ĐOẠN CHAT NHẬN: thẻ đã cầm yêu cầu nhưng chưa báo lại. Xem cửa sổ ChatGPT của NTL: có thể nó \

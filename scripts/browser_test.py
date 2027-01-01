@@ -77,7 +77,7 @@ def recovers():
 case "$1 $2" in
 "--version ") echo "opencode v2.7.0" ;;
 "models --standalone") echo ntl-web/auto ;;
-"session list") printf '[{{"id":"ses_a","title":"cũ","directory":"{repo}"}}]' ;;
+"session list") printf '[{{"id":"ses_a","title":"cũ","directory":"{repo}"}},{{"id":"ses_moi","title":"mới","directory":"{repo}"}}]' ;;
 *) sleep "$(cat {WORK}/open_s)" ;;
 esac
 """)
@@ -100,10 +100,10 @@ esac
     (state / "relay" / link / "chat.json").write_text(json.dumps({"url": "https://chatgpt.com/c/68a1b2c3-aaaa", "conversation": "mot"}))
     argv = lambda: (WORK / "argv").read_text().splitlines()
 
-    def go(seconds):
+    def go(seconds, *args):
         (WORK / "open_s").write_text(str(seconds))
         before = len(argv())
-        out = run("go", "auto")
+        out = run("go", "auto", *args)
         ok(out.returncode == 0, f"ntl go mở và đóng bình thường sau {seconds} giây", out)
         return argv()[before:]
 
@@ -153,6 +153,15 @@ esac
     ntl("browser", "close")
     lines = go(5)
     ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}"), "phiên mới, trình duyệt đã đóng: chỉ mở một đoạn chat đã lưu", lines)
+    # Phiên dùng cuối có đoạn chat do thẻ khác mở, chưa ai lưu địa chỉ: câu sau cũng đi qua thẻ khác, nên cũng chỉ cần một cửa sổ.
+    card(500)
+    waits("c" * 16, "auto", "ses_moi", card={**old, "seen_at": 0, "begins_chats": False})
+    late = state / "relay" / ("c" * 16) / "link.json"
+    late.write_text(json.dumps({**json.loads(late.read_text()), "turn": None}))
+    (state / "relay" / link / "link.json").write_text(json.dumps(kept))
+    ntl("browser", "close")
+    lines = go(5, "--session", "ses_moi")
+    ok(len(lines) == 1 and lines[0].endswith(f"--app={chat}"), "đoạn chat của phiên chưa lưu địa chỉ: mở một đoạn chat Auto khác, không khôi phục mọi cửa sổ", lines)
     # Trình duyệt đang chạy nhưng không thẻ Auto nào sống, ví dụ vì chỉ đoạn chat Think được mở: vẫn phải mở đoạn chat Auto.
     shutil.rmtree(state / "relay" / ("c" * 16))
     card(500)

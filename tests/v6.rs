@@ -90,12 +90,18 @@ fn cards_of_one_chat_stand_in_for_each_other_and_a_request_leaves_once() {
         "task_id": "x", "deadline": now() + 600, "answer": null, "answer_sha256": null});
     fs::write(&link.0, waiting.to_string()).unwrap();
     assert_eq!(next(&mut mcp, &first).unwrap()["turn_id"], Value::Null, "one card posts, not two");
-    fs::write(env.dir.join("clock"), "11").unwrap();
+    fs::write(env.dir.join("clock"), "15").unwrap();
+    assert_eq!(next(&mut mcp, &first).unwrap()["turn_id"], Value::Null, "a card that loads is quiet for a moment");
+    fs::write(env.dir.join("clock"), "21").unwrap();
     assert_eq!(next(&mut mcp, &first).unwrap()["text"], "tiếp", "the newest has gone quiet");
     // It is back, and must neither get the request again nor take the other's silence for a lost message.
-    fs::write(env.dir.join("clock"), "30").unwrap();
+    fs::write(env.dir.join("clock"), "42").unwrap();
     assert_eq!(next(&mut mcp, &third).unwrap(), json!({"turn_id": null, "busy": true}));
     assert_eq!(link.read()["turn"]["state"], "DELIVERED");
+    // The host may have dropped the first card with the request in its hands. The user has to hear about it.
+    fs::write(env.dir.join("clock"), "152").unwrap();
+    assert_eq!(next(&mut mcp, &third).unwrap(), json!({"turn_id": null, "busy": true}), "nobody gets it twice");
+    assert_eq!(link.read()["turn"]["state"], "DELIVERY_UNKNOWN");
     assert_eq!(mcp.call("relay_sent", json!({"card": first, "turn_id": "turn-b", "outcome": "accepted"})).unwrap()["open"], true);
     mcp.close();
 }

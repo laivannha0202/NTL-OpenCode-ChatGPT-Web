@@ -11,7 +11,7 @@ Bài thử Python gọi ok() hoặc skip(). Với --cargo, tên từng test đư
 import collections, json, os, pathlib, re, subprocess, sys, tempfile
 
 # Mỗi nhóm phải có, và số ca ít nhất của nó. Bớt ca thì phải sửa số này, và nói vì sao trong commit.
-FLOOR = {"cargo": 176, "reports": 74, "no_actions": 7, "plugin": 1, "opencode": 106, "web_auto": 170, "web_think": 165, "browser": 34, "dashboard": 33, "tunnel": 47, "terminals": 12, "package": 22}
+FLOOR = {"cargo": 177, "reports": 74, "no_actions": 7, "plugin": 1, "opencode": 106, "web_auto": 170, "web_think": 165, "browser": 36, "dashboard": 33, "tunnel": 47, "terminals": 12, "package": 22}
 
 
 def record(verdict, name):

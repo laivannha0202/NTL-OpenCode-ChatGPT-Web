@@ -30,7 +30,10 @@ const CARD_SILENT_S: u64 = 90;
 /// per chat, saves the user the click that a refusal costs.
 const SETTLES_S: u64 = 25;
 /// A card in charge asks every few seconds. After this long another one of the same chat steps in.
-const QUIET_S: u64 = 10;
+const QUIET_S: u64 = 20;
+/// A card waits two minutes for the host to take a message and then says what came of it. One that is silent for longer
+/// went away with the request in its hands.
+const POSTS_S: u64 = 130;
 const SPARE_CARDS: usize = 8;
 /// How long a chat counts as busy with a request that was called off, when nobody says otherwise. After that the next one
 /// is offered to it: a chat that still writes refuses it, and nothing is posted.
@@ -363,6 +366,14 @@ impl Link {
 
     pub fn chat_may_be_busy(&self) -> bool {
         self.stopping.as_ref().is_some_and(|s| now() < s.at + STOPPING_S)
+    }
+
+    /// Since when nothing has been heard from the card that took the request. Another card of the chat says nothing about
+    /// it, nor does one that carries the request into a chat of its own.
+    pub fn taker_heard(&self) -> Option<u64> {
+        let turn = self.turn.as_ref()?;
+        let in_charge = self.card.as_ref().filter(|c| !turn.carried && turn.card.as_ref() == Some(&c.secret_sha256));
+        Some(in_charge.map_or(turn.changed_at(), |c| c.seen_at))
     }
 
     /// A page may be posting this very request right now.
@@ -1151,10 +1162,12 @@ fn look(paths: &Paths, card: &str, asker: &Asker, was_idle: bool, abort: &dyn Fn
                         json!({"turn_id": turn.id, "text": turn.text})
                     }
                     // With another card, which may still be posting it.
-                    TurnState::Delivered if turn.card.as_ref().is_some_and(|c| *c != hash) => {
+                    TurnState::Delivered
+                        if turn.card.as_ref().is_some_and(|c| *c != hash) && now() < turn.changed_at() + POSTS_S =>
+                    {
                         json!({"turn_id": null, "busy": true})
                     }
-                    TurnState::Delivered if asker.missed(turn) => {
+                    TurnState::Delivered if turn.card.as_ref().is_none_or(|c| *c == hash) && asker.missed(turn) => {
                         json!({"turn_id": turn.id, "text": turn.text})
                     }
                     TurnState::NeedsClick => json!({"turn_id": turn.id, "text": turn.text, "click": true}),
