@@ -103,8 +103,9 @@ class Session(threading.Thread):
             if not message:
                 time.sleep(0.2 if got["structuredContent"].get("busy") else 0.05)
                 continue
-            # Previous replies in context also contain a nonce. Only the actual question starts with this literal.
-            nonce, turn_token = re.search(r"Trả lời ma-([0-9a-f]{16})", message)[1], re.search(r"turn_token (\S+)", message)[1]
+            # Previous goals and replies also contain nonces. Read only the current request block.
+            nonce = re.search(r"(?m)^YÊU CẦU\nTrả lời ma-([0-9a-f]{16})$", message)[1]
+            turn_token = re.search(r"turn_token (\S+)", message)[1]
             self.got[nonce] += 1
             self.soak.server.call("relay_sent", card=self.card, turn_id=got["structuredContent"]["turn_id"], outcome="accepted")
             self.sent.set()

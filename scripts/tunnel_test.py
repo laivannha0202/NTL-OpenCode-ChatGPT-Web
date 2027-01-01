@@ -337,8 +337,14 @@ def managed(plane):
     finally:
         stopped = ntl("tunnel", "stop")
     ok(stopped["stopped"] and until(lambda: not processes(b"\0mcp\0serve\0--web")), "ntl tunnel stop dừng cả tunnel-client và ntl")
-    ntl("tunnel", "forget")
-    ok(not key.exists() and ntl("tunnel", "status")["configured"] is False, "ntl tunnel forget xóa khóa")
+    blocked = ntl("tunnel", "forget")
+    ok(blocked.get("error") == "BUSY" and key.exists(), "lượt chưa đối soát ngăn đổi liên kết và xóa khóa", blocked)
+    state = json.loads((secret / "link.json").read_text())
+    state["turn"] = None
+    state["stopping"] = None
+    (secret / "link.json").write_text(json.dumps(state))
+    removed = ntl("tunnel", "forget")
+    ok(not key.exists() and ntl("tunnel", "status")["configured"] is False, "ntl tunnel forget xóa khóa", removed)
 
 
 def main():

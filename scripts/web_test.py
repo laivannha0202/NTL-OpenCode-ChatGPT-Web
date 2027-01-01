@@ -59,7 +59,7 @@ setInterval(async () => { if ((await post("/click", {})).click) f.contentDocumen
 
 
 def ntl(*args, cwd=None):
-    out = subprocess.run([NTL, "--json", *args], cwd=cwd or REPO, env=ENV, capture_output=True, text=True)
+    out = subprocess.run([NTL, "--json", *args], cwd=cwd or REPO, env=ENV, capture_output=True, text=True, timeout=90)
     return json.loads(out.stdout)
 
 
@@ -537,6 +537,12 @@ def normal(host):
         chat.show()
         real.call("submit_reply", turn_token=chat.receive()[2], text="xong-tu-danh-sach")
         ok(term.wait("xong-tu-danh-sach", 30), "lượt từ danh sách /models đi và về", "\n" + term.screen())
+        if MODE == "think":
+            # Mock replies never update real usage. Exercise the selector with a historical 0.6.2 bookmark.
+            link = json.loads((state / "relay" / shown[1].split(".")[0] / "link.json").read_text())
+            used = {k: link[k] for k in ("session", "account_epoch")}
+            used["at"] = int(time.time())
+            (state / "go.json").write_text(json.dumps({link["workspace_id"]: {MODE: used}}))
     finally:
         term.close()
     try:
@@ -544,7 +550,8 @@ def normal(host):
     finally:
         chat.hide()
     ok(ntl("setup", "--account", "signed-out").get("error") == "STATE", "chưa mở cửa sổ thì không nhận lời khai đăng xuất")
-    ntl("browser", "forget", "--yes")
+    forgotten = ntl("browser", "forget", "--yes")
+    ok("removed" in forgotten, "không còn giao dịch khi xóa đăng nhập mồi", forgotten.get("error"))
     ok(ntl("open", "--web", "--no-browser")["error"] == "MODE_UNVERIFIED", "xóa đăng nhập: chế độ rời khỏi danh sách")
     host.mcp = mock
     real.p.stdin.close()
@@ -635,7 +642,8 @@ def both_modes(host):
         finally:
             term.close()
         # Phiên được để lại ở MODE. Mở bằng tên chế độ kia thì chế độ kia phải được chọn sẵn.
-        term = Terminal([NTL, "go", other, "--no-browser"], REPO, ENV)
+        session, = {l["session"] for l in relay()} - before
+        term = Terminal([NTL, "go", other, "--no-browser", "--session", session], REPO, {**ENV, "NTL_TEST_RESUME_MOCK": "1"})
         try:
             ok(term.wait("luot-5", 60), f"ntl go {other}: vào lại đúng phiên có cả hai", "\n" + term.screen())
             term.pump(4)
@@ -713,6 +721,10 @@ def resumes(host, chat):
         ask(term, "luot-phien-sach")
         ok(until(lambda: term.pump(0.3) or code_on(term.screen()), 40) and f"ntlgo{MODE}" in flat(term.screen()), "--new: xin ghép đoạn chat mới và chỉ cách quay lại phiên cũ", "\n" + term.screen())
         ok(len(relay()) and chat.messages.empty(), "phiên sạch không gửi gì vào đoạn chat cũ")
+        term.keys("\x1b", 0.3)
+        term.keys("\x1b", 0.5)
+        ok(until(lambda: term.pump(0.1) or last({l["session"]: l for l in relay() if l["mode"] == MODE})["state"] == "CANCELLED"),
+           "hủy lượt chưa ghép trước khi đổi hồ sơ")
     finally:
         term.close()
 

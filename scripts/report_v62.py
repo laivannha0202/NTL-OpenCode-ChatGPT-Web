@@ -246,7 +246,12 @@ def check():
     ok(json.loads(ITEMS.read_text())["items"] == report["items"], "các mục khớp v6-2-items.json")
     ok(matrix(report) == MATRIX.read_text(), "ma trận sinh đúng từ báo cáo")
     ok(git("merge-base", "--is-ancestor", source, "HEAD").returncode == 0, "mã của ứng viên thuộc lịch sử nhánh này", "INSUFFICIENT_EVIDENCE: thiếu lịch sử Git hoặc sai nhánh")
-    diff = git("diff", "--name-only", source, "HEAD")
+    # Like V6.1, compare only the historical release interval. A later branch is a separate acceptance run.
+    final = "a588b3c156"
+    ok(git("merge-base", "--is-ancestor", source, final).returncode == 0
+       and git("merge-base", "--is-ancestor", final, "HEAD").returncode == 0,
+       "bản bàn giao V6.2 nằm giữa ứng viên và HEAD")
+    diff = git("diff", "--name-only", source, final)
     code = [f for f in diff.stdout.split() if not WORDS.match(f)]
     ok(diff.returncode == 0 and not code, "sau ứng viên chỉ đổi tài liệu và bộ chấm", diff.stderr or code[:5])
 

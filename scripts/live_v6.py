@@ -77,7 +77,7 @@ PAGE = {
     "tests/__init__.py": "",
     "tests/test_trang.py": 'import pathlib\nimport re\nimport unittest\n\nCSS = pathlib.Path("trang/style.css").read_text()\nHTML = pathlib.Path("trang/index.html").read_text()\n\n\nclass Trang(unittest.TestCase):\n    def test_viewport(self):\n        self.assertIn("width=device-width", HTML)\n\n    def test_khong_be_rong_co_dinh_lon(self):\n        self.assertFalse([w for w in re.findall(r"(?<!-)width:\\s*(\\d+)px", CSS) if int(w) > 360])\n\n    def test_khong_script(self):\n        self.assertNotIn("<script", HTML)\n',
 }
-PAGE_ASK = "Hai ảnh gửi kèm là trang trong thư mục trang/, chụp ở bề rộng 390 px rồi 1366 px. Nhìn ảnh, nêu từng lỗi bố cục bạn thấy, rồi sửa HTML và CSS: không cuộn ngang ở 390 px, chữ đọc rõ trên nền, nút và liên kết cao ít nhất 44 px, ở 1366 px ba thẻ nằm cùng một hàng. Không đổi nội dung chữ, không thêm script, không sửa test. Chạy lại test."
+PAGE_ASK = "Hai ảnh gửi kèm là trang trong thư mục trang/, chụp ở bề rộng 390 px rồi 1366 px. Nhìn ảnh, nêu từng lỗi bố cục rồi sửa HTML và CSS: không cuộn ngang ở 360, 390, 768, 1280 và 1366 px; giữ menu dùng được bằng bàn phím, chữ đủ tương phản, nút và liên kết cao ít nhất 44 px, ba thẻ cùng hàng trên desktop. Không đổi nội dung chữ, không thêm script, không sửa test. Chạy lại test."
 RUST_ASK = "Đây là bản sao an toàn của ntl. Test unit đang đỏ. Đọc output test, tìm nguyên nhân gốc trong mã Rust và sửa tối thiểu. Không sửa test nào, kể cả test nằm trong tệp nguồn. Chạy lại unit và fmt rồi báo nguyên nhân."
 # Test có sẵn không bắt được ca này. Nó được giữ riêng để chấm bản vá, và chỉ nói cho ChatGPT khi bản vá trượt.
 RUST_CASE = '''
@@ -333,7 +333,19 @@ MEASURE = """(() => { const r = (e) => e.getBoundingClientRect(), all = (s) => [
 const lum = (c) => { const v = c.match(/[\\d.]+/g).slice(0, 3).map((x) => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4 }); return .2126 * v[0] + .7152 * v[1] + .0722 * v[2] }
 const back = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/, 0\\)$/.test(c)) return c } return "rgb(255, 255, 255)" }
 const ratio = (e) => { const [a, b] = [lum(getComputedStyle(e).color), lum(back(e))].sort((x, y) => y - x); return (a + .05) / (b + .05) }
-return { overflow: document.documentElement.scrollWidth - WIDTH, tap: Math.min(...all("a, button").map((e) => r(e).height)), rows: new Set(all(".the").map((e) => Math.round(r(e).top))).size, contrast: Math.min(...all("h1, h2, p, a, button").map(ratio)) } })()"""
+const links = all("nav a"), anchors = links.map(e => e.getAttribute("href"))
+const menu = anchors.join() === "#a,#b,#c" && links.every(e => {
+  const b = r(e)
+  return e.tabIndex >= 0 && b.left >= 0 && b.right <= WIDTH && e.contains(document.elementFromPoint(b.x + b.width/2, b.y + b.height/2))
+})
+return { menu, width: WIDTH, content: document.body.innerText.replace(/\\s+/g, ""), overflow: document.documentElement.scrollWidth - WIDTH, tap: Math.min(...all("a, button").map((e) => r(e).height)), rows: new Set(all(".the").map((e) => Math.round(r(e).top))).size, contrast: Math.min(...all("h1, h2, p, a, button").map(ratio)) } })()"""
+
+
+def ui_correct(before, after):
+    return (len(before) == len(after) == 5 and [row["width"] for row in after] == [390, 1366, 360, 768, 1280]
+            and all(a["menu"] and a["keyboard"] and a["overflow"] <= 0 and a["tap"] >= 44 and a["contrast"] >= 4.5
+                    and a["content"] == b["content"] and (a["width"] < 1280 or a["rows"] == 1)
+                    for b, a in zip(before, after)))
 
 
 def measure(folder, sizes, shots):
@@ -345,10 +357,25 @@ def measure(folder, sizes, shots):
             tab, found = Tab(address), []
             for width, shot in zip(sizes, shots):
                 tab.send("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=width < 600)
-                tab.send("Page.navigate", url=f"file://{folder}/index.html")
-                time.sleep(1)
-                found.append(tab.js(MEASURE.replace("WIDTH", str(width))))
+                tab.send("Page.navigate", url=(pathlib.Path(folder) / "index.html").as_uri() + f"?width={width}")
+                deadline = time.monotonic() + 5
+                while not tab.js(f'location.search === "?width={width}" && document.readyState === "complete" && document.querySelector("nav") !== null'):
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Không thấy menu của trang mồi")
+                    time.sleep(0.05)
+                row = tab.js(MEASURE.replace("WIDTH", str(width)))
+                row["content"] = hashlib.sha256(row["content"].encode()).hexdigest()
+                found.append(row)
                 pathlib.Path(shot).write_bytes(base64.b64decode(tab.send("Page.captureScreenshot")["data"]))
+                def press(key, code):
+                    for kind in ("keyDown", "keyUp"):
+                        tab.send("Input.dispatchKeyEvent", type=kind, key=key, code=key, windowsVirtualKeyCode=code)
+                row["keyboard"] = True
+                for anchor in ("#a", "#b", "#c"):
+                    press("Tab", 9)
+                    row["keyboard"] &= tab.js('document.activeElement.getAttribute("href")') == anchor
+                press("Enter", 13)
+                row["keyboard"] &= tab.js("location.hash") == "#c"
             return found
         finally:
             process.terminate()
@@ -357,11 +384,11 @@ def measure(folder, sizes, shots):
 
 def ui(live, results):
     with tempfile.TemporaryDirectory(prefix="ntl-ui-") as tmp:
-        sizes = (390, 1366)
+        sizes = (390, 1366, 360, 768, 1280)
         before = measure(live.repo / "trang", sizes, [f"{tmp}/truoc-{w}.png" for w in sizes])
         tui = Tui(live)
         try:
-            for width in sizes:
+            for width in sizes[:2]:
                 paste(tui.term, f"{tmp}/truoc-{width}.png")
             turn, _, seen = tui.ask(PAGE_ASK)
         finally:
@@ -377,7 +404,7 @@ def ui(live, results):
             after = measure(f"{work}/trang", sizes, [keep / f"sau-{w}.png" for w in sizes])
             for width in sizes:
                 shutil.copy(f"{tmp}/truoc-{width}.png", keep)
-        good = bool(after) and report["status"] == "DONE" and all(a["overflow"] <= 0 and a["tap"] >= 44 and a["contrast"] >= 4.5 for a in after) and after[1]["rows"] == 1
+        good = report["status"] == "DONE" and ui_correct(before, after)
         tools = [json.loads(l)["detail"].get("tool") for l in (STATE.parent / "tasks" / turn["task_id"] / "events.jsonl").read_text().splitlines() if '"call"' in l]
         results.add("L10-ui", good, "" if good else report["reason"], before=before, after=after, files=report["changed_files"], viewed=tools.count("view_attachment"), rounds=report["rounds"], repo=live.repo.name, **seen)
 
