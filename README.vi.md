@@ -4,6 +4,10 @@
 
 ## V6.2.2 (0.6.6)
 
+`ntl settings think_only on` chỉ hiện Think trong `ntl-oc`, chặn cả Auto được nhớ từ phiên cũ. Hiện đây là chế độ **chỉ cục bộ**: không gửi, không cấp quyền cho repo mới, không có mức “max”. Dùng `off` để bỏ giới hạn.
+
+`ntl settings hands_free on` cho phép `ntl go` tương tác ở đúng thư mục gốc Git mới tự thiết lập quyền chia sẻ và test sandbox khi đường Web được bật. Chỉ tự áp bản vá mới khi đã nhận lời cuối, mở đủ tệp đính kèm, có test và mọi test đều đạt trên đúng diff, quyền ghi tự động còn hiệu lực và không xung đột. Không tự commit. Tắt bằng `ntl settings hands_free off`. Không thay quyền của dịch vụ.
+
 Auto có thể nhận việc qua MCP ngay trong lượt ghép, sau khi đúng chat đích xác nhận mã một lần. Không đăng thêm tin Web. Nếu thẻ chưa từng nạp, câu hỏi tiếp có thể mở chat riêng với ngữ cảnh của cùng task. Think vẫn cần bằng chứng từng tin.
 
 `ntl-oc` mở OpenCode có bảo vệ. Phiên mới ưu tiên ghép qua thẻ đang hiển thị. Nếu host từ chối lưu trạng thái, thẻ đang mở vẫn có thể nhận việc.

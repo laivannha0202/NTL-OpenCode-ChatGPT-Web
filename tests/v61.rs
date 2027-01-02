@@ -251,6 +251,34 @@ fn a_request_called_off_does_not_cost_the_answer_before_it() {
 }
 
 #[test]
+fn hands_free_takes_only_a_tested_answer_and_preserves_concurrent_edits() {
+    for conflict in [false, true] {
+        let web = Web::new();
+        web.env.ntl(&["settings", "hands_free", "on"]);
+        let mut mcp = Mcp::with(&web.env, MOCK, "it");
+        let host = web.host(json!([ask("s1", 'a', text("sửa calc.py"))]), &[]);
+        let card = web.pair(&mut mcp, "s1");
+        let (_, task, token) = receive(&mut mcp, &card);
+        let change =
+            json!({"task_token": task, "request_id": "p", "summary": "s", "changes": [web.env.change("calc.py", common::FIX)]});
+        let patch = mcp.call("propose_patch", change).unwrap()["patch_sha256"].clone();
+        mcp.call("apply_approved_patch", json!({"task_token": task, "request_id": "a", "patch_sha256": patch})).unwrap();
+        mcp.call("run_named_test", json!({"task_token": task, "request_id": "t", "test_id": "unit"})).unwrap();
+        let path = web.env.repo.join("calc.py");
+        assert!(!fs::read_to_string(&path).unwrap().contains("return a + b"));
+        if conflict {
+            fs::write(&path, "local edit").unwrap();
+        }
+        reply(&mut mcp, &token, "đã sửa").unwrap();
+        host.wait(0, if conflict { "CONFLICT" } else { "ĐÃ CÓ" });
+        let got = fs::read_to_string(path).unwrap();
+        assert!(if conflict { got == "local edit" } else { got.contains("return a + b") });
+        assert_eq!(host.exit(), 0);
+        mcp.close();
+    }
+}
+
+#[test]
 fn work_without_words_is_shown_as_such_and_the_words_may_still_come() {
     let web = Web::new();
     let mut mcp = Mcp::with(&web.env, MOCK, "it");

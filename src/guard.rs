@@ -505,6 +505,12 @@ fn web_ready(
     go: bool,
     agree: impl FnOnce(&str) -> Res<bool>,
 ) -> Res<Vec<(WebMode, bool)>> {
+    if crate::settings::load(paths).think_only {
+        if trial == Some(WebMode::Auto) {
+            return err("POLICY", "Hồ sơ chỉ dùng Think. Không mở Auto.");
+        }
+        return Ok(vec![(WebMode::Think, false)]);
+    }
     let mut project = Project::find(paths, dir)?;
     if matches!(browser::custom_mcp(paths), Some(CustomMcp::Missing | CustomMcp::NoTunnel)) {
         return err(
@@ -588,11 +594,14 @@ pub fn open(paths: &Paths, dir: &Path, access: Access, args: &[String], agree: i
         if let Access::Web { trial, go, .. } = &access {
             guard.web = web_ready(paths, dir, *trial, go.is_some(), agree)?;
             let only = guard.web.first().filter(|_| guard.web.len() == 1).map(|(mode, _)| *mode);
-            guard.first = go.as_ref().map(|g| g.mode).or(only);
+            guard.first = only.or_else(|| go.as_ref().map(|g| g.mode));
         }
         guard.prepare()?;
         guard.verify(&mut attempt)?;
         let lease = if let Access::Web { browser, go, .. } = &access {
+            if guard.web == [(WebMode::Think, false)] && crate::settings::load(paths).think_only {
+                return Ok((guard, None));
+            }
             let lease = browser::Lease::acquire(paths)?;
             if go.is_none() {
                 if tunnel::configured(paths) {

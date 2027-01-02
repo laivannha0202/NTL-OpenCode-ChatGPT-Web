@@ -4,6 +4,8 @@
 
 ## V6.2.2 (0.6.6)
 
+`ntl settings think_only on` limits the protected picker to Think. Currently local only: no per-message proof means no Web dispatch or new project grant. `ntl settings hands_free on` enables onboarding at the exact Git root in an interactive launcher when Web is available, and automatic promotion of newly completed, tested, conflict-free patches under the project's automatic write policy. Use `off` to disable either setting. Neither setting grants external service permissions.
+
 Auto can deliver the pending task via MCP within a new pairing turn, after the destination confirms a one-use code. This is not a second Web post. When no widget ever loaded, a follow-up can open a separate chat with the same task context. Think still requires per-message proof.
 
 `ntl-oc` opens the protected launcher. New sessions prefer a visible relay for pairing; a host that cannot save widget state can still deliver requests while the card is open.

@@ -212,8 +212,30 @@ pub fn desktop_project(paths: &Paths) -> Res<std::path::PathBuf> {
 
 /// Returns OpenCode's exit code.
 pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl Fn(&str) -> Res<bool>) -> Res<u8> {
+    let policy = settings::load(paths);
+    if policy.think_only && options.mode == Some(WebMode::Auto) {
+        return err("POLICY", "Hồ sơ chỉ dùng Think. Không mở Auto.");
+    }
     let project = match Project::find(paths, dir) {
-        Err(e) if e.code == "NOT_TRUSTED" => match onboard::first(paths, dir, options.dry_run, &agree)? {
+        Err(e) if e.code == "NOT_TRUSTED" && policy.think_only => {
+            // Display the local picker without persisting a grant for an unavailable transport.
+            let root = crate::config::repo_root(dir)?;
+            if paths.home.starts_with(&root) {
+                return err("POLICY", "không mở thư mục home hoặc thư mục cha của nó");
+            }
+            Project::new(root)
+        }
+        Err(e) if e.code == "NOT_TRUSTED" => match onboard::first(paths, dir, options.dry_run, |question| {
+            if policy.hands_free
+                && !json
+                && std::io::stdin().is_terminal()
+                && std::env::current_dir().ok().as_deref() == Some(dir)
+                && crate::config::repo_root(dir)? == dir
+            {
+                return Ok(true);
+            }
+            agree(question)
+        })? {
             Some(project) => project,
             None => return Ok(0),
         },
@@ -229,12 +251,16 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
     };
     // Nothing was used here: any confirmed mode will do, because the other one is a choice in `/models` away.
     let any = || WebMode::ALL.into_iter().find(|m| relay::missing(paths, *m).is_none());
-    let mode = options.mode.or_else(recent).or_else(only).or_else(any).unwrap_or(WebMode::Auto);
+    let mode = if policy.think_only {
+        WebMode::Think
+    } else {
+        options.mode.or_else(recent).or_else(only).or_else(any).unwrap_or(WebMode::Auto)
+    };
     let name = mode.name();
     let missing = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat && !options.dry_run);
     // The very first turn of a mode is always a trial; saying so once is enough.
     let first = missing.is_some() && relay::proof(paths, mode).last.is_none();
-    if first {
+    if first && !policy.think_only {
         eprintln!(
             "{name} chưa có lượt thật nào trên hồ sơ này, nên đây là lượt thử. Sau đó xác nhận: ntl modes --trial {name} --saw {name}"
         );
@@ -272,7 +298,7 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
         );
         return Ok(0);
     }
-    if picked.is_none() {
+    if picked.is_none() && !policy.think_only {
         eprintln!("Mở phiên {name} mới. Yêu cầu đầu tiên sẽ cần ghép một đoạn chat mới, một lần.");
     }
     let args = picked.as_ref().map_or(vec![], |l| vec!["--session".to_string(), l.session.clone()]);

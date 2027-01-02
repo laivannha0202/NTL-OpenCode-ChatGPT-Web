@@ -349,6 +349,16 @@ impl Host {
         let Some(last) = messages.last().filter(|m| m["role"] == "user") else {
             return Err(refuse("400 Bad Request", "không có yêu cầu mới của người dùng"));
         };
+        if crate::settings::load(&self.paths).think_only {
+            if mode != WebMode::Think {
+                return err("POLICY", "Hồ sơ chỉ dùng Think. Chưa gửi.").map_err(Refusal::from);
+            }
+            return err(
+                "WAITING_FOR_THINK",
+                "ChatGPT chưa xác nhận được Think cho từng tin. Chưa gửi yêu cầu hoặc tệp. Không tự đổi chế độ.",
+            )
+            .map_err(Refusal::from);
+        }
         let project = Project::find(&self.paths, &self.root)?;
         if !project.share_acknowledged {
             return err("NOT_TRUSTED", "dự án chưa được phép chia sẻ").map_err(Refusal::from);
@@ -622,6 +632,13 @@ impl Host {
                             "ChatGPT CHƯA MỞ các tệp sau, đừng tin lời nói về chúng:\n{}",
                             attach::listed(&missed)
                         ));
+                    }
+                    if reply.intact
+                        && link.turn.as_ref().is_some_and(|t| t.files.iter().all(|f| t.viewed.iter().any(|v| f["id"] == *v)))
+                        && crate::settings::load(&self.paths).hands_free
+                        && let Err(e) = began.promote(&store, &turn.task_id, &link.session)
+                    {
+                        reply.note(&format!("Không tự áp dụng [{}]. Xem /ntl-report.", e.code));
                     }
                     if let Some(result) = began.result(&store, &turn.task_id, &link.session) {
                         reply.text("\n\n");
@@ -1092,6 +1109,20 @@ impl Work {
         }
         *self = new;
         out
+    }
+
+    fn promote(&self, store: &Store, id: &str, session: &str) -> Res<()> {
+        let task = store.load(id)?;
+        if task.round <= self.round || task.status != Status::Done || store.project.tests.is_empty() {
+            return Ok(());
+        }
+        let report = store.report(Some(id), Some(session))?;
+        if report["can_take"] == true
+            && let Some(hash) = report["diff_sha256"].as_str()
+        {
+            store.take_automatically(id, session, hash)?;
+        }
+        Ok(())
     }
 
     /// The local evidence that goes under an answer. `None` when this turn only talked.

@@ -1321,6 +1321,22 @@ impl Store<'_> {
         prefer: bool,
         dry_run: bool,
     ) -> Res<Value> {
+        self.promote(task_id, session, seen, prefer, dry_run, false)
+    }
+
+    pub fn take_automatically(&self, id: &str, session: &str, hash: &str) -> Res<Value> {
+        self.promote(Some(id), Some(session), Some(hash), false, false, true)
+    }
+
+    fn promote(
+        &self,
+        task_id: Option<&str>,
+        session: Option<&str>,
+        seen: Option<&str>,
+        prefer: bool,
+        dry_run: bool,
+        automatic: bool,
+    ) -> Res<Value> {
         // Before any lock, because tests take their time. Only for a diff the user has agreed to and that could go in.
         let mut together = None;
         if !dry_run && !prefer {
@@ -1353,6 +1369,21 @@ impl Store<'_> {
         let answer = |taken: bool| json!({"task_id": task.task_id, "mode": task.requested_mode, "beside": report["beside"], "diff_sha256": sha, "files": files, "taken": taken, "dry_run": dry_run, "status": task.status, "diff": report["diff"]});
         if files.is_empty() {
             return err("STATE", "task này không đổi tệp nào");
+        }
+        if automatic {
+            let mut current = Project::load_id(self.paths, &self.project.workspace_id)?;
+            // Starting a task records its mode; that is not a change in permissions.
+            current.last_mode = self.project.last_mode;
+            if current != self.project
+                || !current.share_acknowledged
+                || !current.auto_approves(files.iter().copied())
+                || current.tests.is_empty()
+                || task.status != Status::Done
+                || together.is_none()
+                || !crate::settings::load(self.paths).hands_free
+            {
+                return err("POLICY", "không còn đủ điều kiện tự đưa bản vá vào cây chính");
+            }
         }
         let rows = || report["conflicts"].as_array().into_iter().flatten();
         let already_in_main = report["patch_in"] == "MAIN_TREE";

@@ -9,6 +9,8 @@ use std::fs;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub think_only: bool,
+    pub hands_free: bool,
     /// Bring a lost chat window back by itself while a request waits for it.
     pub recover_windows: bool,
     /// Seconds after the last session and outstanding work, or None to retain resources.
@@ -22,7 +24,15 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { recover_windows: true, resource_idle_s: Some(60), parallel: 2, metrics: true, metrics_days: 30 }
+        Self {
+            think_only: false,
+            hands_free: false,
+            recover_windows: true,
+            resource_idle_s: Some(60),
+            parallel: 2,
+            metrics: true,
+            metrics_days: 30,
+        }
     }
 }
 
@@ -44,6 +54,8 @@ pub fn run(paths: &Paths, change: Option<(&str, &str)>) -> Res<Value> {
             _ => err("SCHEMA", format!("{name} nhận số từ {low} đến {high}")),
         };
         match name {
+            "think_only" => all.think_only = switch()?,
+            "hands_free" => all.hands_free = switch()?,
             "recover_windows" => all.recover_windows = switch()?,
             "resource_idle_s" => all.resource_idle_s = if value == "off" { None } else { Some(number(1, 3600)?) },
             "metrics" => all.metrics = switch()?,

@@ -184,6 +184,28 @@ fn the_mode_go_begins_with_takes_the_other_one_from_nobody() {
 }
 
 #[test]
+fn think_only_replaces_remembered_auto_without_opening_or_granting_a_new_project() {
+    let go = Go::new();
+    go.env.ntl(&["settings", "think_only", "on"]);
+    go.env.ntl(&["settings", "hands_free", "on"]);
+    go.link('a', &go.env.repo, "ses_auto", "auto", 0, json!({}));
+    go.sessions(&[("ses_auto", &go.env.repo)]);
+    assert_eq!(go.code(&go.env.repo, &["auto"]), "POLICY");
+    let file = go.env.dir.join(format!("config/ntl/projects/{}.json", workspace(&go.other)));
+    fs::remove_file(&file).unwrap();
+    for repo in [&go.env.repo, &go.other] {
+        assert_eq!(go.go(repo, &[]).unwrap(), "--standalone");
+        let config: Value = serde_json::from_slice(&fs::read(go.env.dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(config["model"], "ntl-web/think");
+        let models = config["providers"]["ntl-web"]["models"].as_object().unwrap();
+        assert!(models.len() == 1 && models.contains_key("think"));
+    }
+    assert!(!file.exists());
+    go.env.ntl(&["settings", "think_only", "off"]);
+    assert_eq!(go.go(&go.env.repo, &[]).unwrap(), "--session ses_auto --standalone");
+}
+
+#[test]
 fn pairing_without_a_heartbeat_keeps_its_route_but_has_no_last_seen_label() {
     let go = Go::new();
     let repo = &go.env.repo;
