@@ -1,5 +1,7 @@
 # ntl 0.6.7 (V6.2.2), Linux x86_64
 
+Mở `opencode`, gõ riêng `/ntl-auto` rồi Enter. Chỉ nhập yêu cầu sau khi thấy **GPT Web Free Auto**. Thoát Auto trở về phiên thường, không còn rào NTL.
+
 `ntl settings auto_only on` chỉ cho phép Auto trong hồ sơ hiện tại, kể cả khi phiên trước từng chọn Think. Mở bằng `ntl-oc`.
 
 Auto: khi thẻ điều phối yêu cầu mở chat mới, chỉ chat đích cùng tài khoản mới được xác nhận mã dùng một lần trong 60 giây để nhận việc qua MCP. Không gửi lại khi mất biên nhận. Nếu host không xác nhận, vẫn chờ thẻ theo đường cũ. Không đổi quyền của plugin.

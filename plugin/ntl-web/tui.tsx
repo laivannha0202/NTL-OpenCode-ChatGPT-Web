@@ -4,7 +4,7 @@
 // with some other provider can never receive a packet, a reply or a report.
 import type { Plugin } from "@opencode/plugin/tui"
 import { createSignal, onCleanup } from "solid-js"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 
 const NTL_BIN = "__NTL_BIN__"
@@ -385,6 +385,40 @@ const plugin: Plugin.Definition = {
       add("ntl-resume", "Tiếp tục task ntl. Thêm rollback để bỏ lần ghi dở", "resume", plain, (t) => ({ flag: t === "rollback" })),
       add("ntl-doctor", "Kiểm tra môi trường. Thêm live để kiểm tra tunnel", "doctor", showDoctor, (t) => ({ flag: t === "live" }), 60),
     ]
+    // A command, not a provider: the shared server must never see the user's NTL prompt.
+    let launching = false
+    const auto = {
+      id: "ntl.auto",
+      title: "Mở GPT Web Free Auto trong OpenCode cách ly",
+      group: "ntl",
+      palette: true as const,
+      slash: { name: "ntl-auto" },
+      async run() {
+        if (launching) return
+        const directory = (context.location ?? context.data.location.default())?.directory
+        if (!directory || !process.stdin.isTTY || !process.stdout.isTTY) {
+          context.ui.toast.show({ title: "ntl", message: "Mở ntl-oc trong terminal của dự án.", variant: "error" })
+          return
+        }
+        launching = true
+        try {
+          await context.renderer.suspend()
+          try {
+            const result = spawnSync(NTL_BIN, ["go", "auto"], { cwd: directory, stdio: "inherit" })
+            if (result.error || result.status !== 0) throw new Error("Không mở được Auto. Xem lỗi bằng ntl go auto.")
+          } finally {
+            await context.renderer.resume()
+          }
+          context.ui.toast.show({ title: "ntl", message: "Đã thoát Auto. Đây là OpenCode thường.", variant: "info" })
+        } catch {
+          context.ui.toast.show({ title: "ntl", message: "Phiên Auto bị dừng. Chạy ntl go auto để xem lỗi.", variant: "error" })
+        } finally {
+          launching = false
+        }
+      },
+    }
+    if (process.env.NTL_CONFIRMED === undefined && process.env.NTL_XDG_CONFIG_HOME === undefined)
+      context.keymap.layer(() => ({ mode: "global", commands: [auto] }))
     context.keymap.layer(() => ({ mode: "global", commands }))
   },
 }

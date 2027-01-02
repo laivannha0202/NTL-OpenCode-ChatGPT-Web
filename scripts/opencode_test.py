@@ -423,6 +423,32 @@ def compatibility():
        "bản chính chủ còn nguyên và kiểm lại được", restored)
 
 
+def native_auto():
+    """A slash command in stock OpenCode yields the terminal, never the prompt."""
+    ntl("settings", "auto_only", "on")
+    grant = quiet([NTL, "open", "--web", "--no-browser", "--yes", "--trial", "auto", "--", "models"], seconds=60)
+    ok(grant.returncode == 0 and "ntl-web/auto" in grant.stdout, "cấp quyền repo mồi trước khi mở /ntl-auto", grant.stderr)
+    term = Terminal([OPENCODE, "--standalone"], REPO, ENV)
+    before = len(trapped)
+    try:
+        ok(term.ready(), "OpenCode chính chủ nhận phím trước /ntl-auto", term.screen())
+        term.slash("/ntl-auto", "AUTO_DEFAULT_REQUESTED", "/ntl-auto chuyển vào phiên Auto độc lập")
+        term.pump(1)
+        term.slash("/models", "Search models", "mở /models bên trong /ntl-auto")
+        screen = term.screen()
+        ok("GPT Web Free Auto" in screen and "Free Think" not in screen and "Paid" not in screen,
+           "phiên /ntl-auto chỉ có Auto", screen)
+        ok(ntl("cost").get("isolation") == "loopback_only" and len(trapped) == before,
+           "/ntl-auto đi qua rào loopback và không gọi provider bẫy", trapped)
+        term.keys("\x1b", 0.5)
+        term.keys("\x03", 0.3)
+        term.keys("\x03", 0.5)
+        ok(term.wait("Đã thoát Auto", 15), "thoát Auto trả lại OpenCode thường", term.screen())
+    finally:
+        term.close()
+        ntl("settings", "auto_only", "off")
+
+
 def main():
     os.umask(0o077)
     CONFIG.parent.mkdir(parents=True)
@@ -486,6 +512,7 @@ def main():
     models = subprocess.run([OPENCODE, "models", "--standalone"], cwd=REPO, env=ENV, capture_output=True, text=True, timeout=60).stdout
     ok("trap/paid" in models, "provider có sẵn của người dùng còn nguyên trong /models", models)
     ok("ntl" not in models, "không thêm model ntl giả vào /models", models)
+    native_auto()
     cost_guard()
     ok(subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True).stdout == b"", "repo gốc không đổi")
 

@@ -4,6 +4,8 @@
 
 ## V6.2.2 (0.6.7)
 
+Trong `opencode` chính chủ, gõ **`/ntl-auto`** ở ô trống rồi Enter. Chờ hiện **GPT Web Free Auto** trước khi nhập yêu cầu. Lệnh mở phiên OpenCode riêng có bảo vệ ngay trên terminal đó, không chuyển nháp từ phiên ngoài. Thoát phiên Auto sẽ quay về OpenCode thường, nơi các provider khác vẫn có thể tính phí.
+
 Chỉ dùng Auto: đặt `ntl settings auto_only on` một lần, sau đó gõ `ntl-oc` trong dự án Git. Lựa chọn Think cũ không còn ảnh hưởng, lịch sử vẫn giữ nguyên. `ntl settings auto_only off` trả lại danh sách hai chế độ. OpenCode chạy độc lập dưới rào mạng NTL, không dùng server chung.
 
 `ntl settings think_only on` chỉ hiện Think trong `ntl-oc`, chặn cả Auto được nhớ từ phiên cũ. Hiện đây là chế độ **chỉ cục bộ**: không gửi, không cấp quyền cho repo mới, không có mức “max”. Dùng `off` để bỏ giới hạn.
