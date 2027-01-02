@@ -981,6 +981,8 @@ impl Lost {
             (self.look, self.told) = (true, true);
             out.push(if tunnel::configured(paths) && !tunnel::up(paths) {
                 "CHỜ THẺ: tunnel đang tắt nên thẻ không gọi tới máy này được. Trong terminal khác, chạy: ntl tunnel start".into()
+            } else if link.awaiting_widget() {
+                "CHỜ THẺ · PAIRED_WAITING_FOR_WIDGET: đã ghép nhưng thẻ chưa gọi relay_next. Mở đoạn chat NTL vừa ghép trong Brave và cuộn đến thẻ ở cuối. Yêu cầu vẫn ở máy, sẽ tự tiếp tục; không gửi lại.".into()
             } else {
                 let save = if resume::chat_saved(paths, link) {
                     String::new()
@@ -992,6 +994,11 @@ impl Lost {
                      tới thẻ NTL ở cuối. ChatGPT chỉ chạy thẻ đang nhìn thấy. Đoạn chat đó không còn thì gõ /ntl-pair để ghép mới ngay.{save}"
                 )
             });
+        }
+        // The host accepted the one-time invitation. A missing widget is not
+        // evidence that the chat was lost, so never issue another code for it.
+        if link.awaiting_widget() {
+            return out;
         }
         if quiet >= CARRY_AFTER_S && !link.card_alive() && !std::mem::replace(&mut self.offered, true) {
             // Refused when the request was written for the old chat and would make no sense in another.

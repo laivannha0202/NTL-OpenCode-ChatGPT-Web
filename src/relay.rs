@@ -396,7 +396,7 @@ impl Link {
         self.last_answer.as_ref().filter(|a| now() < a.at + KEPT_ANSWER_S)
     }
     pub fn card_alive(&self) -> bool {
-        self.card.as_ref().is_some_and(|c| c.seen_at != 0 && now().checked_sub(c.seen_at).is_some_and(|age| age < CARD_SILENT_S))
+        self.seen_at().is_some_and(|at| now().checked_sub(at).is_some_and(|age| age < CARD_SILENT_S))
     }
 
     /// A real chat has had this link's card. It may be closed now.
@@ -404,13 +404,19 @@ impl Link {
         self.card.as_ref().is_some_and(|c| !c.mock)
     }
 
-    /// A card of this chat has been heard. One that came with an answer into a chat nobody has open has not.
+    /// A pairing already consumed its invitation. Do not offer a second one while the widget loads.
     pub fn has_card(&self) -> bool {
         self.card.as_ref().is_some_and(|c| c.seen_at > 0)
     }
 
+    // open_relay is a model tool, not a heartbeat from the app. Earlier builds
+    // initialized both timestamps to the pairing time, before the first relay_next.
+    pub fn awaiting_widget(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.opened_at != 0 && c.loaded_at == 0 && c.seen_at == c.opened_at)
+    }
+
     pub fn seen_at(&self) -> Option<u64> {
-        self.card.as_ref().map(|c| c.seen_at).filter(|&at| at != 0 && at <= now())
+        self.card.as_ref().map(|c| c.seen_at).filter(|&at| at != 0 && at <= now() && !self.awaiting_widget())
     }
 
     pub fn conversation(&self) -> Option<&str> {
@@ -1380,7 +1386,7 @@ fn look(paths: &Paths, card: &str, asker: &Asker, was_idle: bool, abort: &dyn Fn
                 card.hidden = asker.hidden;
                 card.begins_chats = asker.begins();
                 let view = asker.view.as_deref().map(|v| v.trim_end_matches("+new"));
-                if view.is_some() && card.view.as_deref() != view {
+                if card.loaded_at == 0 || (view.is_some() && card.view.as_deref() != view) {
                     card.view = view.map(str::to_string);
                     card.loaded_at = now();
                 }
@@ -1472,7 +1478,10 @@ pub fn place(paths: &Paths, link_id: &str) -> Option<usize> {
     let older = others()
         .filter(|l| {
             let dispatchable = l.mode == WebMode::Auto || l.card.as_ref().is_some_and(|c| simulated_host(c.mock));
-            dispatchable && l.card_alive() && !l.chat_may_be_busy() && since(l).is_some_and(|at| at < mine)
+            // Preserve FIFO during initial load without presenting a paired chat as live.
+            let settling = l.awaiting_widget()
+                && l.card.as_ref().is_some_and(|c| now().checked_sub(c.opened_at).is_some_and(|age| age < SETTLES_S));
+            dispatchable && (l.card_alive() || settling) && !l.chat_may_be_busy() && since(l).is_some_and(|at| at < mine)
         })
         .count();
     (running + older >= limit).then_some(running)
@@ -1773,6 +1782,8 @@ pub fn describe(paths: &Paths, session: Option<&str>) -> Vec<Value> {
         };
         json!({"mode": l.mode, "session": l.session, "workspace_id": l.workspace_id, "card": if l.card_alive() { "open" } else { "closed" }, "card_seen_at": l.seen_at(), "card_hidden": l.hidden(), "recovery": l.recovery().map(|(how, _)| how), "waits_for": place(paths, &l.link_id), "chat_saved": resume::chat_saved(paths, l),
             "mock": l.card.as_ref().map(|c| c.mock), "conversation_bound": l.card.as_ref().is_some_and(|c| c.conversation.is_some()),
+            "widget_status": if l.awaiting_widget() { "PAIRED_WAITING_FOR_WIDGET" } else if l.card_alive() { "LIVE" }
+                else if l.card.is_some() { "INACTIVE" } else { "UNPAIRED" },
             "can_begin_chat": l.card.as_ref().is_some_and(can_begin_chat), "pending": busy(l) && orphan(paths, l).is_none(),
             "turn": l.turn.as_ref().map(|t| t.state), "last_turn": l.turn.as_ref().map(turn),
             "profile_alias": profile_alias(l), "link_generation": l.generation,

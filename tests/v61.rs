@@ -390,7 +390,24 @@ fn a_new_session_shares_only_a_one_time_invitation_with_the_old_card() {
     assert!(open_as(&mut mcp, code, "destination", "B").is_none());
     let own = open_as(&mut mcp, code, "destination", "A").unwrap();
     assert!(open_as(&mut mcp, code, "other", "A").is_none());
+    let status = || {
+        let modes = web.env.ntl(&["modes"]).json;
+        modes["relay"].as_array().unwrap().iter().find(|l| l["session"] == "s1").unwrap().clone()
+    };
+    let waiting = status();
+    assert_eq!(waiting["pairing_receipt"], "CARD_OPENED");
+    assert_eq!(waiting["widget_status"], "PAIRED_WAITING_FOR_WIDGET");
+    assert_eq!(waiting["card"], "closed");
+    assert!(waiting["card_seen_at"].is_null());
+    assert_eq!(waiting["turn"], "QUEUED");
+    fs::write(web.env.dir.join("clock"), "125").unwrap();
+    let notice = host.wait(0, "PAIRED_WAITING_FOR_WIDGET");
+    assert!(!notice.contains("open_relay"), "a delayed widget must not generate another invitation");
     let (message, _, token) = receive(&mut mcp, &own);
+    let live = status();
+    assert_eq!(live["widget_status"], "LIVE");
+    assert_eq!(live["card"], "open");
+    assert!(live["card_seen_at"].is_u64());
     assert!(message.contains("một"));
     reply(&mut mcp, &token, "MỘT LÀ SỐ LẺ").unwrap();
     let shown = host.wait(0, "MỘT LÀ SỐ LẺ");

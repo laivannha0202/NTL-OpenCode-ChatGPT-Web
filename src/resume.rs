@@ -147,7 +147,13 @@ fn card_status(seen: Option<u64>, clock: u64) -> String {
 }
 
 fn line(link: &Link, title: &str) -> String {
-    let card = if link.card_alive() { "thẻ đang mở".to_string() } else { card_status(link.seen_at(), now()) };
+    let card = if link.awaiting_widget() {
+        "đã ghép, chưa nhận tín hiệu từ thẻ".to_string()
+    } else if link.card_alive() {
+        "thẻ đang mở".to_string()
+    } else {
+        card_status(link.seen_at(), now())
+    };
     let title: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
     format!("{}  {title} ({card})", link.session)
 }
@@ -399,7 +405,11 @@ impl Recovery {
         }
         self.reopen(paths, waiting);
         let running = browser::is_running(paths);
-        let lost = |l: &Link| l.silent() || (l.paired() && !running);
+        let lost = |l: &Link| {
+            (l.silent() && !l.awaiting_widget())
+                || (l.paired() && !running)
+                || (l.awaiting_widget() && saved_chat(paths, l).is_some())
+        };
         self.lost.retain(|id, _| waiting.iter().any(|l| l.link_id == *id && lost(l)));
         // No card can be heard through a tunnel that is off, whatever window is open. Through one that was just turned on
         // the cards of open windows ask again by themselves, and replacing their windows would only get in the way.
