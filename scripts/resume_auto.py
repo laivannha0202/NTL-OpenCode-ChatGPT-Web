@@ -102,7 +102,7 @@ def main():
     args = parser.parse_args()
     try:
         args.manifest = args.bundle.resolve(strict=True) / 'candidate.json'
-        args.ntl = args.manifest.parent / 'ntl-0.6.6-linux-x86_64' / 'ntl'
+        args.ntl = args.manifest.parent / 'ntl-0.6.7-linux-x86_64' / 'ntl'
         os.chdir(args.manifest.parent)
         return resume(args)
     except (live.Blocked, BudgetError) as exc:

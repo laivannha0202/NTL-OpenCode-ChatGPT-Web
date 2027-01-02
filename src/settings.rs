@@ -1,6 +1,6 @@
 //! The few choices a user may change for a profile. Everything here has a safe default, so a missing or damaged file
 //! changes nothing about what ntl may do.
-use crate::config::Paths;
+use crate::config::{Paths, WebMode};
 use crate::util::{Res, atomic_write, err};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ use std::fs;
 #[serde(default)]
 pub struct Settings {
     pub think_only: bool,
+    pub auto_only: bool,
     pub hands_free: bool,
     /// Bring a lost chat window back by itself while a request waits for it.
     pub recover_windows: bool,
@@ -26,12 +27,25 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             think_only: false,
+            auto_only: false,
             hands_free: false,
             recover_windows: true,
             resource_idle_s: Some(60),
             parallel: 2,
             metrics: true,
             metrics_days: 30,
+        }
+    }
+}
+
+impl Settings {
+    pub fn only_mode(&self) -> Option<WebMode> {
+        if self.think_only {
+            Some(WebMode::Think)
+        } else if self.auto_only {
+            Some(WebMode::Auto)
+        } else {
+            None
         }
     }
 }
@@ -54,7 +68,17 @@ pub fn run(paths: &Paths, change: Option<(&str, &str)>) -> Res<Value> {
             _ => err("SCHEMA", format!("{name} nhận số từ {low} đến {high}")),
         };
         match name {
-            "think_only" => all.think_only = switch()?,
+            "think_only" | "auto_only" => {
+                let (selected, other) = if name == "auto_only" {
+                    (&mut all.auto_only, &mut all.think_only)
+                } else {
+                    (&mut all.think_only, &mut all.auto_only)
+                };
+                *selected = switch()?;
+                if *selected {
+                    *other = false;
+                }
+            }
             "hands_free" => all.hands_free = switch()?,
             "recover_windows" => all.recover_windows = switch()?,
             "resource_idle_s" => all.resource_idle_s = if value == "off" { None } else { Some(number(1, 3600)?) },

@@ -366,8 +366,8 @@ impl Store<'_> {
         }
         // Sessions never inherit each other's choice; only the CLI, which has no session, reuses the last one.
         let mode = options.mode.unwrap_or_else(|| {
-            if crate::settings::load(self.paths).think_only {
-                return WebMode::Think;
+            if let Some(only) = crate::settings::load(self.paths).only_mode() {
+                return only;
             }
             match options.oc_session.as_deref() {
                 Some(session) => modes::selected(self.paths, session),

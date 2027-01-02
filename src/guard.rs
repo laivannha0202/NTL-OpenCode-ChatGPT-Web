@@ -505,10 +505,13 @@ fn web_ready(
     go: bool,
     agree: impl FnOnce(&str) -> Res<bool>,
 ) -> Res<Vec<(WebMode, bool)>> {
-    if crate::settings::load(paths).think_only {
-        if trial == Some(WebMode::Auto) {
-            return err("POLICY", "Hồ sơ chỉ dùng Think. Không mở Auto.");
-        }
+    let only = crate::settings::load(paths).only_mode();
+    if let (Some(allowed), Some(requested)) = (only, trial)
+        && allowed != requested
+    {
+        return err("POLICY", format!("Hồ sơ chỉ dùng {}.", allowed.name()));
+    }
+    if only == Some(WebMode::Think) {
         return Ok(vec![(WebMode::Think, false)]);
     }
     let mut project = Project::find(paths, dir)?;
@@ -520,6 +523,7 @@ fn web_ready(
     }
     let modes: Vec<(WebMode, bool)> = WebMode::ALL
         .into_iter()
+        .filter(|mode| only.is_none_or(|allowed| allowed == *mode))
         .map(|mode| (mode, relay::missing(paths, mode).is_none()))
         .filter(|(mode, verified)| go || *verified || trial == Some(*mode))
         .collect();

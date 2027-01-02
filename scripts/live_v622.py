@@ -587,7 +587,7 @@ def blocked_hint(problems):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--ntl", type=Path, help="đường dẫn tuyệt đối đến binary release 0.6.6")
+    p.add_argument("--ntl", type=Path, help="đường dẫn tuyệt đối đến binary release 0.6.7")
     p.add_argument("--manifest", type=Path, help="candidate.json của chính binary này")
     p.add_argument("--mode", choices=sorted(PDF_PLAN), default="auto")
     p.add_argument("--route", choices=("protected", "native"), default="protected")
@@ -609,7 +609,7 @@ def manifest_for(args):
     args.ntl = args.ntl.resolve(strict=True)
     data = json.loads(args.manifest.read_text())
     require(isinstance(data, dict) and data.get("source_clean") is True and re.fullmatch(r"[a-f0-9]{40,64}", data.get("source_sha") or "")
-            and data.get("version") == "ntl 0.6.6" and data.get("build") == "cargo build --release --locked", "RELEASE_MANIFEST_REQUIRED")
+            and data.get("version") == "ntl 0.6.7" and data.get("build") == "cargo build --release --locked", "RELEASE_MANIFEST_REQUIRED")
     why = check(args.ntl, data)
     require(not why, "CANDIDATE_HASH_MISMATCH")
     return data

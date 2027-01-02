@@ -81,8 +81,10 @@ fn seen(modes: &Modes, mode: WebMode) -> Option<(bool, u64)> {
 
 /// Refuses a mode the user reported missing. Never picks another one for them.
 pub fn check(paths: &Paths, mode: WebMode) -> Res<()> {
-    if mode == WebMode::Auto && crate::settings::load(paths).think_only {
-        return err("POLICY", "Hồ sơ chỉ dùng Think. Không chọn Auto.");
+    if let Some(only) = crate::settings::load(paths).only_mode()
+        && mode != only
+    {
+        return err("POLICY", format!("Hồ sơ chỉ dùng {}. Không chọn {}.", only.name(), mode.name()));
     }
     if seen(&load(paths), mode).is_some_and(|(available, _)| !available) {
         let name = if mode == WebMode::Think { "think" } else { "auto" };
@@ -97,10 +99,10 @@ pub fn check(paths: &Paths, mode: WebMode) -> Res<()> {
 }
 
 /// The three things "GPT Web Free" in `/models` would need, each with its own state. One never stands in for another.
-fn dimensions(paths: &Paths, project: Option<&Project>, think_only: bool) -> Value {
+fn dimensions(paths: &Paths, project: Option<&Project>, only: Option<WebMode>) -> Value {
     let answered = WebMode::ALL
         .into_iter()
-        .filter(|mode| !think_only || *mode == WebMode::Think)
+        .filter(|mode| only.is_none_or(|allowed| *mode == allowed))
         .filter_map(|mode| relay::proof(paths, mode).last.map(|r| r.answered_at))
         .max();
     let run = project.and_then(|p| evidence::select(paths, &p.workspace_id, None).ok().flatten()).unwrap_or_default();
@@ -115,7 +117,7 @@ fn dimensions(paths: &Paths, project: Option<&Project>, think_only: bool) -> Val
     json!([
         {"id": "opencode_to_chatgpt", "state": if answered.is_some() { "REAL_TURN" } else { "UNVERIFIED" }, "checked_at": answered,
          "why": if answered.is_some() { Value::Null } else { json!("chưa có lượt nào từ OpenCode đi qua thẻ NTL tới ChatGPT thật và trả lời về") },
-         "next": if think_only { "WAITING_FOR_THINK: host chưa xác nhận Think theo tin. Không gửi." }
+         "next": if only == Some(WebMode::Think) { "WAITING_FOR_THINK: host chưa xác nhận Think theo tin. Không gửi." }
                  else { "nối tunnel theo docs/tunnel.vi.md, rồi: ntl open --web --trial auto" }},
         {"id": "chatgpt_to_ntl", "state": state, "checked_at": run["verified_at"], "why": run["reason"], "next": next},
         {"id": "reply_in_opencode", "state": if answered.is_some() { "REAL_TURN" } else { "MANUAL" }, "checked_at": answered,
@@ -126,17 +128,18 @@ fn dimensions(paths: &Paths, project: Option<&Project>, think_only: bool) -> Val
 
 pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -> Value {
     let all = load(paths);
-    let think_only = crate::settings::load(paths).think_only;
+    let only = crate::settings::load(paths).only_mode();
     let chosen = session.and_then(|s| all.selected.get(s)).map(|(mode, _)| *mode);
     let modes: Vec<Value> = WebMode::value_variants()
         .iter()
-        .filter(|&&mode| !think_only || mode == WebMode::Think)
+        .filter(|&&mode| only.is_none_or(|allowed| mode == allowed))
         .map(|&mode| {
             let observed = seen(&all, mode);
             let proof = relay::proof(paths, mode);
             let missing = relay::missing(paths, mode);
             let next = match missing {
-                _ if think_only => "WAITING_FOR_THINK: host chưa xác nhận Think theo tin. Không gửi.".into(),
+                _ if only == Some(WebMode::Think) => "WAITING_FOR_THINK: host chưa xác nhận Think theo tin. Không gửi.".into(),
+                _ if only == Some(WebMode::Auto) => "ntl-oc".into(),
                 None => "ntl open --web".into(),
                 Some(_) if proof.last.is_some() && proof.confirmed.is_none() => {
                     format!("ntl modes --trial {} --saw auto|think", mode.name())
@@ -145,7 +148,7 @@ pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -
             };
             let seen = proof.confirmed.as_ref();
             json!({
-                "mode": mode, "selected": think_only || chosen == Some(mode), "in_models": think_only || missing.is_none(),
+                "mode": mode, "selected": only.or(chosen) == Some(mode), "in_models": only.is_some() || missing.is_none(),
                 "real_answer_at": proof.last.as_ref().map(|r| r.answered_at),
                 "mode_seen": seen.map(|c| c.seen), "mode_seen_at": seen.map(|c| c.at),
                 "mode_evidence": if missing.is_none() { "MODE_USER_CONFIRMED" } else { "MODE_UNVERIFIED" },
@@ -161,9 +164,10 @@ pub fn report(paths: &Paths, session: Option<&str>, project: Option<&Project>) -
         })
         .collect();
     json!({
-        "workspace_id": project.map(|p| &p.workspace_id), "modes": modes, "dimensions": dimensions(paths, project, think_only),
+        "workspace_id": project.map(|p| &p.workspace_id), "modes": modes, "dimensions": dimensions(paths, project, only),
         "relay": relay::describe(paths, session),
-        "reason": "Chọn Think trong /models không bật Think trên ChatGPT. Xác nhận cũ trong 7 ngày không chứng minh chế độ của tin mới.",
+        "reason": if only == Some(WebMode::Auto) { "Auto dùng mặc định của ChatGPT Web. Không xác nhận danh tính mô hình phía máy chủ." }
+                  else { "Chọn Think trong /models không bật Think trên ChatGPT. Xác nhận cũ trong 7 ngày không chứng minh chế độ của tin mới." },
         "checked": CHECKED, "sources": SOURCES,
     })
 }

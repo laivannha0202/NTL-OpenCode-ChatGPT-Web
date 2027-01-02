@@ -1,4 +1,6 @@
-# ntl 0.6.6 (V6.2.2), Linux x86_64
+# ntl 0.6.7 (V6.2.2), Linux x86_64
+
+`ntl settings auto_only on` chỉ cho phép Auto trong hồ sơ hiện tại, kể cả khi phiên trước từng chọn Think. Mở bằng `ntl-oc`.
 
 Auto: khi thẻ điều phối yêu cầu mở chat mới, chỉ chat đích cùng tài khoản mới được xác nhận mã dùng một lần trong 60 giây để nhận việc qua MCP. Không gửi lại khi mất biên nhận. Nếu host không xác nhận, vẫn chờ thẻ theo đường cũ. Không đổi quyền của plugin.
 
@@ -10,7 +12,7 @@ Cần glibc ghi trong `BUILD.json`, git, bubblewrap, OpenCode 2.x và một tài
 
 ```sh
 sha256sum -c SHA256SUMS
-tar -xzf ntl-0.6.6-linux-x86_64.tar.gz && cd ntl-0.6.6-linux-x86_64
+tar -xzf ntl-0.6.7-linux-x86_64.tar.gz && cd ntl-0.6.7-linux-x86_64
 scripts/demo.sh ./ntl
 ./ntl --version
 ```

@@ -213,8 +213,10 @@ pub fn desktop_project(paths: &Paths) -> Res<std::path::PathBuf> {
 /// Returns OpenCode's exit code.
 pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl Fn(&str) -> Res<bool>) -> Res<u8> {
     let policy = settings::load(paths);
-    if policy.think_only && options.mode == Some(WebMode::Auto) {
-        return err("POLICY", "Hồ sơ chỉ dùng Think. Không mở Auto.");
+    if let (Some(only), Some(requested)) = (policy.only_mode(), options.mode)
+        && requested != only
+    {
+        return err("POLICY", format!("Hồ sơ chỉ dùng {}. Không mở {}.", only.name(), requested.name()));
     }
     let project = match Project::find(paths, dir) {
         Err(e) if e.code == "NOT_TRUSTED" && policy.think_only => {
@@ -251,11 +253,7 @@ pub fn go(paths: &Paths, dir: &Path, options: &Options, json: bool, agree: impl 
     };
     // Nothing was used here: any confirmed mode will do, because the other one is a choice in `/models` away.
     let any = || WebMode::ALL.into_iter().find(|m| relay::missing(paths, *m).is_none());
-    let mode = if policy.think_only {
-        WebMode::Think
-    } else {
-        options.mode.or_else(recent).or_else(only).or_else(any).unwrap_or(WebMode::Auto)
-    };
+    let mode = policy.only_mode().or(options.mode).or_else(recent).or_else(only).or_else(any).unwrap_or(WebMode::Auto);
     let name = mode.name();
     let missing = relay::missing(paths, mode).filter(|_| !options.trial && !options.save_chat && !options.dry_run);
     // The very first turn of a mode is always a trial; saying so once is enough.

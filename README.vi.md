@@ -2,7 +2,9 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## V6.2.2 (0.6.6)
+## V6.2.2 (0.6.7)
+
+Chỉ dùng Auto: đặt `ntl settings auto_only on` một lần, sau đó gõ `ntl-oc` trong dự án Git. Lựa chọn Think cũ không còn ảnh hưởng, lịch sử vẫn giữ nguyên. `ntl settings auto_only off` trả lại danh sách hai chế độ. OpenCode chạy độc lập dưới rào mạng NTL, không dùng server chung.
 
 `ntl settings think_only on` chỉ hiện Think trong `ntl-oc`, chặn cả Auto được nhớ từ phiên cũ. Hiện đây là chế độ **chỉ cục bộ**: không gửi, không cấp quyền cho repo mới, không có mức “max”. Dùng `off` để bỏ giới hạn.
 

@@ -184,6 +184,27 @@ fn the_mode_go_begins_with_takes_the_other_one_from_nobody() {
 }
 
 #[test]
+fn auto_only_ignores_an_old_think_session_and_rejects_explicit_think() {
+    let go = Go::new();
+    let repo = &go.env.repo;
+    go.link('a', repo, "ses_old", "think", 0, json!({}));
+    go.sessions(&[("ses_old", repo)]);
+    go.env.ntl(&["settings", "think_only", "on"]);
+    go.env.ntl(&["settings", "auto_only", "on"]);
+    assert_eq!(go.code(repo, &["think", "--trial"]), "POLICY");
+    assert_eq!(go.go(repo, &[]).unwrap(), "--standalone");
+    let config: Value = serde_json::from_slice(&fs::read(go.env.dir.join("config.json")).unwrap()).unwrap();
+    assert_eq!(config["model"], "ntl-web/auto");
+    let models = config["providers"]["ntl-web"]["models"].as_object().unwrap();
+    assert!(models.len() == 1 && models.contains_key("auto"));
+    let report = go.env.ntl(&["modes"]).json;
+    assert_eq!(report["modes"].as_array().unwrap().len(), 1);
+    assert_eq!(report["modes"][0]["dispatch"], "AUTO_DEFAULT_REQUESTED");
+    go.env.ntl(&["settings", "auto_only", "off"]);
+    assert_eq!(go.go(repo, &["think"]).unwrap(), "--session ses_old --standalone");
+}
+
+#[test]
 fn think_only_replaces_remembered_auto_without_opening_or_granting_a_new_project() {
     let go = Go::new();
     go.env.ntl(&["settings", "think_only", "on"]);

@@ -2,7 +2,9 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## V6.2.2 (0.6.6)
+## V6.2.2 (0.6.7)
+
+For Auto only, run `ntl settings auto_only on` once, then `ntl-oc` in a Git project. This overrides old Think selections without deleting history. `ntl settings auto_only off` restores the two-mode picker. OpenCode runs standalone under NTL's network guard, not on the shared server.
 
 `ntl settings think_only on` limits the protected picker to Think. Currently local only: no per-message proof means no Web dispatch or new project grant. `ntl settings hands_free on` enables onboarding at the exact Git root in an interactive launcher when Web is available, and automatic promotion of newly completed, tested, conflict-free patches under the project's automatic write policy. Use `off` to disable either setting. Neither setting grants external service permissions.
 
