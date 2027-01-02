@@ -486,6 +486,49 @@ fn profile_flag(profile: &Path) -> OsString {
     flag
 }
 
+// Brave can rewrite argv as a single process title. A title alone is ambiguous
+// (paths can contain spaces); require the profile's listening socket in this PID.
+fn owns_singleton(pid: i32, profile: &Path) -> Option<bool> {
+    let socket = fs::read_link(profile.join("SingletonSocket")).ok()?;
+    let table = fs::read_to_string(format!("/proc/{pid}/net/unix")).ok()?;
+    let inode = table.lines().find_map(|line| {
+        let row = line.strip_suffix(socket.to_str()?)?.strip_suffix(' ')?;
+        let mut fields = row.split_whitespace().skip(3);
+        if fields.next()? != "00010000" || fields.next()? != "0001" || fields.next()? != "01" {
+            return None;
+        }
+        let inode = fields.next()?.parse::<u64>().ok()?;
+        fields.next().is_none().then_some(inode)
+    })?;
+    let target = PathBuf::from(format!("socket:[{inode}]"));
+    Some(
+        fs::read_dir(format!("/proc/{pid}/fd"))
+            .ok()?
+            .flatten()
+            .any(|fd| fs::read_link(fd.path()).is_ok_and(|path| path == target)),
+    )
+}
+
+fn title_matches(args: &[u8], exe: &Path, flag: &[u8]) -> bool {
+    let Some(title) = args.strip_suffix(&[0]) else { return false };
+    !title.contains(&0)
+        && title
+            .strip_prefix(exe.as_os_str().as_encoded_bytes())
+            .and_then(|rest| rest.strip_prefix(b" "))
+            .and_then(|rest| rest.strip_prefix(flag))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b" --"))
+}
+
+#[test]
+fn brave_title_requires_exact_executable_and_first_profile_argument() {
+    let matches = |args: &[u8]| title_matches(args, Path::new("/opt/brave"), b"--user-data-dir=/tmp/du an");
+    assert!(matches(b"/opt/brave --user-data-dir=/tmp/du an --app=x\0"));
+    assert!(!matches(b"/opt/brave --user-data-dir=/tmp/du an2 --app=x\0"));
+    assert!(!matches(b"/opt/brave --title=x --user-data-dir=/tmp/du an\0"));
+    assert!(!matches(b"/opt/brave --user-data-dir=/tmp/du an\0--app=x\0"));
+    assert!(!matches(b"/opt/other --user-data-dir=/tmp/du an\0"));
+}
+
 /// The browser that holds the profile. Chromium names it in `SingletonLock`; a crash leaves the name behind, and the
 /// number may since belong to anything, so the process must also carry our profile on its command line.
 fn running(profile: &Path) -> Option<ProcessIdentity> {
@@ -498,9 +541,13 @@ fn running(profile: &Path) -> Option<ProcessIdentity> {
     let process = ProcessIdentity::read(Pid::from_raw(pid)?)?;
     let args = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     let flag = profile_flag(profile);
-    let ours = args.split(|b| *b == 0).any(|a| a == flag.as_encoded_bytes());
-    let owner = fs::metadata(format!("/proc/{pid}")).ok()?.uid();
-    (ours && owner == getuid().as_raw() && process.live()).then_some(process)
+    if fs::metadata(format!("/proc/{pid}")).ok()?.uid() != getuid().as_raw() {
+        return None;
+    }
+    let ours = args.split(|b| *b == 0).any(|a| a == flag.as_encoded_bytes())
+        || (title_matches(&args, &fs::read_link(format!("/proc/{pid}/exe")).ok()?, flag.as_encoded_bytes())
+            && owns_singleton(pid, profile)?);
+    (ours && process.live()).then_some(process)
 }
 
 pub fn is_running(paths: &Paths) -> bool {
