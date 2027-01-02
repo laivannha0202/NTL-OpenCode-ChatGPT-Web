@@ -618,6 +618,9 @@ impl Host {
             let taken = link.turn.as_ref().map_or(0, Turn::changed_at);
             match state {
                 Some((TurnState::Answered, Some(answer))) => {
+                    // The user can exit as soon as the first answer byte reaches the TUI.
+                    // Save the resume target before that point, independently of the shown receipt.
+                    let _ = resume::remember(&self.paths, &link);
                     fault("answered");
                     // One piece, because that is how it arrived.
                     reply.text(&answer);
@@ -647,8 +650,6 @@ impl Host {
                             "{result}\nThời gian: {seconds} giây, kể cả lúc chờ. Tin ntl thấy đoạn chat nhận cho yêu cầu này: {sent}"
                         ));
                     }
-                    // Not worth failing an answer that is here already.
-                    let _ = resume::remember(&self.paths, &link);
                     if link.turn.as_ref().is_some_and(Turn::via_mcp) {
                         reply.note("Auto: đã nhận kết quả qua MCP trong lượt ghép. Không gửi thêm tin. Chế độ thực UNKNOWN.");
                     } else if link.turn.as_ref().is_some_and(|t| t.carried) {
