@@ -138,6 +138,31 @@ class GuiTerminal(terminal.Terminal):
             else:
                 time.sleep(min(0.05, max(0, end - time.time())))
 
+    def paste_text(self, text):
+        # Only the nested test display; the bitmap has already been accepted by OpenCode.
+        display = self.display
+        if display.owner:
+            display.owner.kill()
+            display.owner.wait()
+        with tempfile.NamedTemporaryFile(dir=self.work) as file:
+            file.write(text.encode())
+            file.flush()
+            env = {"PATH": "/usr/bin:/bin", "DISPLAY": display.name}
+            display.owner = subprocess.Popen(["xclip", "-quiet", "-selection", "clipboard", "-t", "UTF8_STRING", "-i", file.name],
+                                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                read = subprocess.run(["xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+                                      env=env, capture_output=True, timeout=2)
+                if read.returncode == 0 and read.stdout == text.encode():
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("Không xác minh được clipboard chữ của Xephyr")
+        display.focus()
+        display.key("v", "Control_L", "Shift_L")
+        self.pump(0.5)
+
     def keys(self, text, pause=0.3):
         if text == "\x16":
             self.display.focus()

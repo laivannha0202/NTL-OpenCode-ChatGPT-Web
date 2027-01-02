@@ -231,9 +231,9 @@ def terminal(run, repo, mode, image=None):
                 break
             if "What's new in" in screen:
                 term.keys("\x1b", 0.6)
-            elif "[y/N]" in screen:
+            elif "[y/N]" in screen and not grant:
                 expected_repo(run, repo)
-                require(not grant and "Đồng ý chia sẻ" in screen, "UNEXPECTED_APPROVAL_PROMPT")
+                require(screen.rstrip().endswith("Đồng ý chia sẻ? [y/N]"), "UNEXPECTED_APPROVAL_PROMPT")
                 term.keys("y\r", 0.6)  # Authorized only for this clean synthetic repo; never a Web prompt.
                 grant += 1
             term.pump(0.2)
@@ -258,12 +258,19 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
     old_sessions = {l["session"]: l for l in old}
     # Input can wrap, but every fixture prompt is a single line and never contains Enter.
     require(text and "\n" not in text and "\r" not in text, "INVALID_PROMPT")
-    # Bracketed paste writes text only. The GUI helper's XTEST keymap only supports ASCII.
     if run.terminal == "pty":
         term.keys("\x1b[200~" + text + "\x1b[201~", 0.2)
     else:
-        for char in text:
-            term.keys(char, 0)
+        term.paste_text(text)
+        # OpenCode folds a long, single-line paste into a chip, not a text preview.
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            composer = term.screen()
+            if "[Image 1]" in composer and ("[Pasted ~1 lines]" in composer or text.split()[-1] in composer):
+                break
+            term.pump(0.2)
+        else:
+            raise Blocked("COMPOSER_INCOMPLETE")
     require(project_granted(run, repo), "REPO_SHARE_REVOKED")
     current = query(run.binary, None, "cost")
     require(current.get("attempt_id") == launch.get("attempt_id") and launched_guard(None, current), "ACTIVE_GUARD_CHANGED")
@@ -345,13 +352,6 @@ def proved(proof, report):
             and told.get("answers_this_request") is True and proof.get("host_approvals_observed") == 0)
 
 
-def pt_text(text):
-    # The nested X11 keyboard has no Vietnamese keymap; preserve precise wording in PTY runs.
-    import unicodedata
-    text = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
-    return "".join(c for c in text if c.isascii() and (c.isalnum() or c in " .,/-"))
-
-
 def text_case(run):
     repo = run.new_repo()
     authorize(run, repo)
@@ -400,8 +400,7 @@ def ui_case(run):
     marker = (repo / "ghi-chu.txt").read_text().split()[-1]
     cold = query(run.binary, None, "browser", "status").get("running") is False
     with terminal(run, repo, run.mode, area / "input.png") as (term, guard, grant):
-        prompt = UI_ASK if run.terminal == "pty" else pt_text(UI_ASK)
-        turn, screen, report, events, proof = observe(run, repo, run.mode, term, guard, prompt, grant=grant)
+        turn, screen, report, events, proof = observe(run, repo, run.mode, term, guard, UI_ASK, grant=grant)
     info = report or {}
     told = info.get("turn") or {}
     paths = info.get("changed_files") or []

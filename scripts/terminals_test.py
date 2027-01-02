@@ -3,7 +3,7 @@
 
 Dùng: scripts/terminals_test.py [ntl] [xfce|vscode]. Cần một phiên X, Xephyr, xclip. HOME, clipboard, cấu hình terminal đều tạm.
 """
-import hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time
 from cases import ok, skip
 from gui_terminal import APPS, Display, GuiTerminal, version
 
@@ -33,8 +33,6 @@ def run(app, display, work, mode):
     subprocess.run([HERE / "scripts/fixture.sh", repo], check=True, stdout=subprocess.DEVNULL)
     ntl = lambda *a: json.loads(subprocess.run([NTL, "--json", *a], cwd=repo, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout)
     ntl("init", "--test", "unit=python3 -m unittest discover -s tests")
-    file = home / ".config/ntl/projects" / (hashlib.sha256(str(repo.resolve()).encode()).hexdigest()[:16] + ".json")
-    file.write_text(json.dumps({**json.loads(file.read_text()), "share_acknowledged": True}))
     # Kích thước khác nhau, để biết ảnh nào là ảnh nào sau khi đã mã hóa lại.
     sizes = [(64, 40), (48, 80), (72, 72)]
     for n, size in enumerate(sizes):
@@ -44,6 +42,8 @@ def run(app, display, work, mode):
     term = GuiTerminal(app, display, [NTL, "go", mode, "--trial", "--no-browser"], repo, env)
     app = f"{app}/{mode}"
     try:
+        ok(term.wait("Đồng ý chia sẻ? [y/N]", 12), f"{app}: hỏi chia sẻ đúng repo mồi")
+        term.keys("y\r", 0.6)
         ok(term.ready(), f"{app}: OpenCode mở trong cửa sổ terminal", "\n" + term.screen())
         term.pump(3)
         display.picture(work / "0.png")
@@ -52,7 +52,10 @@ def run(app, display, work, mode):
         display.picture(work / "1.png")
         term.keys("\x16", 3)
         ok(term.wait("[Image 2]", 10), f"{app}: Ctrl+V lần hai là ảnh thứ hai", "\n" + term.screen())
-        term.keys("xem anh", 0.5)
+        from live_v622 import UI_ASK
+        term.paste_text(UI_ASK)
+        ok(term.wait("[Pasted ~1 lines]", 8) and "[Image 2]" in term.screen(),
+           f"{app}: dán yêu cầu tiếng Việt không mất ảnh đã chọn")
         term.keys("\r", 1)
         if mode == "think":
             ok(term.wait("WAITING_FOR_THINK", 15), f"{app}: lý do chặn hiện ở TUI", term.screen())
