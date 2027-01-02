@@ -15,6 +15,9 @@ def usage(*command):
     return helps[command]
 
 
+plugin = (ROOT / "plugin/ntl-web/tui.tsx").read_text()
+commands = set(re.findall(r'(?:add\(|slash:\s*\{\s*name:\s*)"(ntl[a-z-]*)"', plugin))
+
 for doc in DOCS:
     text = doc.read_text()
     name = doc.relative_to(ROOT)
@@ -34,7 +37,6 @@ for doc in DOCS:
             for flag in (w.split("=")[0] for w in words[1:] if w.startswith("--")):
                 if not re.search(rf"{flag}\b", usage(*command) or ""):
                     bad.append(f"{name}: ntl {' '.join(command)} không có {flag}")
-    commands = set(re.findall(r'add\("(ntl[a-z-]*)"', (ROOT / "plugin/ntl-web/tui.tsx").read_text()))
     for slash in re.findall(r"`/(ntl[a-z-]*)", text):
         if slash not in commands:
             bad.append(f"{name}: plugin không có /{slash}")
