@@ -340,15 +340,18 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
         return turn, term.screen(), None, [], proof
     term.pump(1)
     events, report = evidence_events(run, turn, repo)
+    submits = [e["detail"]["result"] for e in events if e.get("event") == "call"
+               and e.get("detail", {}).get("tool") == "submit_reply" and e["detail"].get("turn_alias") == key]
     proof.update(reply_count=sum(step[0] == "ANSWERED" for step in trail),
                  shown_in_opencode_at=(report.get("turn") or {}).get("shown_in_opencode_at"),
-                 submit_attempt_count=None)
+                 submit_tool_calls=len(submits) if "ACCEPTED" in submits else None)
     return turn, term.screen(), report, events, proof
 
 
 def proved(proof, report):
     told = (report or {}).get("turn") or {}
-    return (proof["sends"] == 1 and proof.get("reply_count") == 1 and proof.get("shown_in_opencode_at") is not None
+    return (proof["sends"] == 1 and proof.get("reply_count") == proof.get("submit_tool_calls") == 1
+            and proof.get("shown_in_opencode_at") is not None
             and told.get("answers_this_request") is True and proof.get("host_approvals_observed") == 0)
 
 
@@ -484,6 +487,8 @@ def pdf_case(run, name):
                              "final_text": final, "displayed_text": final if visible and proof.get("shown_in_opencode_at") else None,
                              "reply_count": proof.get("reply_count")})
     disposition = result["disposition"]
+    if disposition == "PASS" and not proved(proof, report):
+        disposition = "SUBMISSION_UNVERIFIED"
     return run.row("PASS" if disposition == "PASS" else "PARTIAL" if disposition == "MODE_UNVERIFIED" else "FAIL", disposition,
                    fixture=name, pdf=result, fixture_sha256=fixture["sha256"])
 

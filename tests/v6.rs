@@ -81,6 +81,18 @@ fn cards_of_one_chat_stand_in_for_each_other_and_a_request_leaves_once() {
     let again = link.answer(&mut mcp, "xong");
     assert_eq!(again["result"]["structuredContent"]["replayed"], true);
     let third = card(&again);
+    let task = link.read()["turn"]["task_id"].as_str().unwrap().to_owned();
+    let events = fs::read_to_string(env.dir.join("state/ntl/tasks").join(task).join("events.jsonl")).unwrap();
+    let submissions: Vec<_> = events
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["detail"]["tool"] == "submit_reply")
+        .map(|row| {
+            assert_eq!(row["detail"]["turn_alias"], sha(b"turn-aaaaaaaaaaaaaaaa")[..16]);
+            row["detail"]["result"].clone()
+        })
+        .collect();
+    assert_eq!(submissions, [json!("ACCEPTED"), json!("REPLAYED")]);
     assert_eq!(next(&mut mcp, &second), Err("CLOSED".into()), "a card nobody can have seen");
     assert!(next(&mut mcp, &third).unwrap()["standby"].is_null(), "the newest is in charge");
     // The host drops cards that are out of view, so the first one stays ready.

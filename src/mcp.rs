@@ -405,8 +405,15 @@ impl Server {
                     let store = Store { paths: &self.paths, project: self.shared_project(&link.workspace_id)? };
                     Ok(store.end_web_turn(task_id)? == Status::Done)
                 });
-                if let (Err(e), Some(store), Some(turn)) = (&done, &store, turn) {
-                    let seen = json!({"tool": "submit_reply", "path": null, "result": e.code, "client": "", "code_length": secret.len()});
+                if let (Some(store), Some(turn)) = (&store, turn) {
+                    // A repeated ACK is another call, not another answer. Never log the token or text.
+                    let result = match &done {
+                        Err(e) => e.code,
+                        Ok(value) if value["replayed"] == true => "REPLAYED",
+                        Ok(_) => "ACCEPTED",
+                    };
+                    let seen = json!({"tool": "submit_reply", "path": null, "result": result, "client": "",
+                        "turn_alias": &sha256(turn.id.as_bytes())[..16], "code_length": secret.len()});
                     let _ = store.log(&turn.task_id, "call", seen);
                 }
                 let mut done = done?;
