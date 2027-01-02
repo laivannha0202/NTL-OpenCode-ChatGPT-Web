@@ -31,6 +31,7 @@ CASES = {
     "ui": ("R1", "L10", "L10-ui"), "read": ("L1", "L2"), "ask": ("L1", "L2", "L3"),
     "code": ("L4",), "modes": ("L5",), "overlap": ("L11",),
     "images": ("L10", "L10-anh"), "pdf": ("L10", "L10-pdf", "BUG-PDF-AUTO"),
+    "paired-ui": ("L10", "L10-ui"), "paired-pdf": ("L10", "L10-pdf", "BUG-PDF-AUTO"),
 }
 BOTH = {"modes", "overlap"}
 RUN_ID = re.compile(r"[0-9a-f]{24}\Z")
@@ -204,11 +205,50 @@ def tui_env():
     return {**{k: v for k, v in os.environ.items() if k in keys or k.startswith("LC_")}, "TERM": "xterm-256color"}
 
 
+def paired_fixture(repo):
+    require(repo == v6.STATE / "moi-trang" and repo.resolve() == repo and (repo / ".git").is_dir()
+            and not (repo / ".git").is_symlink(), "PAIRED_FIXTURE_MISSING")
+    require(set(git(repo, "ls-files").splitlines()) == set(v6.PAGE)
+            and not git(repo, "status", "--porcelain", "--ignored"), "PAIRED_FIXTURE_CHANGED")
+    for name, content in v6.PAGE.items():
+        path = repo / name
+        expected = content.encode()
+        require(path.resolve() == path and path.is_file() and path.stat().st_size == len(expected)
+                and path.read_bytes() == expected, "PAIRED_FIXTURE_CHANGED")
+
+
+def paired_link(binary, repo, mode, profile):
+    paired_fixture(repo)
+    report = query(binary, repo, "modes")
+    require(report["workspace_id"] == workspace(repo), "REPO_SCOPE_UNVERIFIED")
+    matches = [link for link in report["relay"] if link["workspace_id"] == report["workspace_id"]
+               and link["mode"] == mode and link["mock"] is False and link["conversation_bound"] is True
+               and alias(link["profile_alias"]) == profile and link["widget_status"] == "LIVE"
+               and link["card_hidden"] is False and link["pending"] is False and link["turn"] == "ANSWERED"
+               and not link["remote"] and link["answer_unseen"] is False and 0 <= time.time() - link["card_seen_at"] < 15]
+    require(len(matches) == 1, "NO_UNIQUE_LIVE_FIXTURE_CARD")
+    return matches[0]
+
+
+def empty_composer(screen, mode):
+    lines = screen.splitlines()
+    for i in range(len(lines) - 1, 2, -1):
+        if "┃" in lines[i] and f"GPT Web Free {mode.capitalize()}" in lines[i]:
+            return all(line.strip() == "┃" for line in lines[i-3:i]) and "┃" not in lines[i-4]
+    return False
+
+
 @contextlib.contextmanager
 def terminal(run, repo, mode, image=None):
     before = query(run.binary, None, "cost").get("attempt_id")
     env = tui_env()
-    argv = [str(run.binary), "go", mode, "--new"]
+    argv = [str(run.binary), "go", mode]
+    if run.case.startswith("paired-"):
+        require(project_granted(run, repo), "REPO_SHARE_REVOKED")
+        run.paired = paired_link(run.binary, repo, mode, run.initial["profile_alias"])
+        argv.extend(["--session", run.paired["session"], "--no-browser"])
+    else:
+        argv.append("--new")
     with contextlib.ExitStack() as stack:
         if run.terminal != "pty":
             from gui_terminal import Display, GuiTerminal
@@ -242,6 +282,12 @@ def terminal(run, repo, mode, image=None):
         require(project_granted(run, repo), "REPO_SHARE_NOT_ACKNOWLEDGED")
         launch = query(run.binary, None, "cost")
         require(launched_guard(before, launch), "ACTIVE_GUARD_UNVERIFIED")
+        if run.case.startswith("paired-"):
+            # A resumed session can show the previous turn's model and pasted images.
+            term.pump(2)
+            require(empty_composer(term.screen(), mode), "RESUMED_COMPOSER_NOT_EMPTY_OR_MODE_UNVERIFIED")
+            tray = query(run.binary, repo, "attach", "--session", run.paired["session"], "list")
+            require(tray.get("items") == [], "RESUMED_TRAY_NOT_EMPTY")
         if image:
             if display:
                 display.picture(image)
@@ -280,12 +326,19 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
                 and alias(l["profile_alias"]) == run.initial["profile_alias"] for l in active.get("relay") or []), "PROFILE_CHANGED_BEFORE_ENTER")
     state = query(run.binary, None, "tunnel", "status")
     require(tunnel_identity(state, run.binary, run.meta["binary_sha256"]) == run.tunnel, "TUNNEL_CHANGED_BEFORE_ENTER")
+    if run.case.startswith("paired-"):
+        current = paired_link(run.binary, repo, mode, run.initial["profile_alias"])
+        require(query(run.binary, repo, "attach", "--session", current["session"], "list").get("items") == [],
+                "RESUMED_TRAY_NOT_EMPTY")
+        require(all(current[k] == run.paired[k] for k in ("session", "link_generation", "last_turn")),
+                "PAIRED_SESSION_CHANGED")
     reserves = run.ledger.reserve(run_id=run.id, case=run.case, mode=mode, binary_sha256=run.meta["binary_sha256"], fixture=fixture, control=True)
     started = time.monotonic()
     term.keys("\r", 0.1)
     seen = set()
     latest = None
     for_state = None
+    widget_since = None
     while time.monotonic() - started < timeout:
         term.pump(0.45)
         candidates = [(l, l["last_turn"]) for l in links(run, repo, mode) if l.get("last_turn") and l["last_turn"]["id"] not in old_turns]
@@ -299,6 +352,13 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
         if not seen:
             seen = mcp_children(run.tunnel)
         state = turn.get("state")
+        if state == "QUEUED" and link.get("widget_status") == "PAIRED_WAITING_FOR_WIDGET":
+            if widget_since is None:
+                widget_since = time.monotonic()
+            elif time.monotonic() - widget_since >= 60:
+                break
+        else:
+            widget_since = None
         if state in {"ANSWERED", "CANCELLED", "EXPIRED", "REPLY_MISSING", "DELIVERY_UNKNOWN"}:
             break
         # Do not wait indefinitely for an action that the runner cannot perform.
@@ -325,7 +385,12 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
     served = mcp_children(run.tunnel)
     real = (tunnel_identity(after, run.binary, run.meta["binary_sha256"]) == run.tunnel and seen | served == {run.meta["binary_sha256"]}
             and dispatched(link, turn, mode, run.initial["profile_alias"]))
+    if not real and widget_since is not None:
+        raise Blocked("PAIRED_WAITING_FOR_WIDGET_NO_RESEND")
     require(real, "REAL_ROUTE_NOT_PROVEN_NO_RESEND")
+    if run.case.startswith("paired-"):
+        require(link["session"] == run.paired["session"] and link["link_generation"] == run.paired["link_generation"]
+                and control == "not_sent", "PAIRED_SESSION_CHANGED_NO_RESEND")
     facts = link["mode_facts"]
     proof = {"mode": mode, "route_mode": facts["route_mode"], "turn_id": key, "task_id": alias(turn["task_id"]),
              "mode_source": facts["mode_source"], "state_at_dispatch": facts["state_at_dispatch"], "send_path": facts["send_path"],
@@ -388,8 +453,10 @@ def render_ui(repo, folder, prefix):
 
 def ui_case(run):
     from PIL import Image, ImageDraw, ImageFont
+    paired = run.case == "paired-ui"
     repo = run.repo or run.new_repo()
-    authorize(run, repo)
+    if not paired:
+        authorize(run, repo)
     area = run.folder / "ui"
     area.mkdir(mode=0o700)
     before, image = render_ui(repo, area, "before")
@@ -400,10 +467,13 @@ def ui_case(run):
         draw.rectangle((4, 4, 204, 28), fill="white")
         draw.text((8, 6), token, fill="black", font=ImageFont.truetype("DejaVuSans.ttf", 18))
         source.save(area / "input.png")
-    marker = (repo / "ghi-chu.txt").read_text().split()[-1]
+    source_file = "trang/index.html" if paired else "ghi-chu.txt"
+    source = (repo / source_file).read_text()
+    marker = source.split("<title>", 1)[1].split("</title>", 1)[0] if paired else source.split()[-1]
+    prompt = UI_ASK.replace("mã trong ghi-chu.txt", "tiêu đề HTML sau khi đọc trang/index.html") if paired else UI_ASK
     cold = query(run.binary, None, "browser", "status").get("running") is False
     with terminal(run, repo, run.mode, area / "input.png") as (term, guard, grant):
-        turn, screen, report, events, proof = observe(run, repo, run.mode, term, guard, UI_ASK, grant=grant)
+        turn, screen, report, events, proof = observe(run, repo, run.mode, term, guard, prompt, grant=grant)
     info = report or {}
     told = info.get("turn") or {}
     paths = info.get("changed_files") or []
@@ -420,9 +490,9 @@ def ui_case(run):
     answer = told.get("answer") or ""
     hashes = {f.get("id") for f in turn.get("files") or [] if f.get("kind") == "image"}
     viewed = len(hashes) == 1 and hashes <= set(turn.get("viewed") or [])
-    read = any(e.get("event") == "call" and e.get("detail", {}).get("path") == "ghi-chu.txt" for e in events)
+    read = any(e.get("event") == "call" and e.get("detail", {}).get("path") == source_file for e in events)
     expected = token in answer and marker in answer
-    shown = token in v6.flat(screen) and marker in v6.flat(screen) and all(p in v6.flat(screen) for p in paths)
+    shown = token in v6.flat(screen) and v6.flat(marker) in v6.flat(screen) and all(p in v6.flat(screen) for p in paths)
     red = any(t.get("outcome") == "failed" for t in info.get("before", []))
     green = bool(info.get("after")) and all(t.get("outcome") == "passed" for t in info["after"])
     clean = not git(repo, "status", "--porcelain")
@@ -470,8 +540,9 @@ def pdf_fixture(name):
 
 def pdf_case(run, name):
     blob, fixture = pdf_fixture(name)
-    repo = run.new_repo()
-    authorize(run, repo)
+    repo = run.repo or run.new_repo()
+    if run.case != "paired-pdf":
+        authorize(run, repo)
     with tempfile.TemporaryDirectory(prefix="ntl-pdf-") as tmp, terminal(run, repo, run.mode) as (term, guard, grant):
         document = Path(tmp) / "scan.pdf"
         document.write_bytes(blob)
@@ -561,14 +632,19 @@ def checks(args, manifest, case, fixture, book):
     except BudgetError as exc:
         available = False
         why.append(str(exc))
-    if args.terminal != "pty" and case != "ui":
+    if case.startswith("paired-") and not why:
+        try:
+            paired_link(args.ntl, v6.STATE / "moi-trang", args.mode, initial["profile_alias"])
+        except (Blocked, OSError, subprocess.SubprocessError):
+            why.append("PAIRED_FIXTURE_OR_CARD_UNAVAILABLE")
+    if args.terminal != "pty" and case not in ("ui", "paired-ui"):
         why.append("GUI_TERMINAL_SUPPORTED_FOR_UI_ONLY")
     elif args.terminal != "pty" and (not os.environ.get("DISPLAY") or not all(shutil.which(x) for x in ("Xephyr", "xclip", "xfce4-terminal" if args.terminal == "xfce" else "code"))):
         why.append("ISOLATED_GUI_TERMINAL_UNAVAILABLE")
     if case == "ui" and initial.get("browser_running") is not False:
         # Do not close other people's tabs to fabricate the cold start.
         why.append("BRAVE_COLD_STATE_REQUIRED")
-    if case == "ui" and not (shutil.which("bwrap") and shutil.which("git") and any(shutil.which(p) for p in ("google-chrome-stable", "chromium", "brave-browser-stable"))):
+    if case in ("ui", "paired-ui") and not (shutil.which("bwrap") and shutil.which("git") and any(shutil.which(p) for p in ("google-chrome-stable", "chromium", "brave-browser-stable"))):
         why.append("UI_FIXTURE_TOOLS_MISSING")
     return why, initial, connection, available
 
@@ -601,7 +677,7 @@ def copy_ui_repo(run, old):
 
 def case_targets(args):
     for case in args.cases:
-        if case == "pdf":
+        if case in ("pdf", "paired-pdf"):
             for name in ([args.fixture] if args.fixture else sorted(PDF_PLAN[args.mode])):
                 require(name in PDF_PLAN[args.mode], "PDF_FIXTURE_OUTSIDE_PLAN")
                 yield case, name
@@ -623,7 +699,7 @@ def main(argv=None):
         prior = resume_metadata(root, args, manifest) if args.resume else None
         if not args.cases or any(case not in CASES for case in args.cases):
             p.error("chọn ca thử hợp lệ hoặc --status: " + ", ".join(CASES))
-        if args.fixture and args.cases != ["pdf"]:
+        if args.fixture and args.cases not in (["pdf"], ["paired-pdf"]):
             p.error("--fixture chỉ dành cho ca pdf")
         if args.prepare and (args.cases != ["ui"] or args.resume):
             p.error("--prepare chỉ tạo repo mới cho ui")
@@ -674,7 +750,10 @@ def main(argv=None):
                         copy_ui_repo(run, prior)
                     if case in BOTH:
                         raise Blocked("PER_TURN_THINK_ROUTE_NOT_IMPLEMENTED_BY_RELEASE")
-                    result = (ui_case(run) if case == "ui" else pdf_case(run, fixture) if case == "pdf"
+                    if case.startswith("paired-"):
+                        run.repo = v6.STATE / "moi-trang"
+                        paired_fixture(run.repo)
+                    result = (ui_case(run) if case in ("ui", "paired-ui") else pdf_case(run, fixture) if case in ("pdf", "paired-pdf")
                               else image_case(run) if case == "images" else text_case(run))
                     failed |= result != "PASS"
                 except (Blocked, BudgetError, v6.Stop, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

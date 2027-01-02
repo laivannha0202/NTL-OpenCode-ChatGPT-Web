@@ -157,7 +157,7 @@ class Ledger:
 
     def check_case(self, case, modes, binary, fixture, needed):
         for row in self.data["entries"]:
-            if not charged(row) or row["case"] != case or row["mode"] not in modes:
+            if not charged(row) or row["mode"] not in modes or (fixture is None and row["case"] != case):
                 continue
             if fixture is not None and fixture != row["fixture"]:
                 continue

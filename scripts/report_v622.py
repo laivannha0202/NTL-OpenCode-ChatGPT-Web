@@ -74,7 +74,7 @@ def verify_case(row, manifest, entries):
         if row['result'] in ('PASS','PARTIAL'):
             require(proof['reply_count']==proof['submit_tool_calls']==1 and proof['shown_in_opencode_at']
                     and proof['delivery_state']=='ANSWERED','thiếu câu trả lời hoặc nộp lặp')
-    if row['case']=='ui' and row['result'] in ('PASS','PARTIAL'):
+    if row['case'] in ('ui','paired-ui') and row['result'] in ('PASS','PARTIAL'):
         from live_v6 import ui_correct
         require(all(row[k] is True for k in ('image_viewed','read_fixture','nonce_answers_correct','tui_visible','tests_red',
                                              'tests_green','independent_test','new_test','main_tree_unchanged'))

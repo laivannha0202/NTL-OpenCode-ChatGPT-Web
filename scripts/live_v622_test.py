@@ -111,6 +111,20 @@ class Budget(unittest.TestCase):
                 self.reserve(book, "new-case")
             self.assertEqual(summary(book.data)["pdf"], {"auto": ["a", "b", "c"], "think": ["c"]})
 
+    def test_paired_route_cannot_reuse_a_pdf_reserved_on_cold_start(self):
+        with Ledger.locked(self.root) as book:
+            self.reserve(book, "pdf", "auto", "a")
+            with self.assertRaises(BudgetError):
+                book.check_case("paired-pdf", ("auto",), "other-build", "a", 2)
+            book.check_case("paired-pdf", ("auto",), "other-build", "b", 2)
+
+    def test_resumed_composer_must_be_empty_and_show_the_expected_route(self):
+        screen = "history [Image 1]\n┃\n┃\n┃\n┃ Build · GPT Web Free Auto"
+        self.assertTrue(live.empty_composer(screen, "auto"))
+        self.assertFalse(live.empty_composer(screen, "think"))
+        self.assertFalse(live.empty_composer(screen.replace("┃\n", "┃ nháp\n", 1), "auto"))
+        self.assertFalse(live.empty_composer(screen.replace("history", "┃ nháp"), "auto"))
+
     def test_hard_cap_and_missing_or_damaged_ledger_fail_closed(self):
         with Ledger.locked(self.root) as book:
             for _ in range(10):
