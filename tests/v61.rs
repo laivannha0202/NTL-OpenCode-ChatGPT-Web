@@ -425,6 +425,91 @@ fn a_new_session_shares_only_a_one_time_invitation_with_the_old_card() {
     assert_eq!(idle(&mut mcp, &card)["pair"], Value::Null);
 }
 
+fn destination(mcp: &mut Mcp, chat: &str, subject: &str, tool: &str, args: Value) -> Value {
+    mcp.request(
+        "tools/call",
+        json!({"name":tool, "arguments":args, "_meta":{"openai/session":chat, "openai/subject":subject}}),
+    )["result"]
+        .clone()
+}
+
+#[test]
+fn auto_destination_confirms_each_request_without_a_widget_or_a_second_message() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let card = carrier(&web, &mut mcp);
+    let second = json!({"pause": "go", "session":"s1","model":"auto","trace":"b".repeat(32),
+        "messages":[{"role":"user","content":text("private-one")},{"role":"user","content":text("private-two")}]});
+    let host = web.host(json!([ask("s1", 'a', text("private-one")), second]), &[]);
+    let mut old = String::new();
+    for (i, chat) in ["new", "next"].into_iter().enumerate() {
+        let pair = taken(&mut mcp, &card);
+        assert!(!pair.to_string().contains("private-"));
+        let opened = destination(&mut mcp, chat, "A", "open_relay", json!({"code":invitation(&pair)}));
+        assert!(!opened.to_string().contains("private-"));
+        let code = opened["structuredContent"]["confirmation_code"].as_str().unwrap();
+        assert_ne!(code, old);
+        let proof = json!({"code":code});
+        for (wrong, user) in [("source", "A"), (chat, "B")] {
+            assert_eq!(destination(&mut mcp, wrong, user, "open_relay", proof.clone())["isError"], true);
+        }
+        assert!(mcp.call("open_relay", proof.clone()).is_err());
+        if i == 1 {
+            assert_eq!(destination(&mut mcp, chat, "A", "open_relay", json!({"code":old}))["isError"], true);
+        }
+        let packet = destination(&mut mcp, chat, "A", "open_relay", proof.clone());
+        let request = packet["structuredContent"]["request"].as_str().unwrap();
+        assert!(request.contains(if i == 0 { "private-one" } else { "private-two" }));
+        if i == 1 {
+            assert!(request.contains("first-reply"));
+        }
+        assert_eq!(web.turn("s1")["state"], "DELIVERY_UNKNOWN");
+        assert_eq!(destination(&mut mcp, chat, "A", "open_relay", proof)["isError"], true);
+        let token = |mark: &str| request.split_once(mark).unwrap().1.split_whitespace().next().unwrap();
+        let args = json!({"task_token":token("task_token: ")});
+        assert_eq!(destination(&mut mcp, "source", "A", "project_summary", args.clone())["isError"], true);
+        assert_ne!(destination(&mut mcp, chat, "A", "project_summary", args)["isError"], true);
+        assert_eq!(web.turn("s1")["state"], "STARTED");
+        let answer = if i == 0 { "first-reply" } else { "second-reply" };
+        let args = json!({"turn_token":token("với turn_token "), "text":answer});
+        assert_eq!(destination(&mut mcp, chat, "B", "submit_reply", args.clone())["isError"], true);
+        assert_eq!(destination(&mut mcp, chat, "A", "submit_reply", args)["structuredContent"]["accepted"], true);
+        host.wait(i, answer);
+        old = code.to_string();
+        if i == 0 {
+            host.go("go");
+        }
+    }
+}
+
+#[test]
+fn a_late_widget_and_a_confirmed_destination_never_both_receive_the_packet() {
+    for winner in ["widget", "confirm", "expired"] {
+        let web = Web::new();
+        let mut mcp = Mcp::with(&web.env, MOCK, "it");
+        let source = carrier(&web, &mut mcp);
+        let _host = web.host(json!([ask("s1", 'a', text("only once"))]), &[]);
+        let pair = taken(&mut mcp, &source);
+        let opened = destination(&mut mcp, "new", "A", "open_relay", json!({"code":invitation(&pair)}));
+        let proof = json!({"code":opened["structuredContent"]["confirmation_code"]});
+        let card = opened["_meta"]["ntl/card"].as_str().unwrap();
+        if winner == "expired" {
+            fs::write(web.env.dir.join("clock"), "65").unwrap();
+        }
+        if winner == "widget" {
+            assert!(receive(&mut mcp, card).0.contains("only once"));
+        }
+        let receipt = destination(&mut mcp, "new", "A", "open_relay", proof);
+        if winner == "confirm" {
+            assert!(receipt["structuredContent"]["request"].as_str().unwrap().contains("only once"));
+            assert!(idle(&mut mcp, card)["text"].is_null());
+            assert_eq!(web.turn("s1")["state"], "DELIVERY_UNKNOWN");
+        } else {
+            assert_eq!(receipt["isError"], true);
+        }
+    }
+}
+
 #[test]
 fn a_visible_carrier_gets_first_choice_but_cannot_stall_a_hidden_one() {
     let web = Web::new();

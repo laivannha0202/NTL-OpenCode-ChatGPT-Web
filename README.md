@@ -2,7 +2,9 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## V6.2.2 (0.6.5)
+## V6.2.2 (0.6.6)
+
+Auto can deliver the pending task via MCP within a new pairing turn, after the destination confirms a one-use code. This is not a second Web post. When no widget ever loaded, a follow-up can open a separate chat with the same task context. Think still requires per-message proof.
 
 `ntl-oc` opens the protected launcher. New sessions prefer a visible relay for pairing; a host that cannot save widget state can still deliver requests while the card is open.
 

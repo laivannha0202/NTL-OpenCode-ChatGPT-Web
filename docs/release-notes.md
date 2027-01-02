@@ -1,4 +1,6 @@
-# ntl 0.6.5 (V6.2.2), Linux x86_64
+# ntl 0.6.6 (V6.2.2), Linux x86_64
+
+Auto: khi thẻ điều phối yêu cầu mở chat mới, chỉ chat đích cùng tài khoản mới được xác nhận mã dùng một lần trong 60 giây để nhận việc qua MCP. Không gửi lại khi mất biên nhận. Nếu host không xác nhận, vẫn chờ thẻ theo đường cũ. Không đổi quyền của plugin.
 
 Khi ghép phiên mới, ưu tiên thẻ đang hiển thị trong 5 giây đầu. Thẻ nhận được thông tin ghép qua sự kiện của host ngay cả khi host chưa cập nhật trạng thái toàn cục. Không cần lưu được trạng thái thẻ để bắt đầu nhận việc. Nếu ChatGPT không nạp thẻ, mở đúng chat mới và cuộn tới thẻ; không gửi lại yêu cầu.
 
@@ -8,7 +10,7 @@ Cần glibc ghi trong `BUILD.json`, git, bubblewrap, OpenCode 2.x và một tài
 
 ```sh
 sha256sum -c SHA256SUMS
-tar -xzf ntl-0.6.5-linux-x86_64.tar.gz && cd ntl-0.6.5-linux-x86_64
+tar -xzf ntl-0.6.6-linux-x86_64.tar.gz && cd ntl-0.6.6-linux-x86_64
 scripts/demo.sh ./ntl
 ./ntl --version
 ```

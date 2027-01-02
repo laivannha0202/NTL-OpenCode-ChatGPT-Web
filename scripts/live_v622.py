@@ -359,6 +359,10 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
                 break
         else:
             widget_since = None
+        # MCP has no delivery ACK. Wait for a scoped tool call or the final
+        # submission, never press Enter again while delivery is uncertain.
+        if state == "DELIVERY_UNKNOWN" and (link.get("mode_facts") or {}).get("send_path") == "MCP_PAIR_CONFIRM":
+            continue
         if state in {"ANSWERED", "CANCELLED", "EXPIRED", "REPLY_MISSING", "DELIVERY_UNKNOWN"}:
             break
         # Do not wait indefinitely for an action that the runner cannot perform.
@@ -374,13 +378,17 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
     prior = old_sessions.get(link["session"])
     paired = link.get("pairing_receipt")
     control = "unknown"
+    pulled = (link.get("mode_facts") or {}).get("send_path") == "MCP_PAIR_CONFIRM"
     if prior and prior.get("pairing_receipt") == paired and prior.get("link_generation") == link.get("link_generation"):
         control = "not_sent"
     elif turn.get("carried") or paired in {"CARD_OPENED", "CONTROL_ACCEPTED"}:
         control = "sent"
     elif paired == "CONTROL_REFUSED":
         control = "not_sent"
-    run.ledger.resolve(reserves, turn=key, prompt="sent" if sent else "unknown", control=control)
+    # The confirmed packet travels as a tool result in the pairing turn. Only the
+    # pairing message consumed a Web send, even when the tool result lost its ACK.
+    prompt = "sent" if sent else "not_sent" if pulled and control == "sent" else "unknown"
+    run.ledger.resolve(reserves, turn=key, prompt=prompt, control=control)
     after = query(run.binary, None, "tunnel", "status")
     served = mcp_children(run.tunnel)
     real = (tunnel_identity(after, run.binary, run.meta["binary_sha256"]) == run.tunnel and seen | served == {run.meta["binary_sha256"]}
@@ -415,7 +423,8 @@ def observe(run, repo, mode, term, launch, text, fixture=None, timeout=300, gran
 
 def proved(proof, report):
     told = (report or {}).get("turn") or {}
-    return (proof["sends"] == 1 and proof.get("reply_count") == proof.get("submit_tool_calls") == 1
+    one = (proof["sends"] == 0 and proof["control_sends"] == 1 if proof["send_path"] == "MCP_PAIR_CONFIRM" else proof["sends"] == 1)
+    return (one and proof.get("reply_count") == proof.get("submit_tool_calls") == 1
             and proof.get("shown_in_opencode_at") is not None
             and told.get("answers_this_request") is True and proof.get("host_approvals_observed") == 0)
 
@@ -578,7 +587,7 @@ def blocked_hint(problems):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--ntl", type=Path, help="đường dẫn tuyệt đối đến binary release 0.6.5")
+    p.add_argument("--ntl", type=Path, help="đường dẫn tuyệt đối đến binary release 0.6.6")
     p.add_argument("--manifest", type=Path, help="candidate.json của chính binary này")
     p.add_argument("--mode", choices=sorted(PDF_PLAN), default="auto")
     p.add_argument("--route", choices=("protected", "native"), default="protected")
@@ -600,7 +609,7 @@ def manifest_for(args):
     args.ntl = args.ntl.resolve(strict=True)
     data = json.loads(args.manifest.read_text())
     require(isinstance(data, dict) and data.get("source_clean") is True and re.fullmatch(r"[a-f0-9]{40,64}", data.get("source_sha") or "")
-            and data.get("version") == "ntl 0.6.5" and data.get("build") == "cargo build --release --locked", "RELEASE_MANIFEST_REQUIRED")
+            and data.get("version") == "ntl 0.6.6" and data.get("build") == "cargo build --release --locked", "RELEASE_MANIFEST_REQUIRED")
     why = check(args.ntl, data)
     require(not why, "CANDIDATE_HASH_MISMATCH")
     return data

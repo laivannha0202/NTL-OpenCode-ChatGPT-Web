@@ -6,9 +6,9 @@
 
 ```sh
 # Từ thư mục đã giải nén và xác minh. Với bản ký, bỏ --local-sha256 và giá trị đi kèm.
-scripts/install-bundle.py ../ntl-0.6.5-linux-x86_64.tar.gz --local-sha256 "$SHA256_DA_KIEM"
+scripts/install-bundle.py ../ntl-0.6.6-linux-x86_64.tar.gz --local-sha256 "$SHA256_DA_KIEM"
 # Sau nghiệm thu, khi không còn phiên, task hoặc tunnel hoạt động:
-scripts/install-bundle.py ../ntl-0.6.5-linux-x86_64.tar.gz --local-sha256 "$SHA256_DA_KIEM" --activate
+scripts/install-bundle.py ../ntl-0.6.6-linux-x86_64.tar.gz --local-sha256 "$SHA256_DA_KIEM" --activate
 ntl update list
 ntl update rollback --yes
 ```

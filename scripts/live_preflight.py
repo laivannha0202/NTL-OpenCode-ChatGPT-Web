@@ -194,11 +194,16 @@ def launched_guard(before, current):
 def dispatched(link, turn, mode, profile_alias):
     facts = link.get("mode_facts") or {}
     source = facts.get("mode_source")
+    posted = facts.get("send_path") == "UI_MESSAGE_ACTIVE" and facts.get("send_receipt") == "accepted"
+    pulled = (facts.get("send_path") == "MCP_PAIR_CONFIRM" and mode == "auto" and link.get("pairing_receipt") == "CARD_OPENED"
+              and facts.get("send_receipt") is None and facts.get("delivery_state") == turn.get("state") == "ANSWERED"
+              and [s[0] for s in turn.get("trail", [])] in (["QUEUED", "DELIVERED", "DELIVERY_UNKNOWN", "ANSWERED"],
+                                                           ["QUEUED", "DELIVERED", "DELIVERY_UNKNOWN", "STARTED", "ANSWERED"]))
     correct = (link.get("mock") is False and link.get("conversation_bound") is True and link.get("profile_alias")
                and alias(link["profile_alias"]) == profile_alias and link.get("mode") == mode
                and facts.get("requested_mode") == facts.get("route_mode") == mode and facts.get("turn_id") == turn.get("id")
-               and facts.get("link_generation") == link.get("link_generation") and facts.get("send_path") == "UI_MESSAGE_ACTIVE"
-               and type(facts.get("observation_time")) is int and facts.get("send_receipt") == "accepted"
+               and facts.get("link_generation") == link.get("link_generation") and (posted or pulled)
+               and type(facts.get("observation_time")) is int
                and (source in MODE_PROOF and facts.get("observed_mode") == mode
                     or mode == "auto" and source == "UNKNOWN" and facts.get("state_at_dispatch") == "AUTO_DEFAULT_REQUESTED"))
     return bool(correct)

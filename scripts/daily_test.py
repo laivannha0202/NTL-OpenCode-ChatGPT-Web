@@ -56,6 +56,12 @@ receipt=dict(mode='auto',case='ui',fixture=None,run_id='run',stage='CANDIDATE',e
              initial=dict(mcp_candidate_transport=True,guard_status='READY'),result='FAIL',
              source_sha=manifest['source_sha'],binary_sha256=manifest['binary_sha256'],grader_sha256='d'*64)
 verify_case(receipt,manifest,[entry])
+pull = dict(proof, ledger_ids=['id','ctl'], send_path='MCP_PAIR_CONFIRM', sends=0, control_sends=1,
+            trail=[[s,100] for s in ['QUEUED','DELIVERED','DELIVERY_UNKNOWN','ANSWERED']])
+pair = [dict(entry,state='not_sent'),dict(entry,id='ctl',kind='control')]
+verify_case(dict(receipt,turns=[pull]),manifest,pair)
+denied('không có biên nhận ghép',verify_case,dict(receipt,turns=[pull]),manifest,pair[:1])
+denied('không được tính hai lần giao',verify_case,dict(receipt,turns=[pull]),manifest,[entry,pair[1]])
 for key,bad in [('mock',True),('route_mode','think'),('turn_id','stale'),('submit_tool_calls',2),('served_sha256','e'*64)]:
     denied('báo cáo từ chối bằng chứng sai '+key,verify_case,dict(receipt,result='PASS',turns=[dict(proof,**{key:bad})]),manifest,[entry])
 for key in ['image_viewed','nonce_answers_correct']:

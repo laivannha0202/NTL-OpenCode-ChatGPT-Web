@@ -144,6 +144,8 @@ pub struct Turn {
     pub viewed: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dispatch: Option<Dispatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm_sha256: Option<String>,
     /// OpenCode went away before the answer came. The work ends as if it was called off; the words are still the user's.
     #[serde(default)]
     pub left: bool,
@@ -160,6 +162,8 @@ struct Dispatch {
     attempt: u32,
     #[serde(default)]
     receipt: Option<Outcome>,
+    #[serde(default)]
+    via_mcp: bool,
 }
 
 /// The last answer ChatGPT handed in for a link, kept apart from the turn: a later request that is called off must not
@@ -216,10 +220,15 @@ impl Turn {
 
     fn claim(&mut self, view: Option<String>, card: String, generation: u64, simulated: bool) {
         let attempt = self.dispatch.as_ref().map_or(1, |d| d.attempt.saturating_add(1));
-        self.dispatch = Some(Dispatch { at: now_ms(), generation, simulated, attempt, receipt: None });
+        self.confirm_sha256 = None;
+        self.dispatch = Some(Dispatch { at: now_ms(), generation, simulated, attempt, receipt: None, via_mcp: false });
         self.view = view;
         self.card = Some(card);
         self.enter(TurnState::Delivered);
+    }
+
+    pub(crate) fn via_mcp(&self) -> bool {
+        self.dispatch.as_ref().is_some_and(|d| d.via_mcp)
     }
 
     fn offer(&self, mode: WebMode, click: bool) -> Value {
@@ -291,6 +300,8 @@ fn seen_timestamp<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u64, D::E
 struct Pairing {
     turn_id: String,
     sender: String,
+    #[serde(default)]
+    mock: Option<bool>,
     conversation: String,
     subject: String,
     outcome: Option<Outcome>,
@@ -366,7 +377,7 @@ fn mode_facts(paths: &Paths, link: &Link, turn: &Turn) -> Value {
         "observed_mode": simulated.then_some(link.mode), "backend_identity": null,
         "observation_time": dispatch.map(|d| d.at / 1000),
         "state_at_dispatch": dispatch.map(|_| if simulated { "SIMULATED_FOR_TURN" } else { "AUTO_DEFAULT_REQUESTED" }),
-        "send_path": dispatch.map(|_| "UI_MESSAGE_ACTIVE"),
+        "send_path": dispatch.map(|d| if d.via_mcp { "MCP_PAIR_CONFIRM" } else { "UI_MESSAGE_ACTIVE" }),
         "delivery_state": turn.state, "send_receipt": dispatch.and_then(|d| d.receipt),
         "offered_at": turn.began_at(), "confirmed_at": historical.map(|c| c.at),
         "expires_at": historical.map(|c| c.at.saturating_add(CONFIRMED_TTL_S)),
@@ -382,6 +393,21 @@ fn profile_alias(link: &Link) -> String {
 }
 
 impl Link {
+    pub(crate) fn check_destination(&self, caller: &Caller) -> Res<()> {
+        if self.turn.as_ref().is_some_and(Turn::via_mcp)
+            && !self.card.as_ref().is_some_and(|c| {
+                c.mock == caller.mock
+                    && c.conversation.is_some()
+                    && c.conversation == caller.conversation
+                    && c.subject.is_some()
+                    && c.subject == caller.subject
+            })
+        {
+            return err("UNAUTHORIZED", "chỉ đoạn chat đích đã xác nhận mới được dùng lượt này");
+        }
+        Ok(())
+    }
+
     fn known_card(&self, hash: &str, caller: &Caller) -> bool {
         [&self.card, &self.next_card].into_iter().flatten().chain(&self.spare_cards).any(|c| {
             c.secret_sha256 == hash
@@ -727,11 +753,11 @@ fn carried_by(paths: &Paths, asking: &str, card: &str) -> Res<Option<Value>> {
     let _gate = gate(paths)?;
     let browser = browser::since(paths);
     let Some(source) = load(paths, asking).filter(|l| may_carry(l, browser)) else { return Ok(None) };
-    let Some((conversation, subject)) = source
+    let Some((conversation, subject, mock)) = source
         .card
         .as_ref()
         .filter(|c| c.secret_sha256 == card)
-        .and_then(|c| Some((c.conversation.as_ref()?, c.subject.as_ref()?)))
+        .and_then(|c| Some((c.conversation.as_ref()?, c.subject.as_ref()?, c.mock)))
     else {
         return Ok(None);
     };
@@ -742,7 +768,12 @@ fn carried_by(paths: &Paths, asking: &str, card: &str) -> Res<Option<Value>> {
             && l.carry_until.is_some_and(|until| now() < until)
             && l.turn.as_ref().is_some_and(|t| t.open() && t.pairable())
     };
-    let fits = |l: &Link| l.link_id != asking && waits(l) && orphan(paths, l).is_none();
+    let fits = |l: &Link| {
+        l.link_id != asking
+            && waits(l)
+            && l.card.as_ref().is_none_or(|old| old.subject.as_ref() == Some(subject) && old.mock == mock)
+            && orphan(paths, l).is_none()
+    };
     let links = all(paths);
     let Some(waiting) = links.iter().filter(|l| fits(l)).min_by_key(|l| l.turn.as_ref().map(Turn::began_at)) else {
         return Ok(None);
@@ -769,6 +800,7 @@ fn carried_by(paths: &Paths, asking: &str, card: &str) -> Res<Option<Value>> {
         link.pairing = Some(Pairing {
             turn_id: turn_id.clone(),
             sender: card.into(),
+            mock: Some(mock),
             conversation: conversation.clone(),
             subject: subject.clone(),
             outcome: None,
@@ -1104,6 +1136,7 @@ pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str)
         files: new.files,
         viewed: vec![],
         dispatch: None,
+        confirm_sha256: None,
         left: false,
         carried: false,
     };
@@ -1118,6 +1151,18 @@ pub fn queue(paths: &Paths, link_id: &str, new: NewTurn, text: impl FnOnce(&str)
             record.text = None;
             // Keep outcome and identity indefinitely within the link. Old answers need not occupy the live link.
             atomic_write(&path, &serde_json::to_vec(&record).expect("serializable"), 0o600)?;
+            // A completed MCP-only chat may never mount its widget. The next explicit
+            // request already contains the scoped history. Retire the old secrets
+            // but retain the account binding until a new destination is verified.
+            if old.via_mcp() && old.state == TurnState::Answered && link.awaiting_widget() && !resume::chat_saved(paths, link) {
+                if let Some(card) = &mut link.card {
+                    card.secret_sha256.clear();
+                    card.seen_at = 0;
+                }
+                link.next_card = None;
+                link.spare_cards.clear();
+                link.begun_by_card = false;
+            }
         }
         link.carry_until = None;
         link.pairing = None;
@@ -1260,7 +1305,7 @@ fn closed<T>() -> Res<T> {
 }
 
 /// ChatGPT opened the card. Returns the secret only the card gets; an older card of this link stops working.
-pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
+pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String, Option<String>)> {
     let (id, hash) = split(code)?;
     let _gate = gate(paths)?;
     // Two cards in one chat would post the requests of two sessions into it.
@@ -1271,6 +1316,7 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         }
     }
     let secret = random_hex(16)?;
+    let nonce = random_hex(16)?;
     let link = update(paths, id, |link| {
         // The request it was shown for has ended by then as well.
         if link.code_sha256 != hash
@@ -1281,7 +1327,8 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         }
         Project::load_id(paths, &link.workspace_id)?;
         if let Some(pair) = &link.pairing
-            && (caller.subject.as_ref() != Some(&pair.subject)
+            && (pair.mock != Some(caller.mock)
+                || caller.subject.as_ref() != Some(&pair.subject)
                 || caller.conversation.as_ref().is_none_or(|chat| chat == &pair.conversation)
                 || link.turn.as_ref().is_none_or(|t| t.id != pair.turn_id))
         {
@@ -1299,6 +1346,10 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         link.next_card = None;
         link.spare_cards.clear();
         link.begun_by_card = link.pairing.take().is_some();
+        if let Some(turn) = &mut link.turn {
+            let eligible = link.begun_by_card && link.mode == WebMode::Auto && turn.untouched();
+            turn.confirm_sha256 = eligible.then(|| sha256(nonce.as_bytes()));
+        }
         link.carry_until = None;
         link.card = Some(Card {
             secret_sha256: sha256(secret.as_bytes()),
@@ -1316,7 +1367,56 @@ pub fn open(paths: &Paths, code: &str, caller: &Caller) -> Res<(Link, String)> {
         link.stopping = None;
         Ok((true, link.clone()))
     })?;
-    Ok((link, format!("{id}.{secret}")))
+    let confirm = link.turn.as_ref().and_then(|t| t.confirm_sha256.as_ref()).map(|_| format!("confirm:{id}.{nonce}"));
+    Ok((link, format!("{id}.{secret}"), confirm))
+}
+
+/// The destination calls back in the same Web turn. This never grants the
+/// originating card any project rights and never posts a second Web message.
+pub(crate) fn confirm(paths: &Paths, code: &str, caller: &Caller, abort: &dyn Fn() -> bool) -> Res<Value> {
+    let (id, hash) = split(code)?;
+    let _gate = gate(paths)?;
+    if place(paths, id).is_some() {
+        return err("BUSY", "đang xếp hàng, để thẻ nhận việc khi đến lượt");
+    }
+    update(paths, id, |link| {
+        let Some(card) = link.card.as_ref().filter(|c| {
+            link.begun_by_card
+                && link.mode == WebMode::Auto
+                && c.mock == caller.mock
+                && c.subject.is_some()
+                && c.subject == caller.subject
+                && c.conversation.is_some()
+                && c.conversation == caller.conversation
+                && now().checked_sub(c.opened_at).is_some_and(|age| age < 60)
+        }) else {
+            return closed();
+        };
+        if abort() || link.chat_may_be_busy() || hold(paths, id)?.is_some() || crate::windows::locked() {
+            return err("STALE", "phiên không còn chờ; không gửi lại");
+        }
+        let Some(turn) = link
+            .turn
+            .as_mut()
+            .filter(|t| t.open() && t.state == TurnState::Queued && t.untouched() && t.confirm_sha256.as_ref() == Some(&hash))
+        else {
+            return closed();
+        };
+        if !Project::load_id(paths, &link.workspace_id)?.share_acknowledged {
+            return err("NOT_TRUSTED", "quyền chia sẻ của dự án đã bị thu hồi");
+        }
+        let Some(request) = turn.text.take() else { return closed() };
+        turn.claim(None, card.secret_sha256.clone(), link.generation, simulated_host(card.mock));
+        turn.dispatch.as_mut().expect("claimed").via_mcp = true;
+        // Persist before returning the packet. Until a scoped tool or submit_reply
+        // proves delivery, even a lost MCP response must not cause a second send.
+        turn.enter(TurnState::DeliveryUnknown);
+        Ok((
+            true,
+            json!({"open": true, "request": request,
+            "next": "Execute the OpenCode user's request now. Use its task_token for tools and finish once with submit_reply."}),
+        ))
+    })
 }
 
 /// What a card says about itself when it asks: which load of its page it is, and the last turn that reached it.
@@ -1551,7 +1651,7 @@ pub fn sent(paths: &Paths, card: &str, turn_id: &str, outcome: Outcome, caller: 
             turn.claim(view, hash, link.generation, simulated);
             return Ok((true, json!({"open": true, "dispatch": turn.offer(link.mode, false)})));
         }
-        if turn.card.as_deref() != Some(&hash) {
+        if turn.via_mcp() || turn.card.as_deref() != Some(&hash) {
             return closed();
         }
         if let Some(previous) = turn.dispatch.as_ref().and_then(|d| d.receipt)
@@ -1608,6 +1708,7 @@ pub fn reply(
         if link.stopping.take_if(|s| s.token_sha256 == hash).is_some() && !left {
             return Ok((true, Err(late())));
         }
+        link.check_destination(caller)?;
         let snapshot = link.clone();
         let running = link.turn.as_ref().is_some_and(|t| t.open() && matches!(t.state, TurnState::Sent | TurnState::Started));
         let Some(turn) = link.turn.as_mut().filter(|t| t.token_sha256 == hash || by_task) else {

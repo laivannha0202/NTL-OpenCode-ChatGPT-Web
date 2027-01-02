@@ -65,10 +65,19 @@ def verify_case(row, manifest, entries):
         require(proof['mode']==proof['route_mode']==row['mode'],'nhầm mode')
         require(proof['mock'] is False and proof['guard_isolation']=='loopback_only'
                 and proof['served_sha256']==manifest['binary_sha256'],'host hoặc guard không đúng')
-        matches = [e for e in entries if e['kind']=='prompt' and e['state']=='sent' and e['turn']==proof['turn_id']
-                   and e['mode']==row['mode'] and e['id'] in proof['ledger_ids'] and e['case']==row['case']
-                   and e['binary_sha256']==row['binary_sha256'] and e['run_id']==row['run_id'] and e['fixture']==row['fixture']]
-        require(proof['turn_id'] and len(matches)==1 and proof['sends']==1,'không có một biên nhận đúng lượt')
+        same = [e for e in entries if e['turn']==proof['turn_id'] and e['mode']==row['mode'] and e['id'] in proof['ledger_ids']
+                and e['case']==row['case'] and e['binary_sha256']==row['binary_sha256'] and e['run_id']==row['run_id']]
+        pulled = proof.get('send_path') == 'MCP_PAIR_CONFIRM'
+        matches = [e for e in same if e['kind']=='prompt' and e['state']==('not_sent' if pulled else 'sent')
+                   and e['fixture']==row['fixture']]
+        require(proof['turn_id'] and len(matches)==1 and proof['sends']==int(not pulled),'không có một biên nhận đúng lượt')
+        if pulled:
+            require(row['mode']=='auto' and proof['control_sends']==1 and len(same)==2
+                    and any(e['kind']=='control' and e['state']=='sent' for e in same)
+                    and proof['delivery_state']=='ANSWERED' and proof.get('submit_tool_calls')==1
+                    and [s[0] for s in proof['trail']] in (['QUEUED','DELIVERED','DELIVERY_UNKNOWN','ANSWERED'],
+                                                          ['QUEUED','DELIVERED','DELIVERY_UNKNOWN','STARTED','ANSWERED']),
+                    'thiếu xác nhận MCP hoặc gửi trùng qua thẻ')
         if row['mode']=='think':
             require(proof['mode_source'] in ('HOST_CONFIRMED_FOR_TURN','UI_OBSERVED_FOR_TURN'),'không có bằng chứng Think')
         if row['result'] in ('PASS','PARTIAL'):

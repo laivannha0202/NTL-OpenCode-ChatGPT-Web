@@ -2,7 +2,9 @@
 
 `ntl` nhận bản vá do ChatGPT Web viết, kiểm tra, áp dụng trong một Git worktree riêng và chạy test trong sandbox. Bạn điều khiển nó trong OpenCode 2.x bằng các lệnh `/ntl…`, hoặc bằng dòng lệnh. Tác giả: Lại Văn Nhã. [English](README.md)
 
-## V6.2.2 (0.6.5)
+## V6.2.2 (0.6.6)
+
+Auto có thể nhận việc qua MCP ngay trong lượt ghép, sau khi đúng chat đích xác nhận mã một lần. Không đăng thêm tin Web. Nếu thẻ chưa từng nạp, câu hỏi tiếp có thể mở chat riêng với ngữ cảnh của cùng task. Think vẫn cần bằng chứng từng tin.
 
 `ntl-oc` mở OpenCode có bảo vệ. Phiên mới ưu tiên ghép qua thẻ đang hiển thị. Nếu host từ chối lưu trạng thái, thẻ đang mở vẫn có thể nhận việc.
 

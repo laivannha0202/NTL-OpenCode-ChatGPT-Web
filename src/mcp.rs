@@ -291,7 +291,7 @@ fn tools(web: bool) -> Vec<Tool> {
         tools.extend([
             tool(
                 "open_relay",
-                "Use this when the user gives a code from OpenCode. Shows the ntl card that brings the user's OpenCode requests into this chat.",
+                "Pair a code from OpenCode. For Auto, if a confirmation code is returned, call open_relay once with it in this same chat to receive the pending request.",
                 false,
                 &["code"],
                 json!({"code": s("The code exactly as the user wrote it")}),
@@ -371,7 +371,15 @@ impl Server {
     fn relay(&self, name: &str, value: Value, caller: &Caller, abort: &dyn Fn() -> bool) -> Res<Value> {
         match name {
             "open_relay" => {
-                let (link, card) = relay::open(&self.paths, &args::<OpenRelay>(value)?.code, caller)?;
+                let code = args::<OpenRelay>(value)?.code;
+                if let Some(nonce) = code.strip_prefix("confirm:") {
+                    return relay::confirm(&self.paths, nonce, caller, abort);
+                }
+                let (link, card, confirm) = relay::open(&self.paths, &code, caller)?;
+                if let Some(code) = confirm {
+                    return Ok(json!({"open": true, "mode": link.mode, "card": card, "confirmation_code": code,
+                        "next": "Complete Auto pairing now: call open_relay once more with confirmation_code as code in this chat. Do not display the code. Read the returned request, carry it out and use submit_reply. If refused, stop."}));
+                }
                 let project = Project::load_id(&self.paths, &link.workspace_id)?;
                 let name = project.root.file_name().map(|n| n.to_string_lossy().into_owned());
                 Ok(json!({"open": true, "project": name, "mode": link.mode, "card": card,
@@ -433,10 +441,11 @@ impl Server {
         }
         let task = value["task_token"].as_str().and_then(|t| t.split_once('.')).map(|(id, _)| id.to_string());
         let link = task.as_ref().filter(|_| self.workspace_id.is_none()).and_then(|id| relay::of_task(&self.paths, id));
-        if let Some(link) = &link
-            && self.drop_orphan(link)?
-        {
-            return err("STALE", "phiên OpenCode của lượt này đã đóng. Dừng lại, không gọi thêm tool");
+        if let Some(link) = &link {
+            link.check_destination(caller)?;
+            if self.drop_orphan(link)? {
+                return err("STALE", "phiên OpenCode của lượt này đã đóng. Dừng lại, không gọi thêm tool");
+            }
         }
         let path = value["path"].as_str().map(|p| clip(p, 200));
         let file = value["attachment_id"].as_str().filter(|id| attach::valid_id(id).is_ok()).map(str::to_owned);

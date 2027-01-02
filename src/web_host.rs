@@ -632,7 +632,9 @@ impl Host {
                     }
                     // Not worth failing an answer that is here already.
                     let _ = resume::remember(&self.paths, &link);
-                    if link.turn.as_ref().is_some_and(|t| t.carried) {
+                    if link.turn.as_ref().is_some_and(Turn::via_mcp) {
+                        reply.note("Auto: đã nhận kết quả qua MCP trong lượt ghép. Không gửi thêm tin. Chế độ thực UNKNOWN.");
+                    } else if link.turn.as_ref().is_some_and(|t| t.carried) {
                         reply.text("\n\n");
                         reply.note(
                             "Lượt này chạy trong một đoạn chat riêng, đứng đầu danh sách của ChatGPT. Hỏi tiếp cứ gõ ở đây: ntl gửi kèm lịch sử \
@@ -660,7 +662,9 @@ impl Host {
                 }
                 Some((state @ (TurnState::NeedsClick | TurnState::DeliveryUnknown), _)) if told != Some(state) => {
                     told = Some(state);
-                    reply.note(if state == TurnState::NeedsClick {
+                    reply.note(if link.turn.as_ref().is_some_and(Turn::via_mcp) {
+                        "Đang chờ biên nhận MCP từ đoạn chat đã ghép. Chưa rõ kết quả giao việc; không gửi lại."
+                    } else if state == TurnState::NeedsClick {
                         "USER_ACTION_REQUIRED: ChatGPT không nhận tin tự động. Bấm nút Gửi trong thẻ NTL ở cửa sổ trình duyệt."
                     } else {
                         "DELIVERY_UNKNOWN: không rõ đoạn chat đã nhận yêu cầu chưa, nên ntl không gửi lại. Xem đoạn chat: nếu yêu cầu \

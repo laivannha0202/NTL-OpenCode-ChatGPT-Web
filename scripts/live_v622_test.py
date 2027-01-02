@@ -65,6 +65,18 @@ class Modes(unittest.TestCase):
         self.assertFalse(dispatched(link, {"id": "same"}, "think", alias("ntl-profile")))
 
 
+    def test_confirmed_auto_is_one_control_without_a_second_post(self):
+        facts = dict(requested_mode="auto", route_mode="auto", mode_source="UNKNOWN", turn_id="x", link_generation=2,
+                     send_path="MCP_PAIR_CONFIRM", delivery_state="ANSWERED", observation_time=90, state_at_dispatch="AUTO_DEFAULT_REQUESTED")
+        link = dict(mock=False, conversation_bound=True, pairing_receipt="CARD_OPENED", profile_alias="a", mode="auto",
+                    mode_facts=facts, link_generation=2)
+        turn = dict(id="x", state="ANSWERED", trail=[[s, 100] for s in ("QUEUED","DELIVERED","DELIVERY_UNKNOWN","STARTED","ANSWERED")])
+        self.assertTrue(dispatched(link, turn, "auto", alias("a")))
+        self.assertFalse(dispatched(link, dict(turn, state="DELIVERY_UNKNOWN"), "auto", alias("a")))
+        self.assertFalse(dispatched(link, dict(turn, trail=turn["trail"]+[["SENT",101]]), "auto", alias("a")))
+        self.assertFalse(dispatched(dict(link, pairing_receipt=None), turn, "auto", alias("a")))
+
+
 class Budget(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
