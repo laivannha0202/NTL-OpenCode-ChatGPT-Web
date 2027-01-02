@@ -2,7 +2,9 @@
 
 `ntl` takes patches written by ChatGPT Web, checks them, applies them in a separate Git worktree and runs your tests in a sandbox. You drive it from OpenCode 2.x with `/ntl…` commands, or from the command line. Author: Lại Văn Nhã. [Tiếng Việt](README.vi.md)
 
-## V6.2.2 (0.6.4)
+## V6.2.2 (0.6.5)
+
+`ntl-oc` opens the protected launcher. New sessions prefer a visible relay for pairing; a host that cannot save widget state can still deliver requests while the card is open.
 
 For a verified Linux bundle, use `scripts/install-bundle.py` from the extracted directory. Staging is the default; `--activate` installs a stable launcher without requiring another archive. An existing tunnel or pending transaction blocks activation. [Installation and rollback](docs/update.vi.md) · [Acceptance evidence](docs/v6-2-2.md).
 

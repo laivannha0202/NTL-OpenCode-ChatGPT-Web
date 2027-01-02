@@ -725,7 +725,8 @@ impl Link {
 
 fn carried_by(paths: &Paths, asking: &str, card: &str) -> Res<Option<Value>> {
     let _gate = gate(paths)?;
-    let Some(source) = load(paths, asking).filter(|l| may_carry(l, browser::since(paths))) else { return Ok(None) };
+    let browser = browser::since(paths);
+    let Some(source) = load(paths, asking).filter(|l| may_carry(l, browser)) else { return Ok(None) };
     let Some((conversation, subject)) = source
         .card
         .as_ref()
@@ -742,9 +743,18 @@ fn carried_by(paths: &Paths, asking: &str, card: &str) -> Res<Option<Value>> {
             && l.turn.as_ref().is_some_and(|t| t.open() && t.pairable())
     };
     let fits = |l: &Link| l.link_id != asking && waits(l) && orphan(paths, l).is_none();
-    let Some(waiting) = all(paths).into_iter().filter(fits).min_by_key(|l| l.turn.as_ref().map(Turn::began_at)) else {
+    let links = all(paths);
+    let Some(waiting) = links.iter().filter(|l| fits(l)).min_by_key(|l| l.turn.as_ref().map(Turn::began_at)) else {
         return Ok(None);
     };
+    // Prefer a visible chat for target:new. Give it two polling cycles, not the
+    // whole invitation lifetime: a recently visible page may already be gone.
+    if source.hidden()
+        && waiting.carry_until.is_some_and(|end| end.saturating_sub(now()) > CARRY_S - 5)
+        && links.iter().any(|l| l.link_id != asking && !l.hidden() && may_carry(l, browser))
+    {
+        return Ok(None);
+    }
     update(paths, &waiting.link_id, |link| {
         if !waits(link) {
             return Ok((false, None));

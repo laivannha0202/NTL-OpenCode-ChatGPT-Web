@@ -111,7 +111,7 @@ async function deliver(turn) {
 // Names this load of the page and the last request that reached it. If an answer got lost on the way, ntl can tell that
 // this very page never had the request, and hand it over again. Any other page gets nothing twice.
 const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")
-let got = "", begins = false
+let got = "", begins = false, initialized = false
 const next = () => tool("relay_next", { view: view + (begins ? "+new" : ""), got, hidden: document.hidden }, 20)
 
 /** Only an opaque one-use invitation may pass through a different conversation. */
@@ -156,21 +156,30 @@ async function run() {
 
 // ChatGPT gives `_meta` to the component only, never to the model. For a chat that is opened again it may come inside
 // the stored tool result instead of with the notification, or only be left in what this card saved itself.
-function opened(result) {
+function opened(result, globals) {
   if (card) return
-  const stored = window.openai?.toolResponseMetadata, saved = window.openai?.widgetState?.privateContent
+  const stored = globals?.toolResponseMetadata ?? window.openai?.toolResponseMetadata
+  const saved = (globals?.widgetState ?? window.openai?.widgetState)?.privateContent
   const secret = [result?._meta, stored, stored?._meta, stored?.mcp_tool_result?._meta, stored?.call_tool_result?._meta, saved]
     .map((place) => place?.["ntl/card"]).find(Boolean)
   if (!secret) return
   card = secret
-  const about = result?.structuredContent ?? window.openai?.toolOutput ?? saved ?? {}
+  const about = result?.structuredContent ?? globals?.toolOutput ?? window.openai?.toolOutput ?? saved ?? {}
   document.getElementById("mode").textContent = `${about.project ?? ""} · ${about.mode ?? ""}`
   // The host drops a card nobody can see. Browsers let a frame ask to be scrolled to; one that refuses ignores this.
   document.body.scrollIntoView({ block: "end" })
-  window.openai?.setWidgetState?.({ modelContent: null, privateContent: { "ntl/card": secret, project: about.project, mode: about.mode } })
-  run()
+  // Persistence is optional. A host rejecting widget state must not prevent the first relay_next.
+  if (initialized) run()
+  try {
+    const savedState = window.openai?.setWidgetState?.({
+      modelContent: null, privateContent: { "ntl/card": secret, project: about.project, mode: about.mode }
+    })
+    savedState?.catch(() => {})
+  } catch {
+    // Some hosts expose a synchronous, read-only bridge. The live card still works.
+  }
 }
-addEventListener("openai:set_globals", () => opened())
+addEventListener("openai:set_globals", (event) => opened(null, event.detail?.globals))
 setTimeout(() => card || say("Thẻ này không nhận được mã của nó. Gõ yêu cầu ở OpenCode rồi dán dòng mới vào chính đoạn chat này."), 20000)
 
 addEventListener("message", ({ source, data }) => {
@@ -192,6 +201,8 @@ const host = await request("ui/initialize", {
 }, 60).catch(() => say("ChatGPT không trả lời thẻ này. Tải lại trang."))
 begins = Boolean(host?.hostCapabilities?.experimental?.["openai/message"])
 post({ method: "ui/notifications/initialized", params: {} })
+initialized = true
+if (card) run()
 const size = () => post({ method: "ui/notifications/size-changed", params: { height: Math.ceil(document.body.getBoundingClientRect().height), width: document.documentElement.scrollWidth } })
 new ResizeObserver(size).observe(document.body)
 opened()

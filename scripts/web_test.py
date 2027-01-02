@@ -105,6 +105,7 @@ class Chat:
         self.opened = host.mcp.raw("open_relay", code=code)
         self.messages, self.refuse, self.click, self.hang = queue.Queue(), 0, False, False
         self.saved, self.reopened, self.lose = None, None, False
+        self.bridge = None
         host.chats[self.id] = self
         self.page = None
 
@@ -149,6 +150,16 @@ class Host:
                 kept = {"result": {"toolOutput": chat.opened["structuredContent"], "toolResponseMetadata": {"status": "completed", "mcp_tool_result": chat.opened}},
                         "state": {"widgetState": chat.saved}}.get(chat.reopened)
                 script = f"<script>window.openai = {json.dumps(kept)}</script>" if kept else "<script>window.openai = {setWidgetState: (s) => fetch('/save/' + location.pathname.split('/')[2], {method: 'POST', body: JSON.stringify(s)})}</script>"
+                if chat.bridge == "read-only":
+                    script = "<script>window.openai = {setWidgetState() { throw new Error('read-only') }}</script>"
+                elif chat.bridge == "globals":
+                    # Host sends metadata only in the globals event, before initialize returns.
+                    data = json.dumps({"toolResponseMetadata": chat.opened["_meta"]})
+                    script = ("<script>window.openai = {setWidgetState: () => Promise.reject(new Error('unavailable'))};"
+                              "addEventListener('message', ({data}) => { if (!data.result?.hostInfo) return;"
+                              f"const globals = {data};"
+                              "for (let i = 0; i < 2; i++) dispatchEvent(new CustomEvent('openai:set_globals', {detail:{globals}}))"
+                              "})</script>")
                 self.send(script + host.card["text"], "text/html; charset=utf-8")
 
             def do_POST(self):
@@ -157,7 +168,8 @@ class Host:
                 chat = host.chats[chat]
                 if action == "result":
                     # Mở lại đoạn chat cũ: tin báo không còn kèm phần chỉ thẻ thấy.
-                    self.send(json.dumps({k: v for k, v in chat.opened.items() if k != "_meta" or not chat.reopened}))
+                    omit_meta = chat.reopened or chat.bridge == "globals"
+                    self.send(json.dumps({k: v for k, v in chat.opened.items() if k != "_meta" or not omit_meta}))
                 elif action == "save":
                     chat.saved = body
                     self.send("{}")
@@ -472,9 +484,10 @@ def one_project(host):
         shown = until(lambda: term.pump(0.2) or code_on(term.screen()), 40)
         ok(shown, f"phiên {name}: có mã riêng dù phiên kia đang mở lượt", "\n" + term.screen())
         chat = Chat(host, shown[1])
+        chat.bridge = "read-only" if name == "mot" else "globals"
         chat.show()
         turn = chat.receive()
-        ok(f"phien-{name}" in turn[0], f"phiên {name}: đúng yêu cầu của nó", turn[0])
+        ok(f"phien-{name}" in turn[0] and chat.messages.empty(), f"phiên {name}: thẻ {chat.bridge} giao đúng yêu cầu một lần")
         terms.append(term)
         chats.append(chat)
         turns.append(turn)

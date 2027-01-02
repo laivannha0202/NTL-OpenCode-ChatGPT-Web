@@ -426,6 +426,36 @@ fn a_new_session_shares_only_a_one_time_invitation_with_the_old_card() {
 }
 
 #[test]
+fn a_visible_carrier_gets_first_choice_but_cannot_stall_a_hidden_one() {
+    let web = Web::new();
+    let mut mcp = Mcp::with(&web.env, MOCK, "it");
+    let first = carrier(&web, &mut mcp);
+    let host = web.host(json!([ask("s1", 'a', text("one"))]), &[]);
+    let pair = taken(&mut mcp, &first);
+    let second = open_as(&mut mcp, invitation(&pair), "second", "A").unwrap();
+    let (_, _, token) = receive(&mut mcp, &second);
+    reply(&mut mcp, &token, "done").unwrap();
+    host.wait(0, "done");
+    assert_eq!(host.exit(), 0);
+    idle(&mut mcp, &second);
+    let hidden =
+        |mcp: &mut Mcp| mcp.call("relay_next", json!({"card":first, "view":"0123+new", "hidden":true})).unwrap()["pair"].clone();
+    hidden(&mut mcp);
+    let _waiting = web.host(json!([ask("s2", 'b', text("private"))]), &[]);
+    web.queued("s2");
+    assert!(hidden(&mut mcp).is_null());
+    let pair = taken(&mut mcp, &second);
+    assert!(!pair.to_string().contains("private"));
+    assert_eq!(posted(&mut mcp, &second, &pair, "accepted"), true);
+    let _other = web.host(json!([ask("s3", 'c', text("other"))]), &[]);
+    web.queued("s3");
+    fs::write(web.env.dir.join("clock"), "8").unwrap();
+    let pair = until("hidden fallback", || Some(hidden(&mut mcp)).filter(Value::is_object));
+    assert!(!pair.to_string().contains("other"));
+    assert!(idle(&mut mcp, &second)["pair"].is_null());
+}
+
+#[test]
 fn a_request_nobody_could_carry_waits_for_the_user_and_a_doubtful_one_is_not_repeated() {
     let web = Web::new();
     let mut mcp = Mcp::with(&web.env, MOCK, "it");
