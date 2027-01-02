@@ -124,6 +124,25 @@ fn rpc(env: &Env, session: &str, operation: &str, payload: Value) -> Value {
 }
 
 #[test]
+fn think_only_blocks_explicit_auto_and_stale_session_selection_before_pack() {
+    let env = Env::ready(&[]);
+    rpc(&env, "ses_a", "modes", json!({"mode": "auto"}));
+    env.ntl(&["settings", "think_only", "on"]);
+    let view = rpc(&env, "ses_a", "modes", json!({}));
+    let rows = view["modes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["mode"], "think");
+    assert_eq!(rows[0]["in_models"], true);
+    assert_eq!(rows[0]["dispatch"], "WAITING_FOR_THINK");
+    assert!(!view["dimensions"].to_string().contains("--trial auto"));
+    assert_eq!(rpc(&env, "ses_a", "modes", json!({"mode": "auto"}))["code"], "POLICY");
+    assert_eq!(env.ntl(&["pack", "--yes", "--mode", "auto", "sửa calc.py"]).json["error"], "POLICY");
+    let packet = rpc(&env, "ses_a", "pack", json!({"text": "sửa calc.py", "yes": true}));
+    assert_eq!(packet["requested_mode"], "think");
+    assert_eq!(packet["confirmed_mode"], "unknown");
+}
+
+#[test]
 fn sessions_keep_their_own_mode_and_their_own_task() {
     let env = Env::ready(&[]);
     rpc(&env, "ses_a", "modes", json!({"mode": "auto"}));

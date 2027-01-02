@@ -365,11 +365,17 @@ impl Store<'_> {
             return err("ID_REUSE", "request_id đã dùng cho yêu cầu khác");
         }
         // Sessions never inherit each other's choice; only the CLI, which has no session, reuses the last one.
-        let chosen = match options.oc_session.as_deref() {
-            Some(session) => modes::selected(self.paths, session),
-            None => self.project.last_mode,
-        };
-        let mode = options.mode.or(chosen).unwrap_or(WebMode::Think);
+        let mode = options.mode.unwrap_or_else(|| {
+            if crate::settings::load(self.paths).think_only {
+                return WebMode::Think;
+            }
+            match options.oc_session.as_deref() {
+                Some(session) => modes::selected(self.paths, session),
+                None => self.project.last_mode,
+            }
+            .unwrap_or(WebMode::Think)
+        });
+        modes::check(self.paths, mode)?;
         let web = (options.channel == Channel::WebMcp).then_some(mode);
         if let Some(task) = Self::rival(&tasks, options.oc_session.as_deref(), web, "") {
             return err("BUSY", format!("task {} đang ở {:?}. Dùng ntl cancel hoặc hoàn tất trước", task.task_id, task.status));
@@ -381,7 +387,6 @@ impl Store<'_> {
         let selection = Self::choose(root, request, &options.files, options.channel)?;
         let files: Vec<String> = selection.picks.iter().map(|p| p.path.clone()).collect();
         let skipped = left_out(&selection);
-        modes::check(self.paths, mode)?;
         if !options.confirmed && !self.project.share_acknowledged {
             let scope = match options.channel {
                 Channel::Manual => format!("Các tệp sẽ nằm trong gói gửi ChatGPT Web:\n{}", listing(&selection)),
