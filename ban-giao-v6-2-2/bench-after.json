@@ -1,0 +1,550 @@
+{
+  "machine": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+  "seed": 7,
+  "binaries": {
+    "current": {
+      "mib": 9.01,
+      "results": [
+        {
+          "files": 3,
+          "fixture_s": 0.03,
+          "pack_query": {
+            "runs": 20,
+            "p50_ms": 119.54,
+            "p95_ms": 162.99,
+            "max_ms": 216.15,
+            "peak_rss_mib": 10.3
+          },
+          "pack_file": {
+            "runs": 20,
+            "p50_ms": 125.86,
+            "p95_ms": 147.84,
+            "max_ms": 158.52,
+            "peak_rss_mib": 9.8
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": null
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "p50_ms": 8.74,
+            "p95_ms": 10.61,
+            "max_ms": 10.61,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 8.98,
+          "status_hot": {
+            "runs": 100,
+            "p50_ms": 5.9,
+            "p95_ms": 7.62,
+            "max_ms": 8.8,
+            "peak_rss_mib": 8.2
+          },
+          "validate_patch": {
+            "runs": 20,
+            "p50_ms": 7.68,
+            "p95_ms": 8.53,
+            "max_ms": 8.76,
+            "peak_rss_mib": 9.0
+          },
+          "test_run": {
+            "runs": 5,
+            "p50_ms": 52.01,
+            "p95_ms": 61.32,
+            "max_ms": 61.32,
+            "peak_rss_mib": 9.9
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "p50_ms": 80.07,
+            "p95_ms": 80.07,
+            "max_ms": 80.07,
+            "peak_rss_mib": 9.5
+          },
+          "follow": {
+            "runs": 20,
+            "p50_ms": 23.98,
+            "p95_ms": 32.87,
+            "max_ms": 50.03,
+            "peak_rss_mib": 9.2
+          },
+          "clean": {
+            "runs": 1,
+            "p50_ms": 32.12,
+            "p95_ms": 32.12,
+            "max_ms": 32.12,
+            "peak_rss_mib": 8.2
+          },
+          "mcp_idle": {
+            "seconds": 3,
+            "rss_mib": 8.3,
+            "pss_mib": 6.3,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "p50_ms": 3.19,
+            "p95_ms": 4.15,
+            "max_ms": 5.89,
+            "peak_rss_mib": 10.4
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "p50_ms": 3.47,
+            "p95_ms": 4.01,
+            "max_ms": 4.34,
+            "peak_rss_mib": 10.4
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "p50_ms": 4.44,
+            "p95_ms": 4.96,
+            "max_ms": 5.06,
+            "peak_rss_mib": 10.4
+          },
+          "mcp_search_hit": {
+            "runs": 20,
+            "p50_ms": 4.82,
+            "p95_ms": 5.43,
+            "max_ms": 5.49,
+            "peak_rss_mib": 10.4
+          },
+          "mcp_find_symbol_cold": {
+            "runs": 5,
+            "p50_ms": 13.04,
+            "p95_ms": 18.54,
+            "max_ms": 18.54,
+            "peak_rss_mib": 11.8
+          },
+          "mcp_find_symbol_warm": {
+            "runs": 20,
+            "p50_ms": 11.2,
+            "p95_ms": 11.81,
+            "max_ms": 12.0,
+            "peak_rss_mib": 11.8
+          },
+          "index_bytes": 281,
+          "mcp_after_calls_pss_mib": 9.6,
+          "tracked": 3,
+          "shareable": 3,
+          "skipped_ratio": 0.0
+        },
+        {
+          "files": 1000,
+          "fixture_s": 0.44,
+          "pack_query": {
+            "runs": 20,
+            "p50_ms": 283.38,
+            "p95_ms": 302.02,
+            "max_ms": 317.9,
+            "peak_rss_mib": 11.3
+          },
+          "pack_file": {
+            "runs": 20,
+            "p50_ms": 268.28,
+            "p95_ms": 284.43,
+            "max_ms": 410.99,
+            "peak_rss_mib": 11.3
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "p50_ms": 106.72,
+            "p95_ms": 116.96,
+            "max_ms": 116.96,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 6.57,
+          "status_hot": {
+            "runs": 100,
+            "p50_ms": 6.5,
+            "p95_ms": 7.39,
+            "max_ms": 7.66,
+            "peak_rss_mib": 8.3
+          },
+          "validate_patch": {
+            "runs": 20,
+            "p50_ms": 6.82,
+            "p95_ms": 7.17,
+            "max_ms": 7.19,
+            "peak_rss_mib": 9.0
+          },
+          "test_run": {
+            "runs": 5,
+            "p50_ms": 166.86,
+            "p95_ms": 171.75,
+            "max_ms": 171.75,
+            "peak_rss_mib": 10.8
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "p50_ms": 161.64,
+            "p95_ms": 161.64,
+            "max_ms": 161.64,
+            "peak_rss_mib": 10.9
+          },
+          "follow": {
+            "runs": 20,
+            "p50_ms": 28.82,
+            "p95_ms": 62.52,
+            "max_ms": 75.99,
+            "peak_rss_mib": 9.2
+          },
+          "clean": {
+            "runs": 1,
+            "p50_ms": 121.35,
+            "p95_ms": 121.35,
+            "max_ms": 121.35,
+            "peak_rss_mib": 8.3
+          },
+          "mcp_idle": {
+            "seconds": 3,
+            "rss_mib": 8.1,
+            "pss_mib": 6.1,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "p50_ms": 4.73,
+            "p95_ms": 7.17,
+            "max_ms": 24.38,
+            "peak_rss_mib": 10.6
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "p50_ms": 5.8,
+            "p95_ms": 6.65,
+            "max_ms": 6.9,
+            "peak_rss_mib": 10.7
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "p50_ms": 12.66,
+            "p95_ms": 21.92,
+            "max_ms": 33.79,
+            "peak_rss_mib": 10.7
+          },
+          "mcp_search_hit": {
+            "runs": 20,
+            "p50_ms": 11.77,
+            "p95_ms": 14.05,
+            "max_ms": 14.83,
+            "peak_rss_mib": 10.7
+          },
+          "mcp_find_symbol_cold": {
+            "runs": 5,
+            "p50_ms": 59.39,
+            "p95_ms": 64.7,
+            "max_ms": 64.7,
+            "peak_rss_mib": 15.7
+          },
+          "mcp_find_symbol_warm": {
+            "runs": 20,
+            "p50_ms": 27.06,
+            "p95_ms": 34.07,
+            "max_ms": 38.32,
+            "peak_rss_mib": 15.3
+          },
+          "index_bytes": 175013,
+          "mcp_after_calls_pss_mib": 12.8,
+          "tracked": 1000,
+          "shareable": 990,
+          "skipped_ratio": 0.01
+        },
+        {
+          "files": 10000,
+          "fixture_s": 2.73,
+          "pack_query": {
+            "runs": 20,
+            "p50_ms": 1219.64,
+            "p95_ms": 1298.11,
+            "max_ms": 1325.76,
+            "peak_rss_mib": 15.7
+          },
+          "pack_file": {
+            "runs": 20,
+            "p50_ms": 1165.3,
+            "p95_ms": 1319.29,
+            "max_ms": 1370.62,
+            "peak_rss_mib": 14.5
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "p50_ms": 666.94,
+            "p95_ms": 674.84,
+            "max_ms": 674.84,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 6.56,
+          "status_hot": {
+            "runs": 100,
+            "p50_ms": 6.02,
+            "p95_ms": 6.65,
+            "max_ms": 7.48,
+            "peak_rss_mib": 8.3
+          },
+          "validate_patch": {
+            "runs": 20,
+            "p50_ms": 6.12,
+            "p95_ms": 6.8,
+            "max_ms": 6.86,
+            "peak_rss_mib": 9.0
+          },
+          "test_run": {
+            "runs": 5,
+            "p50_ms": 725.93,
+            "p95_ms": 836.26,
+            "max_ms": 836.26,
+            "peak_rss_mib": 14.5
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "p50_ms": 732.71,
+            "p95_ms": 732.71,
+            "max_ms": 732.71,
+            "peak_rss_mib": 14.3
+          },
+          "follow": {
+            "runs": 20,
+            "p50_ms": 39.12,
+            "p95_ms": 44.17,
+            "max_ms": 46.69,
+            "peak_rss_mib": 9.2
+          },
+          "clean": {
+            "runs": 1,
+            "p50_ms": 443.23,
+            "p95_ms": 443.23,
+            "max_ms": 443.23,
+            "peak_rss_mib": 8.3
+          },
+          "mcp_idle": {
+            "seconds": 3,
+            "rss_mib": 8.2,
+            "pss_mib": 6.2,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "p50_ms": 8.33,
+            "p95_ms": 9.84,
+            "max_ms": 11.44,
+            "peak_rss_mib": 10.4
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "p50_ms": 14.87,
+            "p95_ms": 18.77,
+            "max_ms": 19.0,
+            "peak_rss_mib": 12.8
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "p50_ms": 63.6,
+            "p95_ms": 70.07,
+            "max_ms": 70.69,
+            "peak_rss_mib": 12.9
+          },
+          "mcp_search_hit": {
+            "runs": 20,
+            "p50_ms": 63.17,
+            "p95_ms": 69.01,
+            "max_ms": 70.09,
+            "peak_rss_mib": 12.9
+          },
+          "mcp_find_symbol_cold": {
+            "runs": 5,
+            "p50_ms": 449.55,
+            "p95_ms": 475.16,
+            "max_ms": 475.16,
+            "peak_rss_mib": 39.5
+          },
+          "mcp_find_symbol_warm": {
+            "runs": 20,
+            "p50_ms": 197.89,
+            "p95_ms": 214.36,
+            "max_ms": 216.99,
+            "peak_rss_mib": 38.9
+          },
+          "index_bytes": 1829765,
+          "mcp_after_calls_pss_mib": 27.7,
+          "tracked": 10000,
+          "shareable": 9900,
+          "skipped_ratio": 0.01
+        },
+        {
+          "files": 50000,
+          "fixture_s": 12.19,
+          "pack_query": {
+            "runs": 5,
+            "p50_ms": 5076.75,
+            "p95_ms": 5229.9,
+            "max_ms": 5229.9,
+            "peak_rss_mib": 28.6
+          },
+          "pack_file": {
+            "runs": 5,
+            "p50_ms": 5025.81,
+            "p95_ms": 5087.65,
+            "max_ms": 5087.65,
+            "peak_rss_mib": 24.7
+          },
+          "packet_bytes": 1580,
+          "selection": {
+            "file": {
+              "wanted": 3,
+              "found": 3,
+              "extra": 0,
+              "packet_bytes": 2545
+            },
+            "symbol": {
+              "wanted": 2,
+              "found": 2,
+              "extra": 0,
+              "packet_bytes": 2329
+            }
+          },
+          "git_worktree_add_alone": {
+            "runs": 5,
+            "p50_ms": 2468.32,
+            "p95_ms": 2555.32,
+            "max_ms": 2555.32,
+            "peak_rss_mib": 0.0
+          },
+          "status_first_ms": 4.7,
+          "status_hot": {
+            "runs": 100,
+            "p50_ms": 5.35,
+            "p95_ms": 11.61,
+            "max_ms": 12.03,
+            "peak_rss_mib": 8.3
+          },
+          "validate_patch": {
+            "runs": 20,
+            "p50_ms": 7.22,
+            "p95_ms": 8.22,
+            "max_ms": 8.37,
+            "peak_rss_mib": 9.1
+          },
+          "test_run": {
+            "runs": 5,
+            "p50_ms": 2706.38,
+            "p95_ms": 2857.2,
+            "max_ms": 2857.2,
+            "peak_rss_mib": 23.1
+          },
+          "apply_and_test": {
+            "runs": 1,
+            "p50_ms": 2738.47,
+            "p95_ms": 2738.47,
+            "max_ms": 2738.47,
+            "peak_rss_mib": 22.8
+          },
+          "follow": {
+            "runs": 5,
+            "p50_ms": 70.37,
+            "p95_ms": 78.02,
+            "max_ms": 78.02,
+            "peak_rss_mib": 16.4
+          },
+          "clean": {
+            "runs": 1,
+            "p50_ms": 1559.15,
+            "p95_ms": 1559.15,
+            "max_ms": 1559.15,
+            "peak_rss_mib": 16.4
+          },
+          "mcp_idle": {
+            "seconds": 3,
+            "rss_mib": 8.1,
+            "pss_mib": 6.2,
+            "cpu_percent": 0.0
+          },
+          "mcp_read_slice": {
+            "runs": 20,
+            "p50_ms": 17.71,
+            "p95_ms": 19.19,
+            "max_ms": 22.78,
+            "peak_rss_mib": 10.6
+          },
+          "mcp_list_files": {
+            "runs": 20,
+            "p50_ms": 45.82,
+            "p95_ms": 48.82,
+            "max_ms": 53.18,
+            "peak_rss_mib": 23.9
+          },
+          "mcp_search_text": {
+            "runs": 20,
+            "p50_ms": 222.66,
+            "p95_ms": 245.21,
+            "max_ms": 248.41,
+            "peak_rss_mib": 23.9
+          },
+          "mcp_search_hit": {
+            "runs": 20,
+            "p50_ms": 224.07,
+            "p95_ms": 257.8,
+            "max_ms": 257.97,
+            "peak_rss_mib": 23.9
+          },
+          "mcp_find_symbol_cold": {
+            "runs": 5,
+            "p50_ms": 1086.15,
+            "p95_ms": 1114.11,
+            "max_ms": 1114.11,
+            "peak_rss_mib": 90.0
+          },
+          "mcp_find_symbol_warm": {
+            "runs": 20,
+            "p50_ms": 435.74,
+            "p95_ms": 464.81,
+            "max_ms": 483.04,
+            "peak_rss_mib": 95.9
+          },
+          "index_bytes": 9497261,
+          "mcp_after_calls_pss_mib": 93.8,
+          "tracked": 50000,
+          "shareable": 49500,
+          "skipped_ratio": 0.01
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "files": 10000,
+  "metric": "list_files",
+  "before": {
+    "runs": 200,
+    "p50_ms": 13.36,
+    "p95_ms": 16.04,
+    "max_ms": 20.75,
+    "peak_rss_mib": 12.7
+  },
+  "after": {
+    "runs": 200,
+    "p50_ms": 13.28,
+    "p95_ms": 16.35,
+    "max_ms": 19.79,
+    "peak_rss_mib": 13.0
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "binary_sha256": "b670c7a6dfc8271516f02f47985963886671e4f77f82035a90e642ee4c323889",
+  "actions_enabled": false,
+  "native": "NATIVE_UNPROTECTED",
+  "installation": "STAGED 0.6.4; chưa có Auto thật; CONFLICT thư mục bin cho nhóm ghi, không đổi quyền",
+  "update": "NO_TRUSTED_FEED",
+  "tunnel": {
+    "running": true,
+    "ready": true,
+    "other_build": true,
+    "lease": {
+      "cleanup_after_s": 60,
+      "ownership": "BORROWED",
+      "sessions": 0
+    }
+  },
+  "mcp_version": "0.6.2",
+  "blockers": [
+    "TUNNEL_CANDIDATE_UNVERIFIED"
+  ],
+  "run_id": "a6714a46afd0f9aba9098476"
+}

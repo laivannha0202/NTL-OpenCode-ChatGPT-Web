@@ -1,0 +1,72 @@
+{
+  "paid_inference_requests_observed": 0,
+  "coverage": "provider bẫy localhost, khóa giả, không có mạng ngoài",
+  "provider_ids": [
+    "trap",
+    "openai",
+    "evil"
+  ],
+  "auth_kind": "fake",
+  "fallback_requests_to_trap_observed": 0,
+  "fallback_attempts": "UNKNOWN",
+  "charge_evidence": "UNKNOWN",
+  "observed_at": 1798844913,
+  "sources": [
+    {
+      "source": "provider trong config user",
+      "control_hits": 6,
+      "strict_hits": 0,
+      "chatgpt_hits": 0,
+      "web_hits": 0
+    },
+    {
+      "source": "khóa trong biến môi trường",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0,
+      "web_hits": 0
+    },
+    {
+      "source": "khóa trong kho đăng nhập",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0,
+      "web_hits": 0
+    },
+    {
+      "source": "config dự án, chạy từ thư mục con",
+      "control_hits": 6,
+      "strict_hits": 0,
+      "chatgpt_hits": 0,
+      "web_hits": 0
+    },
+    {
+      "source": "plugin tự gọi mạng",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": 0,
+      "web_hits": 0
+    },
+    {
+      "source": "dịch vụ nền cũ",
+      "control_hits": 8,
+      "strict_hits": 0,
+      "chatgpt_hits": 0,
+      "web_hits": 0
+    },
+    {
+      "source": "khóa trong profile free của ntl",
+      "control_hits": 7,
+      "strict_hits": 0,
+      "chatgpt_hits": null,
+      "web_hits": null
+    },
+    {
+      "source": "khóa trong profile web của ntl",
+      "control_hits": 7,
+      "strict_hits": null,
+      "chatgpt_hits": null,
+      "web_hits": 0
+    }
+  ]
+}

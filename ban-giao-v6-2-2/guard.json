@@ -1,0 +1,24 @@
+{
+  "status": "READY",
+  "probe": {
+    "cancel_disconnect": true,
+    "guarded_trap_requests": 0,
+    "image_input": true,
+    "local_auxiliary_requests": 3,
+    "models": [
+      "ntl-web/auto",
+      "ntl-web/think"
+    ],
+    "plugin_loaded": true,
+    "protected_provider_requests": 3,
+    "provider_error_visible": true,
+    "server_build": "2.7.0",
+    "server_mode": "standalone",
+    "streaming": true,
+    "trap_control": true,
+    "trap_control_requests": 2,
+    "trap_denied": true,
+    "version": "2.7.0"
+  },
+  "sha256": "bf3ddd8cf109662af4653847461b6e557dc3cf5b1595af72bfea8dbc837f9f6a"
+}

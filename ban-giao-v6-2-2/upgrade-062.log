@@ -1,0 +1,28 @@
+PASS không có workflow hay action nào trong cây, index, HEAD và gói
+PASS ntl 0.6.4
+PASS doctor offline
+PASS công cụ thử thật chạy được từ gói
+PASS demo đỏ rồi xanh
+PASS cài bản cũ ntl 0.6.2
+PASS cài hoặc nâng cấp lên ntl 0.6.4
+PASS cài lại không đổi gì
+PASS bản mới đọc task của bản cũ
+PASS bản mới làm xong task của bản cũ
+PASS quay lại ntl 0.6.2, vẫn đọc được task
+PASS gỡ giữ lại tệp người dùng đã sửa
+PASS gỡ sạch vẫn giữ đăng nhập trình duyệt
+PASS browser forget xóa đăng nhập khi được yêu cầu
+PASS update check
+PASS gói chưa ký cần --unsigned
+PASS gói hỏng bị từ chối
+PASS chữ ký sai bị từ chối
+PASS stage và activate 0.6.4
+PASS launcher trỏ đúng current, cài lặp, desktop entry hợp lệ
+PASS gỡ riêng launcher, giữ bản người dùng sửa
+PASS update rollback về 0.6.2
+PASS gỡ sạch giữ các bản trong ntl-versions
+PASS gỡ sạch, cấu hình có sẵn còn nguyên
+PASS FIX-02 sai hash không kích hoạt
+PASS FIX-02 xung đột khi cài lần đầu phục hồi current rỗng
+PASS FIX-02 cài lần đầu và cài lại không cần gói cũ
+PASS FIX-02 gỡ trong HOME độc lập

@@ -1,0 +1,10 @@
+{
+  "running": true,
+  "ready": true,
+  "other_build": true,
+  "lease": {
+    "cleanup_after_s": 60,
+    "ownership": "BORROWED",
+    "sessions": 0
+  }
+}

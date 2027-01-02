@@ -1,0 +1,22 @@
+{
+  "name": "ntl",
+  "version": "0.6.4",
+  "commit": "4de344ad22830317ed600ea6257286dd81652c36",
+  "commit_time": 1798844070,
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "target": "x86_64-unknown-linux-gnu",
+  "linking": "dynamic",
+  "requires_glibc": "GLIBC_2.39",
+  "runtime_needs": [
+    "git",
+    "bubblewrap",
+    "python3 >= 3.11",
+    "tar"
+  ],
+  "optional": [
+    "xclip",
+    "OpenCode 2.x",
+    "tunnel-client"
+  ],
+  "plugin": "nhúng trong binary, cài bằng ntl install hoặc ntl open"
+}

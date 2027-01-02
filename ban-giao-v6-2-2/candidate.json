@@ -1,0 +1,26 @@
+{
+  "binary_sha256": "b670c7a6dfc8271516f02f47985963886671e4f77f82035a90e642ee4c323889",
+  "binary_bytes": 9445552,
+  "version": "ntl 0.6.4",
+  "source_sha": "4de344ad22830317ed600ea6257286dd81652c36",
+  "source_tree": "169f838fd9a7ea5948c6e8b0c786eb5897682aa8",
+  "source_clean": true,
+  "cargo_lock_sha256": "68a3023ddf64d225bd7c57d2759d550e4aa2c4fb0005ec1692eb1f829ff1281d",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+  "target": "x86_64-unknown-linux-gnu",
+  "features": "default",
+  "build": "cargo build --release --locked",
+  "rustflags": null,
+  "opencode": "opencode v2.7.0",
+  "browser": "Brave Browser 159.1.101.68",
+  "tunnel_client": "0.0.23+72a71696e39463b60e1b9a9eb87fe98d75c3aec1",
+  "parts_sha256": {
+    "plugin": "4760b180c9cd65c3d5ec3edce5203569cce9442cc19a2834538df31301e9b1f6",
+    "card": "4570c84e1fcd143abb7d355683f0053d003ead5be62347f45cdcfe1ba23b2b73",
+    "dashboard": "5ce222e78e02a4768a2f1a2e6653767facdbf873fef76089f01c7a47ab17039d",
+    "live_tests": "55b859f01928ecb24b593c31eac574363dfeda4409dd7b898838b9bbd41c730d",
+    "local_tests": "dfde294bfd6a059daa7ef4deb62d2302fe1029803de0f825431cf62c41910745",
+    "locks": "515f96ee8dc8683994c211071f032910da4a360dccfb8f7b9666c83eeff4d307"
+  }
+}

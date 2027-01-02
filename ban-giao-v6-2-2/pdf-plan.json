@@ -1,0 +1,55 @@
+{
+  "id": "ntl-pdf-v621-1",
+  "fixtures": {
+    "a": {
+      "file": "a.pdf",
+      "sha256": "3c52637834186272dd7f91d6e234fd8ce8dfe67683c9d50f0530fa0c4e902483",
+      "kind": "vision"
+    },
+    "b": {
+      "file": "b.pdf",
+      "sha256": "b6f0b2f876fb61e64bbb4dce5163f10cb74a1f9c18a064b9dde9c7c3d29501fa",
+      "kind": "vision"
+    },
+    "c": {
+      "file": "c.pdf",
+      "sha256": "acc65c7b4df9a29b5bce7f3242c42048ed90f6db5fd8fe6ffc05752f1927aae8",
+      "kind": "vision"
+    },
+    "text-layer": {
+      "file": "text-layer.pdf",
+      "sha256": "811503a3823c67f1f8eddc676572d6200434da8e3ffc9835290b8f998d81b679",
+      "kind": "text"
+    },
+    "blank": {
+      "file": "blank.pdf",
+      "sha256": "1623d1b5c27f927826926ed233644e1997df9c1f8fc1518972c3317d369e72c5",
+      "kind": "vision"
+    },
+    "damaged": {
+      "file": "damaged.pdf",
+      "sha256": "06592bf0caf94f900bbc56ee2b21a92d738361626a9f6d09ce1821b19284d40c",
+      "kind": "reject"
+    },
+    "too-long": {
+      "file": "too-long.pdf",
+      "sha256": "24d681b758a11b581b1c62d3f7125459575fbced789e114c69234b76c0df265d",
+      "kind": "reject"
+    },
+    "locked": {
+      "file": "locked.pdf",
+      "sha256": "740a458cd595a015e085f9e8adf6c34fb6d0fb76f68d98c71447de954a21d2f7",
+      "kind": "reject"
+    }
+  },
+  "live_plan": {
+    "auto": [
+      "a",
+      "b",
+      "c"
+    ],
+    "think": [
+      "c"
+    ]
+  }
+}
